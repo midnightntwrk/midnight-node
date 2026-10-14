@@ -73,6 +73,48 @@ fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 	midnight_node_ledger::import_verified_ledger_snapshot(&reassembled, &state_key, PARENT_HASH)
 		.expect("verified import of a faithful snapshot should succeed");
 
+	// The imported tip is pinned by a tagged-root wrapper, not rooted raw. The snapshot is the
+	// genesis state, so its genesis wrapper (tag `[0; 32]`) and the import wrapper both pin it.
+	assert_eq!(
+		midnight_node_ledger::ledger_8::storage::get_state_root_count(&state_key),
+		None,
+		"the imported tip must not be a raw GC root"
+	);
+	assert_eq!(
+		midnight_node_ledger::ledger_8::storage::tagged_pin_count(&state_key),
+		Some(2),
+		"genesis wrapper + warp-import wrapper"
+	);
+
+	// The import wrapper's tag is the parent hash handed to the import (the warp target's
+	// parent), and it is the only wrapper carrying it.
+	let import_wrapper: Vec<_> = midnight_node_ledger::gc::tagged_roots()
+		.0
+		.into_iter()
+		.filter(|r| r.tag == PARENT_HASH)
+		.collect();
+	assert_eq!(import_wrapper.len(), 1, "exactly one wrapper per (tag, tip): {import_wrapper:?}");
+	assert_eq!(import_wrapper[0].count, 1);
+
+	// Importing the same snapshot again re-persists the same wrapper, so its count goes up by
+	// one. This is leak-only behaviour (a re-import is never released early), documented rather
+	// than prevented.
+	midnight_node_ledger::import_verified_ledger_snapshot(&reassembled, &state_key, PARENT_HASH)
+		.expect("re-importing the same snapshot should succeed");
+	let after: Vec<_> = midnight_node_ledger::gc::tagged_roots()
+		.0
+		.into_iter()
+		.filter(|r| r.tag == PARENT_HASH)
+		.collect();
+	assert_eq!(after.len(), 1, "still the same single wrapper");
+	assert_eq!(after[0].wrapper, import_wrapper[0].wrapper);
+	assert_eq!(after[0].count, 2, "a second import bumps the wrapper count by one");
+	assert_eq!(
+		midnight_node_ledger::ledger_8::storage::tagged_pin_count(&state_key),
+		Some(3),
+		"genesis wrapper + the import wrapper twice"
+	);
+
 	// Security property: tamper a byte well past the tag prefix (in the node-data region). The
 	// native multi-pass deserializer / root check must reject it — never a successful import.
 	let mut tampered = blob.clone();

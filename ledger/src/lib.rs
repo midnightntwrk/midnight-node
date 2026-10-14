@@ -35,6 +35,9 @@ pub mod ephemeral;
 pub mod host_api;
 
 #[cfg(feature = "std")]
+pub mod gc;
+
+#[cfg(feature = "std")]
 pub mod tagged_root;
 
 pub mod ledger_8;

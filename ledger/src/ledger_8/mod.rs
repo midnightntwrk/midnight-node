@@ -2149,6 +2149,8 @@ mod tests {
 	/// is the one state persisted, through a tagged-root wrapper (never a raw root).
 	#[test]
 	fn intermediate_states_survive_rollback_until_post_block_update() {
+		// The GC tests flush the shared arena, which would persist the held intermediates.
+		let _serial = crate::gc::tests::serial();
 		use mn_ledger_local::dust::DustPublicKey;
 		use transient_crypto_local::curve::Fr;
 

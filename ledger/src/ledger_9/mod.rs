@@ -2104,6 +2104,8 @@ mod tests {
 	/// input. That input must still resolve, so no apply may release it.
 	#[test]
 	fn intermediate_states_survive_rollback_until_post_block_update() {
+		// The GC tests flush the shared arena, which would persist the held intermediates.
+		let _serial = crate::gc::tests::serial();
 		use mn_ledger_local::dust::DustPublicKey;
 		use transient_crypto_local::curve::Fr;
 
