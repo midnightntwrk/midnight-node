@@ -200,6 +200,8 @@ pub fn open<H: Clone + AsRef<[u8]>>(
 	// Column options are fixed when a database is created, and parity-db refuses to open an
 	// existing one with different options (`IncompatibleColumnConfig`), so an existing DB
 	// keeps the ledger column options it was created with; only new databases get these.
+	// The node then starts normally and the ledger GC fails closed on the unindexed columns,
+	// asking for a resync (`ledger_gc::try_spawn`).
 	midnight_storage_core::db::paritydb::set_init_options(&mut config, NUM_COLUMNS_POLKADOT, true);
 	let existing_meta = parity_db::Options::load_metadata(path)?;
 	if let Some(meta) = &existing_meta {

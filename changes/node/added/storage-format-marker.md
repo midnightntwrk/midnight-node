@@ -10,7 +10,7 @@ keys are written only on fresh creation and never stamped onto an existing datab
 value above 2 is accepted with a warning that a newer node created the database.
 
 At startup the node logs one INFO line, `Storage format: 2 (current), created by node <version>` or
-`Storage format: 1 (legacy): ...; resync to enable compressed ledger columns`, and
+`Storage format: 1 (legacy): ...; resync to enable ledger GC and compressed ledger columns`, and
 exposes the Prometheus gauge `midnight_storage_format{version,status}`, whose matching series is 1.
 
 PR:

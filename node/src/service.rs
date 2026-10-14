@@ -266,6 +266,10 @@ type MidnightService = sc_service::PartialComponents<
 		// Raw BABE block import (sharing `BabeLink`'s epoch tree) for the BABE authoring worker.
 		// Boxed because the concrete type embeds an unnameable CIDP closure.
 		sc_consensus::BoxBlockImport<Block>,
+		// Shared ledger metrics handle (also given to the `ExtensionsFactory`), for the ledger GC worker.
+		Arc<Mutex<Option<LedgerMetrics>>>,
+		// Whether the database was created at the current storage format (ledger GC gate).
+		bool,
 	),
 >;
 
@@ -282,7 +286,7 @@ fn log_storage_format(format: &crate::backend::custom_parity_db::StorageFormat) 
 		log::info!(
 			target: "midnight::storage",
 			"Storage format: {} (legacy): created before node {NODE_VERSION}; resync to enable \
-			 compressed ledger columns",
+			 ledger GC and compressed ledger columns",
 			format.version,
 		);
 	}
@@ -428,10 +432,11 @@ pub fn new_partial(
 			.with_label_values(&[&storage_format.version.to_string(), storage_format.status()])
 			.set(1);
 	}
+	let ledger_metrics_arc = Arc::new(Mutex::new(ledger_metrics));
 	client
 		.execution_extensions()
 		.set_extensions_factory(ExtensionsFactory::<Block>::new(
-			Arc::new(Mutex::new(ledger_metrics)),
+			ledger_metrics_arc.clone(),
 			ledger_storage,
 		));
 
@@ -649,6 +654,8 @@ pub fn new_partial(
 			recovery_gate,
 			babe_link,
 			babe_authoring_block_import,
+			ledger_metrics_arc,
+			storage_format.is_current(),
 		),
 	};
 
@@ -697,6 +704,8 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 				warp_ledger_recovery_gate,
 				babe_link,
 				babe_authoring_block_import,
+				ledger_metrics_arc,
+				storage_format_current,
 			),
 	} = new_partial_components;
 
@@ -836,6 +845,19 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 			network.clone(),
 			warp_ledger_recovery_gate.clone(),
 			ledger_sync_protocol_name.clone(),
+		),
+	);
+
+	// Ledger storage GC (tagged-root release + arena sweep).
+	crate::ledger_gc::try_spawn(
+		&task_manager.spawn_handle(),
+		client.clone(),
+		backend.clone(),
+		ledger_metrics_arc.clone(),
+		crate::ledger_gc::GcConfig::from_env(
+			&config.state_pruning,
+			backend.requires_full_sync(),
+			storage_format_current,
 		),
 	);
 
