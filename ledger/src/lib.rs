@@ -34,6 +34,9 @@ pub mod ephemeral;
 
 pub mod host_api;
 
+#[cfg(feature = "std")]
+pub mod tagged_root;
+
 pub mod ledger_8;
 pub mod ledger_9;
 
@@ -206,19 +209,29 @@ impl std::error::Error for SnapshotImportError {}
 /// ledger-sync verification + import). Dispatch on the `StateKey`'s `ledger-state[vNN]` tag picks
 /// the ledger module, as in [`serialize_ledger_snapshot`].
 ///
+/// `parent_hash` is the parent block hash of the snapshot's block; it tags the tagged-root wrapper
+/// the imported state is persisted under.
+///
 /// The caller must hold the authoring/import gate (the arena is single-writer).
 pub fn import_verified_ledger_snapshot(
 	blob: &[u8],
 	expected_state_key: &[u8],
+	parent_hash: [u8; 32],
 ) -> Result<(), SnapshotImportError> {
 	// Dispatch on the `StateKey`'s ledger-state version (the underlying method returns the shared
 	// `SnapshotImportError` for every version, so no error mapping is needed).
 	match ledger_state_tag_version(expected_state_key) {
 		Some(16..=18) => {
-			bridge_arena_call!(ledger_9, import_verified_ledger_snapshot(blob, expected_state_key))
+			bridge_arena_call!(
+				ledger_9,
+				import_verified_ledger_snapshot(blob, expected_state_key, parent_hash)
+			)
 		},
 		Some(13) => {
-			bridge_arena_call!(ledger_8, import_verified_ledger_snapshot(blob, expected_state_key))
+			bridge_arena_call!(
+				ledger_8,
+				import_verified_ledger_snapshot(blob, expected_state_key, parent_hash)
+			)
 		},
 		other => Err(SnapshotImportError::StateKeyDecode(format!(
 			"unsupported ledger-state version {other:?} in StateKey"

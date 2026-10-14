@@ -68,7 +68,9 @@ fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 
 	// Client/import: verify root == StateKey and persist. Idempotent against the
 	// already-initialized arena (content-addressed; genesis nodes dedup).
-	midnight_node_ledger::import_verified_ledger_snapshot(&reassembled, &state_key)
+	// The test has no block, so use a fixed stand-in for the target's parent hash.
+	const PARENT_HASH: [u8; 32] = [7u8; 32];
+	midnight_node_ledger::import_verified_ledger_snapshot(&reassembled, &state_key, PARENT_HASH)
 		.expect("verified import of a faithful snapshot should succeed");
 
 	// Security property: tamper a byte well past the tag prefix (in the node-data region). The
@@ -76,7 +78,8 @@ fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 	let mut tampered = blob.clone();
 	let idx = tampered.len() / 2;
 	tampered[idx] ^= 0xFF;
-	let result = midnight_node_ledger::import_verified_ledger_snapshot(&tampered, &state_key);
+	let result =
+		midnight_node_ledger::import_verified_ledger_snapshot(&tampered, &state_key, PARENT_HASH);
 	assert!(
 		result.is_err(),
 		"a tampered snapshot must fail verification and not be imported, got {result:?}"
