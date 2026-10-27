@@ -18,7 +18,6 @@
 use ledger_storage_ledger_10::{arena::TypedArenaKey, db::ParityDb};
 use midnight_node_ledger::{
 	host_api::{ledger_9::ledger_9_bridge as host9, ledger_10::ledger_10_bridge as host10},
-	ledger_9::storage::init_storage_paritydb_separate,
 	ledger_10::api::ledger::Ledger as Ledger10,
 	ledger_state_tag_version,
 };
@@ -36,7 +35,7 @@ type Key10 = TypedArenaKey<Ledger10<ParityDb>, storage_sha2::Sha256>;
 #[test]
 fn migrates_a_ledger_9_state_key_once() {
 	let dir = tempfile::tempdir().unwrap();
-	let v9_key = init_storage_paritydb_separate(dir.path(), V9_GENESIS, 1024);
+	let v9_key = midnight_node_ledger::init_ledger_storage_standalone(dir.path(), V9_GENESIS, 1024);
 	assert_eq!(ledger_state_tag_version(&v9_key), Some(18));
 
 	let mut ext = BasicExternalities::default();

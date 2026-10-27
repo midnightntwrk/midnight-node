@@ -27,7 +27,7 @@ use midnight_node_ledger::{
 	ephemeral::EphemeralDb,
 	host_api::ledger_10::ledger_10_bridge as host,
 	ledger_9::api::ledger::Ledger as Ledger9,
-	ledger_10::{BlockContext, api::ledger::Ledger, storage::init_storage_paritydb_separate},
+	ledger_10::{BlockContext, api::ledger::Ledger},
 };
 use midnight_node_res::{
 	networks::{MidnightNetwork, UndeployedNetwork},
@@ -41,8 +41,12 @@ use sp_externalities::{Externalities, ExternalitiesExt};
 use sp_state_machine::BasicExternalities;
 use std::sync::{Arc, Mutex};
 
-/// Host calls without a `LedgerStorageExt` use the separate-db storage.
-type Shared = ParityDb;
+/// The one storage instantiation host calls dispatch to: the ledger columns after Substrate's.
+type Shared = ParityDb<
+	storage_sha2::Sha256,
+	ledger_storage_ledger_8::db::paritydb::OwnedDb,
+	{ midnight_primitives_ledger::LedgerStorageExt::COLUMN_OFFSET },
+>;
 
 const RUNTIME_VERSION: u32 = 1;
 
@@ -168,7 +172,7 @@ fn run_block(
 fn offchain_calls_match_block_execution_without_touching_shared_storage() {
 	let dir = tempfile::tempdir().unwrap();
 	let genesis =
-		init_storage_paritydb_separate(dir.path(), UndeployedNetwork.genesis_state(), 1024);
+		midnight_node_ledger::init_ledger_storage_standalone(dir.path(), UndeployedNetwork.genesis_state(), 1024);
 	let (tx, ctx) = midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
 	let ctx: BlockContext = ctx.into();
 	let system_tx = {

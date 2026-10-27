@@ -50,18 +50,14 @@ fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 	// fixture is the latest ledger's.
 	let genesis_state = include_bytes!("../../../res/genesis/genesis_state_preview.mn");
 
-	// Initialize the arena from genesis in Separate mode. This sets the process-global
-	// `default_storage`, persists the genesis ledger, and returns the on-chain `StateKey` bytes
-	// (the tagged `TypedArenaKey<Ledger>`) — exactly what `pallet_midnight::StateKey` would hold.
-	let state_key = midnight_node_ledger::ledger_8::storage::init_storage_paritydb_separate(
-		dir.path(),
-		genesis_state,
-		1024,
-	);
+	// Sets the process-global `default_storage` and returns the genesis `StateKey` bytes, as
+	// `pallet_midnight::StateKey` holds them.
+	let state_key =
+		midnight_node_ledger::init_ledger_storage_standalone(dir.path(), genesis_state, 1024);
 	assert!(!state_key.is_empty(), "genesis init must produce a StateKey");
 
 	// Server side: serialize the `Ledger`-rooted snapshot at that StateKey.
-	let blob = midnight_node_ledger::serialize_ledger_snapshot(false, &state_key)
+	let blob = midnight_node_ledger::serialize_ledger_snapshot(&state_key)
 		.expect("serialize ledger snapshot");
 	assert!(blob.len() > state_key.len(), "snapshot blob should carry the arena, not just the key");
 
@@ -72,7 +68,7 @@ fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 
 	// Client/import: verify root == StateKey and persist. Idempotent against the
 	// already-initialized arena (content-addressed; genesis nodes dedup).
-	midnight_node_ledger::import_verified_ledger_snapshot(false, &reassembled, &state_key)
+	midnight_node_ledger::import_verified_ledger_snapshot(&reassembled, &state_key)
 		.expect("verified import of a faithful snapshot should succeed");
 
 	// Security property: tamper a byte well past the tag prefix (in the node-data region). The
@@ -80,8 +76,7 @@ fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 	let mut tampered = blob.clone();
 	let idx = tampered.len() / 2;
 	tampered[idx] ^= 0xFF;
-	let result =
-		midnight_node_ledger::import_verified_ledger_snapshot(false, &tampered, &state_key);
+	let result = midnight_node_ledger::import_verified_ledger_snapshot(&tampered, &state_key);
 	assert!(
 		result.is_err(),
 		"a tampered snapshot must fail verification and not be imported, got {result:?}"
