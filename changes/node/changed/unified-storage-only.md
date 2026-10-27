@@ -19,5 +19,8 @@ on `unified` keeps its database.
 `storage_separation` (and `STORAGE_SEPARATION`) is deprecated: `unified` is accepted as a no-op,
 `separate` is rejected at config validation with the same resync guidance.
 
+The `midnight:storage_format` marker records whether a database is on the new storage format
+(see `changes/node/added/storage-format-marker.md`).
+
 PR: https://github.com/midnightntwrk/midnight-node/pull/2333
 Issue: https://github.com/midnightntwrk/midnight-node/issues/1464

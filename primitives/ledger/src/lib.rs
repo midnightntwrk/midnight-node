@@ -47,6 +47,8 @@ pub struct LedgerMetrics {
 	pub tx_validation_cache_misses: CounterVec<U64>,
 	/// Current cache entry count (labeled by cache_type: "strict" or "soft")
 	pub tx_validation_cache_size: GaugeVec<U64>,
+	/// Storage format of the node's database (labels `version`, `status`); the matching series is 1
+	pub storage_format: GaugeVec<U64>,
 }
 
 /// Time constants to build a Prometheus Histogram bucket
@@ -188,6 +190,17 @@ impl LedgerMetrics {
 						"Current number of entries in transaction validation cache",
 					),
 					&["cache_type"],
+				)?,
+				registry,
+			)?,
+			storage_format: prometheus::register(
+				GaugeVec::new(
+					Opts::new(
+						"midnight_storage_format",
+						"Storage format of the node's database (1 = legacy, 2 = current bundle); \
+						 the matching series is 1",
+					),
+					&["version", "status"],
 				)?,
 				registry,
 			)?,
