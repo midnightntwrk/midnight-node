@@ -271,6 +271,40 @@ type MidnightService = sc_service::PartialComponents<
 	),
 >;
 
+fn log_storage_format(format: &crate::backend::custom_parity_db::StorageFormat) {
+	use crate::backend::custom_parity_db::{CURRENT_STORAGE_FORMAT, NODE_VERSION};
+	if format.is_current() {
+		log::info!(
+			target: "midnight::storage",
+			"Storage format: {} (current), created by node {}",
+			format.version,
+			format.created_by.as_deref().unwrap_or("unknown"),
+		);
+	} else {
+		log::info!(
+			target: "midnight::storage",
+			"Storage format: {} (legacy): created before node {NODE_VERSION}; resync to enable \
+			 compressed ledger columns",
+			format.version,
+		);
+	}
+	if let Some(raw) = &format.unparsable {
+		log::warn!(
+			target: "midnight::storage",
+			"Storage format marker {raw:?} is not a number; treating the database as legacy"
+		);
+	}
+	if format.version > CURRENT_STORAGE_FORMAT {
+		log::warn!(
+			target: "midnight::storage",
+			"The database has storage format {}, newer than this node's {CURRENT_STORAGE_FORMAT}; \
+			 it was created by node {}",
+			format.version,
+			format.created_by.as_deref().unwrap_or("unknown"),
+		);
+	}
+}
+
 #[allow(clippy::result_large_err)]
 fn parse_genesis_extrinsic_values(
 	values: &[serde_json::Value],
@@ -327,6 +361,9 @@ pub fn new_partial(
 
 	let (parity_db_instance, ledger_storage, require_create) =
 		open_paritydb(&db_path, &storage_config)?;
+	let storage_format = crate::backend::custom_parity_db::storage_format(&parity_db_instance.0)
+		.map_err(|e| ServiceError::Other(format!("reading the storage format marker: {e}")))?;
+	log_storage_format(&storage_format);
 	db_config.source = create_database_source(parity_db_instance, require_create)?;
 	let backend = sc_service::new_db_backend(db_config)?;
 
@@ -388,6 +425,11 @@ pub fn new_partial(
 				},
 			});
 
+	if let Some(m) = &ledger_metrics {
+		m.storage_format
+			.with_label_values(&[&storage_format.version.to_string(), storage_format.status()])
+			.set(1);
+	}
 	client
 		.execution_extensions()
 		.set_extensions_factory(ExtensionsFactory::<Block>::new(
