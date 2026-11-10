@@ -35,6 +35,7 @@ pub enum RuntimeVersion {
 	V2_0_0,
 	V2_1_0,
 	V2_1_100,
+	V2_1_200,
 	V3_0_0,
 }
 impl TryFrom<u32> for RuntimeVersion {
@@ -52,6 +53,7 @@ impl TryFrom<u32> for RuntimeVersion {
 			002_000_000 => Ok(Self::V2_0_0),
 			002_001_000 => Ok(Self::V2_1_0),
 			002_001_100 => Ok(Self::V2_1_100),
+			002_001_200 => Ok(Self::V2_1_200),
 			003_000_000 => Ok(Self::V3_0_0),
 			_ => Err(RuntimeVersionError::UnsupportedBlockVersion(value)),
 		}
@@ -69,6 +71,7 @@ impl RuntimeVersion {
 			Self::V2_0_0 => 002_000_000,
 			Self::V2_1_0 => 002_001_000,
 			Self::V2_1_100 => 002_001_100,
+			Self::V2_1_200 => 002_001_200,
 			Self::V3_0_0 => 003_000_000,
 		}
 	}
@@ -219,6 +222,12 @@ impl_midnight_metadata!(
 	MidnightMetadata2_1_100,
 	mn_meta_2_1_100,
 	midnight_node_metadata::midnight_metadata_2_1_100
+);
+
+impl_midnight_metadata!(
+	MidnightMetadata2_1_200,
+	mn_meta_2_1_200,
+	midnight_node_metadata::midnight_metadata_2_1_200
 );
 
 impl_midnight_metadata!(

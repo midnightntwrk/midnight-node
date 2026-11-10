@@ -33,6 +33,9 @@ pub mod midnight_metadata_2_1_0 {}
 #[subxt::subxt(runtime_metadata_path = "static/midnight_metadata_2.1.100.scale")]
 pub mod midnight_metadata_2_1_100 {}
 
+#[subxt::subxt(runtime_metadata_path = "static/midnight_metadata_2.1.200.scale")]
+pub mod midnight_metadata_2_1_200 {}
+
 #[subxt::subxt(runtime_metadata_path = "static/midnight_metadata_3.0.0.scale")]
 pub mod midnight_metadata_3_0_0 {}
 
