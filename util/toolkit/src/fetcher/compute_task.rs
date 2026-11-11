@@ -27,7 +27,8 @@ use crate::{
 			MidnightMetadata, MidnightMetadata0_21_0, MidnightMetadata0_22_0,
 			MidnightMetadata1_0_0, MidnightMetadata1_0_3, MidnightMetadata2_0_0,
 			MidnightMetadata2_1_0, MidnightMetadata2_1_100, MidnightMetadata2_1_200,
-			MidnightMetadata3_0_0, RuntimeVersion, RuntimeVersionError, decode_spec_version,
+			MidnightMetadata2_1_300, MidnightMetadata3_0_0, RuntimeVersion, RuntimeVersionError,
+			decode_spec_version,
 		},
 	},
 };
@@ -221,6 +222,15 @@ impl ComputeTask {
 			},
 			RuntimeVersion::V2_1_200 => {
 				Self::process_block_with_protocol::<MidnightMetadata2_1_200>(
+					block,
+					&header,
+					spec_version,
+					raw_spec_version,
+				)
+				.await
+			},
+			RuntimeVersion::V2_1_300 => {
+				Self::process_block_with_protocol::<MidnightMetadata2_1_300>(
 					block,
 					&header,
 					spec_version,
