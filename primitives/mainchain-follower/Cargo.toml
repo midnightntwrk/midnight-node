@@ -7,6 +7,7 @@ license-file.workspace = true
 
 [dependencies]
 parity-scale-codec.workspace = true
+midnight-primitives-candidate-registrations.workspace = true
 midnight-primitives-cnight-observation.workspace = true
 midnight-primitives-federated-authority-observation.workspace = true
 async-trait = { workspace = true, optional = true }
@@ -38,6 +39,7 @@ default = ["std"]
 std = [
     "parity-scale-codec/std",
     "sp-runtime/std",
+    "midnight-primitives-candidate-registrations/std",
     "sidechain-domain/std",
     "midnight-primitives-federated-authority-observation/std",
     "midnight-primitives-cnight-observation/std",

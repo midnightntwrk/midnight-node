@@ -26,6 +26,9 @@ pub mod db;
 #[cfg(feature = "std")]
 pub mod data_source;
 
+#[cfg(all(test, feature = "std"))]
+pub(crate) mod test_db;
+
 #[cfg(feature = "std")]
 pub use {
 	data_source::{
@@ -39,13 +42,19 @@ pub use {
 
 #[cfg(feature = "std")]
 pub mod inherent_provider {
+	use midnight_primitives_candidate_registrations::{
+		CardanoTxPosition, RegistrationsObservation,
+	};
 	use midnight_primitives_cnight_observation::{
 		CNightAddresses, CardanoPosition, ObservationCostModel, ObservedUtxos,
 	};
 	use midnight_primitives_federated_authority_observation::{
 		FederatedAuthorityData, FederatedAuthorityObservationConfig,
 	};
-	use sidechain_domain::McBlockHash;
+	use sidechain_domain::{
+		MainchainKeyHash, McBlockHash, McEpochNumber, PolicyId, StakeDelegation,
+	};
+	use std::collections::BTreeMap;
 
 	/// How one block's cNIGHT observation batch is bounded.
 	#[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +83,54 @@ pub mod inherent_provider {
 			bound: &ObservationBound,
 			spec_version: u32,
 		) -> Result<ObservedUtxos, Box<dyn std::error::Error + Send + Sync>>;
+	}
+
+	/// What the node reads from Cardano to keep the registration set current.
+	///
+	/// Both halves of a registered candidate come from here, but on different
+	/// clocks. The registration itself is observed once, as a deposit, and from
+	/// then on lives in runtime state. Its stake is Cardano's and changes every
+	/// epoch, so it is the only part still read per selection.
+	#[async_trait::async_trait]
+	pub trait CandidateRegistrationsDataSource {
+		/// Registration deposits after `start_position`, in Cardano order, up
+		/// to and including the block `up_to_block`, at most `limit` of them.
+		///
+		/// Only outputs carrying a token of `registration_policy_id` count: the
+		/// validator address is permissionless and anyone can leave anything
+		/// there, so the token is both the evidence that a real stake pool
+		/// posted the deposit and the filter that makes spamming the address
+		/// pointless.
+		///
+		/// The returned
+		/// [`next_position`](midnight_primitives_candidate_registrations::RegistrationsObservation::next_position)
+		/// is where the cursor goes once the batch has been applied. It does
+		/// not advance past a deposit that was not returned, including one that
+		/// failed to decode, and never moves backwards.
+		async fn get_registrations(
+			&self,
+			validator_address: &str,
+			registration_policy_id: &PolicyId,
+			start_position: CardanoTxPosition,
+			up_to_block: &McBlockHash,
+			limit: u32,
+		) -> Result<RegistrationsObservation, Box<dyn std::error::Error + Send + Sync>>;
+
+		/// Stake delegated to each of `pool_ids` in the settled epoch backing
+		/// `epoch`.
+		///
+		/// Pools Cardano states no stake for are absent from the result rather
+		/// than present with zero, because the join against the registration
+		/// set is an inner one: a pool with no stake keeps its registration and
+		/// is simply not selected this epoch.
+		async fn get_registered_candidate_stake(
+			&self,
+			epoch: McEpochNumber,
+			pool_ids: &[MainchainKeyHash],
+		) -> Result<
+			BTreeMap<MainchainKeyHash, StakeDelegation>,
+			Box<dyn std::error::Error + Send + Sync>,
+		>;
 	}
 
 	#[async_trait::async_trait]

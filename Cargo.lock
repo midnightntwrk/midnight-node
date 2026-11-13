@@ -9213,7 +9213,7 @@ dependencies = [
  "sp-core",
  "sp-inherents",
  "sp-runtime",
- "thiserror 2.0.18",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -9288,6 +9288,7 @@ dependencies = [
  "figment",
  "log",
  "lru 0.18.2",
+ "midnight-primitives-candidate-registrations",
  "midnight-primitives-cnight-observation",
  "midnight-primitives-federated-authority-observation",
  "parity-scale-codec",

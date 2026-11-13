@@ -12,17 +12,50 @@
 // limitations under the License.
 
 //! Db-Sync data source used by Partner Chain committee selection
+use crate::CandidateRegistrationsDataSource;
 use crate::data_source::metrics::{MidnightDataSourceMetrics, start_sub_query_timer};
 use crate::db::MultiAssetCache;
 use authority_selection_inherents::*;
+
 use db_sync_sqlx::{Asset, EpochNumber};
 use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
 use sidechain_domain::*;
 use sqlx::PgPool;
+
+use db_sync_sqlx::{Address, Asset, BlockNumber, EpochNumber};
+use midnight_primitives_candidate_registrations::{
+	CardanoTxPosition, ObservedRegistration, RegistrationsObservation,
+};
+use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
+use registration_datum::decode_registration_datum;
+use sidechain_domain::*;
+use sqlx::PgPool;
+use std::collections::{BTreeMap, HashMap};
+
 use std::error::Error;
+use std::sync::Mutex;
 
 pub mod cached;
 mod db_model;
+pub mod registration_datum;
+
+#[cfg(test)]
+mod tests;
+
+/// How many consecutive Cardano blocks to resolve the number of at a time.
+///
+/// Resolving one hash and resolving a run of them cost the same query, and a
+/// node asks about Cardano forwards: a replay walks the references its blocks
+/// carry, a caught-up node follows the tip. Ten thousand is a couple of days
+/// of Cardano for well under a megabyte, so the lookup that cannot be read
+/// ahead — each block naming a reference of its own — is paid once per window
+/// instead of once per block.
+const BLOCK_NUMBER_WINDOW: u32 = 10_000;
+
+/// When the resolved block numbers outgrow this, they are dropped and re-read.
+/// Two windows' worth leaves room for the run a node is working through and
+/// the one before it, which is what re-verifying an older block reaches into.
+const MAX_RESOLVED_BLOCK_NUMBERS: usize = 2 * BLOCK_NUMBER_WINDOW as usize;
 
 /// Db-Sync data source serving data for Partner Chain committee selection
 pub struct CandidatesDataSourceImpl {
@@ -32,6 +65,8 @@ pub struct CandidatesDataSourceImpl {
 	metrics_opt: Option<MidnightDataSourceMetrics>,
 	/// Cache for resolving multi_asset.id from (policy, name) pairs
 	multi_asset_cache: MultiAssetCache,
+	/// Cache for resolving a Cardano block hash to its block number
+	block_numbers: Mutex<HashMap<McBlockHash, BlockNumber>>,
 }
 
 observed_async_trait!(
@@ -73,6 +108,24 @@ impl AuthoritySelectionDataSource for CandidatesDataSourceImpl {
 		Ok(AriadneParameters { d_parameter, permissioned_candidates })
 	}
 
+	// Always empty: registered candidates no longer reach Ariadne this way.
+	//
+	// This used to re-read every unspent output at the candidates address on every
+	// epoch's selection and re-derive the candidate set from it. That path is gone.
+	// Registrations are observed once, as deposits since a cursor
+	// (`CandidateRegistrationsDataSource::get_registrations`), and the registration
+	// set lives in runtime state, which selection reads directly. Nothing was
+	// migrated because nothing was registered: no registration output exists on any
+	// network, and `num_registered_candidates` is zero everywhere, so an empty
+	// answer here is the answer the old query gave.
+	async fn get_candidates(
+			&self,
+			_epoch: McEpochNumber,
+			_committee_candidate_address: MainchainAddress
+	)-> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
+		Ok(Vec::new())
+	}
+
 	async fn get_epoch_nonce(&self, epoch: McEpochNumber) -> Result<Option<EpochNonce>, Box<dyn std::error::Error + Send + Sync>> {
 		let epoch = self.get_epoch_of_data_storage(epoch)?;
 		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "candidates_get_epoch_nonce");
@@ -86,6 +139,128 @@ impl AuthoritySelectionDataSource for CandidatesDataSourceImpl {
 	}
 });
 
+observed_async_trait!(
+impl CandidateRegistrationsDataSource for CandidatesDataSourceImpl {
+	async fn get_registrations(
+		&self,
+		validator_address: &str,
+		registration_policy_id: &PolicyId,
+		start_position: CardanoTxPosition,
+		up_to_block: &McBlockHash,
+		limit: u32,
+	) -> Result<RegistrationsObservation, Box<dyn std::error::Error + Send + Sync>> {
+		let tip_block_no = self.tip_block_number(up_to_block).await?.0;
+
+		// Steady state: Cardano blocks are slower than Midnight's, so a run of
+		// Midnight blocks observes the same tip, and the first of them leaves
+		// the cursor past it. The deposits query would then be asking about an
+		// empty range, so it is not asked — and because the tip resolves from
+		// cache, the whole observation is served without touching db-sync.
+		//
+		// This is the common case, not an optimisation of a rare one: a node
+		// that is caught up spends almost every block here.
+		let rows = if start_position.block_no > tip_block_no {
+			Vec::new()
+		} else {
+			self.registration_deposits(
+				validator_address,
+				registration_policy_id,
+				start_position,
+				tip_block_no,
+				limit,
+			)
+			.await?
+		};
+
+		Ok(assemble_observation(rows, start_position, tip_block_no, limit))
+	}
+
+	async fn get_registered_candidate_stake(
+		&self,
+		epoch: McEpochNumber,
+		pool_ids: &[MainchainKeyHash],
+	) -> Result<BTreeMap<MainchainKeyHash, StakeDelegation>, Box<dyn std::error::Error + Send + Sync>> {
+		if pool_ids.is_empty() {
+			return Ok(BTreeMap::new());
+		}
+		let epoch = EpochNumber::from(self.get_epoch_of_data_storage(epoch)?);
+		let hashes: Vec<[u8; 28]> = pool_ids.iter().map(|id| id.0).collect();
+
+		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "registrations_get_stake_distribution");
+		let entries = db_model::get_stake_distribution_for_pools(&self.pool, epoch, &hashes).await?;
+		drop(_sq_timer);
+
+		Ok(entries
+			.into_iter()
+			.map(|e| (MainchainKeyHash(e.pool_hash), StakeDelegation(e.stake.0)))
+			.collect())
+	}
+});
+
+/// Turns the rows of one registrations query into the batch the runtime will
+/// apply, and says where the cursor goes once it has.
+///
+/// Decoding failure is not skipping. A datum that does not decode stops the
+/// batch at that transaction and leaves the cursor pointing *at* it, so the
+/// deposits before it are applied and every later one waits. The next block
+/// re-reads the same undecodable deposit and stalls again, which is the
+/// intended behaviour: registration processing halts, loudly, until a node
+/// that understands the datum ships. Block production is untouched, because
+/// nothing about this batch is required for it.
+fn assemble_observation(
+	rows: Vec<db_model::RegistrationDepositRow>,
+	start_position: CardanoTxPosition,
+	tip_block_no: u32,
+	limit: u32,
+) -> RegistrationsObservation {
+	let row_count = rows.len();
+	let mut registrations = Vec::with_capacity(row_count);
+	let mut stalled_at = None;
+
+	for row in rows {
+		let position = row.position();
+		let utxo =
+			UtxoId { tx_hash: McTxHash(row.utxo_tx_hash), index: UtxoIndex(row.utxo_index.0) };
+
+		let Some(datum) = row.datum else {
+			log::error!(
+				"Registration {utxo:?} at {position} carries a Registration Token but no readable datum"
+			);
+			stalled_at = Some(position);
+			break;
+		};
+		match decode_registration_datum(&datum.0) {
+			Ok(datum) => registrations.push(ObservedRegistration { position, utxo, datum }),
+			Err(e) => {
+				log::error!("Failed to decode registration {utxo:?} at {position}: {e}");
+				stalled_at = Some(position);
+				break;
+			},
+		}
+	}
+
+	// A short batch means the query reached the tip with room to spare, so
+	// everything up to and including the tip block has been seen. A full one
+	// says nothing about what comes after the last row, so the cursor advances
+	// only past that transaction — which is a whole deposit, because a
+	// transaction carries at most one.
+	let next_position = if let Some(position) = stalled_at {
+		position
+	} else if limit == 0 {
+		start_position
+	} else if row_count as u32 >= limit {
+		registrations.last().map_or(start_position, |r| r.position.next())
+	} else {
+		CardanoTxPosition::new(tip_block_no.saturating_add(1), 0)
+	};
+
+	// The caller's tip can lag its own cursor — another node's observation may
+	// already have been applied past it. The cursor never moves backwards.
+	let next_position = next_position.max(start_position);
+
+	RegistrationsObservation { registrations, next_position }
+}
+
 impl CandidatesDataSourceImpl {
 	/// Creates new instance of the data source
 	pub async fn new(
@@ -96,7 +271,88 @@ impl CandidatesDataSourceImpl {
 		db_model::create_idx_tx_out_address(&pool).await?;
 		db_model::create_idx_ma_tx_out_id_ident(&pool).await?;
 		let multi_asset_cache = MultiAssetCache::new(pool.clone());
-		Ok(Self { pool: pool.clone(), metrics_opt, multi_asset_cache })
+		let block_numbers = Mutex::new(HashMap::new());
+		Ok(Self { pool, metrics_opt, multi_asset_cache, block_numbers })
+	}
+
+	/// The deposits query itself, bounded by a block number rather than by a
+	/// tip hash, which is what reading ahead of the caller's tip needs.
+	async fn registration_deposits(
+		&self,
+		validator_address: &str,
+		registration_policy_id: &PolicyId,
+		start_position: CardanoTxPosition,
+		end_block_no: u32,
+		limit: u32,
+	) -> Result<Vec<db_model::RegistrationDepositRow>, Box<dyn Error + Send + Sync>> {
+		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "registrations_get_deposits");
+		Ok(db_model::get_registration_deposits(
+			&self.pool,
+			&Address(validator_address.to_string()),
+			&registration_policy_id.0,
+			start_position,
+			BlockNumber(end_block_no),
+			limit,
+		)
+		.await?)
+	}
+
+	/// The newest Cardano block that cannot be rolled back, or `None` if
+	/// db-sync holds no block with a number yet.
+	async fn latest_stable_block_no(
+		&self,
+		security_parameter: u32,
+	) -> Result<Option<u32>, Box<dyn Error + Send + Sync>> {
+		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "registrations_get_stable_block");
+		Ok(db_model::get_latest_stable_block(&self.pool, security_parameter)
+			.await?
+			.map(|b| b.0))
+	}
+
+	/// The block number of a Cardano block hash, resolved together with the run
+	/// of blocks that follows it.
+	///
+	/// Caching this alone would not help a node replaying history, because
+	/// every block it replays names a reference it has not seen before, and a
+	/// cache only pays on a repeat. Reading the window forward is what turns
+	/// those first-time lookups into one query — the same argument the
+	/// deposits buffer makes one layer up.
+	///
+	/// Entries never go stale: a block's number is part of the block, so a
+	/// hash resolves to the same number forever. The mapping can only
+	/// *disappear*, by db-sync dropping the block — but a caller bounds its
+	/// observation by a stable tip, and a block that is stable is one that
+	/// cannot be rolled back.
+	async fn tip_block_number(
+		&self,
+		hash: &McBlockHash,
+	) -> Result<BlockNumber, Box<dyn Error + Send + Sync>> {
+		if let Ok(resolved) = self.block_numbers.lock()
+			&& let Some(block_no) = resolved.get(hash)
+		{
+			return Ok(*block_no);
+		}
+
+		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "registrations_get_block_numbers");
+		let window =
+			db_model::get_block_numbers_from(&self.pool, &hash.0, BLOCK_NUMBER_WINDOW).await?;
+		drop(_sq_timer);
+
+		let block_no = window
+			.iter()
+			.find(|row| row.hash == hash.0)
+			.map(|row| row.block_no)
+			.ok_or_else(|| {
+				db_model::DataSourceError::ExpectedDataNotFound(format!("Cardano block {hash:?}"))
+			})?;
+
+		if let Ok(mut resolved) = self.block_numbers.lock() {
+			if resolved.len() >= MAX_RESOLVED_BLOCK_NUMBERS {
+				resolved.clear();
+			}
+			resolved.extend(window.into_iter().map(|row| (McBlockHash(row.hash), row.block_no)));
+		}
+		Ok(block_no)
 	}
 
 	/// Creates a new caching instance of the data source

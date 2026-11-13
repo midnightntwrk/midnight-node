@@ -11,9 +11,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::db::DbDatum;
-use db_sync_sqlx::{BlockNumber, EpochNumber, SlotNumber, TxIndex, TxIndexInBlock};
+use crate::db::{DbDatum, DbDatumIfValid};
+use db_sync_sqlx::{Address, BlockNumber, EpochNumber, SlotNumber, TxIndex, TxIndexInBlock};
 use log::info;
+use midnight_primitives_candidate_registrations::CardanoTxPosition;
 use sqlx::{Pool, Postgres};
 
 /// Error type returned by Db-Sync based data sources
@@ -200,4 +201,158 @@ async fn index_exists(pool: &Pool<Postgres>, index_name: &str) -> Result<bool, s
 		.fetch_all(pool)
 		.await
 		.map(|rows| rows.len() == 1)
+}
+
+/// One output at the candidates validator address carrying a Registration
+/// Token, as the registrations query returns it.
+#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
+pub(crate) struct RegistrationDepositRow {
+	pub block_no: BlockNumber,
+	pub tx_index_in_block: TxIndexInBlock,
+	pub utxo_tx_hash: [u8; 32],
+	pub utxo_index: TxIndex,
+	/// `None` for a deposit whose datum cannot be read out of the row at all.
+	/// Anyone can pay to the validator address, so that must not fail the
+	/// query: the deposit stalls observation where it sits, like one whose
+	/// datum reads but does not decode.
+	#[sqlx(try_from = "DbDatumIfValid")]
+	pub datum: Option<DbDatum>,
+}
+
+impl RegistrationDepositRow {
+	/// Where the depositing transaction sits in Cardano's total order.
+	pub(crate) fn position(&self) -> CardanoTxPosition {
+		CardanoTxPosition::new(self.block_no.0, self.tx_index_in_block.0)
+	}
+}
+
+/// Returns registration deposits in `(block_no, tx_index_in_block)` order,
+/// starting at `start` and ending at the last transaction of `end_block`, at
+/// most `limit` of them.
+///
+/// Only outputs carrying a token of `registration_policy_id` are returned. The
+/// validator address is permissionless, so the token is what separates a
+/// registration from anything anyone chose to leave there: the minting policy
+/// mints it only for a real stake pool, and this is the cheapest place to ask.
+///
+/// `DISTINCT ON` is what holds one transaction to one deposit, which the
+/// runtime requires of an observation and which the cursor's granularity
+/// assumes. Two rows for one transaction are possible without it: a second
+/// output at the address could also carry a token, or one output could carry
+/// several assets of the same policy. Ordering by `tx_out.index` resolves
+/// either to the transaction's first such output, which is where a
+/// registration is.
+pub(crate) async fn get_registration_deposits(
+	pool: &Pool<Postgres>,
+	address: &Address,
+	registration_policy_id: &[u8],
+	start: CardanoTxPosition,
+	end_block: BlockNumber,
+	limit: u32,
+) -> Result<Vec<RegistrationDepositRow>, SqlxError> {
+	let sql = "SELECT DISTINCT ON (block.block_no, tx.block_index)
+			block.block_no     AS block_no,
+			tx.block_index     AS tx_index_in_block,
+			tx.hash            AS utxo_tx_hash,
+			tx_out.index       AS utxo_index,
+			datum.value        AS datum
+		FROM tx_out
+		INNER JOIN tx                  ON tx.id = tx_out.tx_id
+		INNER JOIN block               ON block.id = tx.block_id
+		INNER JOIN ma_tx_out           ON ma_tx_out.tx_out_id = tx_out.id
+		INNER JOIN multi_asset         ON multi_asset.id = ma_tx_out.ident
+		LEFT JOIN datum                ON datum.hash = tx_out.data_hash
+		WHERE tx_out.address = $1
+			AND multi_asset.policy = $2
+			AND block.block_no >= $3 AND block.block_no <= $5
+			AND (block.block_no > $3 OR tx.block_index >= $4)
+		ORDER BY block.block_no, tx.block_index, tx_out.index
+		LIMIT $6";
+	Ok(sqlx::query_as::<_, RegistrationDepositRow>(sql)
+		.bind(&address.0)
+		.bind(registration_policy_id)
+		.bind(BlockNumber(start.block_no))
+		.bind(start.tx_index_in_block as i32)
+		.bind(end_block)
+		.bind(limit as i64)
+		.fetch_all(pool)
+		.await?)
+}
+
+/// Returns the stake delegated to each of `pool_ids` in `epoch`.
+///
+/// Pools Cardano states no stake for are absent from the result rather than
+/// present with zero: the join against the registration set is an inner one,
+/// and a pool with no stake is not a candidate this epoch.
+pub(crate) async fn get_stake_distribution_for_pools(
+	pool: &Pool<Postgres>,
+	epoch: EpochNumber,
+	pool_ids: &[[u8; 28]],
+) -> Result<Vec<StakePoolEntry>, SqlxError> {
+	let pool_ids: Vec<&[u8]> = pool_ids.iter().map(|id| id.as_slice()).collect();
+	let sql = "
+        SELECT ph.hash_raw as pool_hash, SUM(es.amount) as stake
+        FROM epoch_stake es
+        INNER JOIN pool_hash ph ON es.pool_id = ph.id
+        WHERE es.epoch_no = $1 AND ph.hash_raw = ANY($2)
+        GROUP BY ph.hash_raw";
+	Ok(sqlx::query_as::<_, StakePoolEntry>(sql)
+		.bind(epoch)
+		.bind(pool_ids)
+		.fetch_all(pool)
+		.await?)
+}
+
+/// Returns the number of the newest Cardano block that cannot be rolled back,
+/// which is `security_parameter` blocks behind the one db-sync has last.
+///
+/// This is deliberately not derived from any Midnight block's Cardano
+/// reference. A node replaying history asks about references that are months
+/// old, and reading ahead to them would read ahead by nothing; the point of
+/// this bound is to reach the part of Cardano that exists *now*, so one query
+/// can answer the whole replay.
+pub(crate) async fn get_latest_stable_block(
+	pool: &Pool<Postgres>,
+	security_parameter: u32,
+) -> Result<Option<BlockNumber>, SqlxError> {
+	// Byron-era blocks have a null block_no, so they are not candidates for
+	// being the chain's last block.
+	let sql =
+		"SELECT block_no FROM block WHERE block_no IS NOT NULL ORDER BY block_no DESC LIMIT 1";
+	let latest: Option<i32> = sqlx::query_scalar(sql).fetch_optional(pool).await?;
+	Ok(latest.map(|latest| {
+		BlockNumber(u32::try_from(latest).unwrap_or(0).saturating_sub(security_parameter))
+	}))
+}
+
+/// A Cardano block hash alongside the number it identifies.
+#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
+pub(crate) struct BlockNumberRow {
+	pub hash: [u8; 32],
+	pub block_no: BlockNumber,
+}
+
+/// Returns `hash` and the `window` - 1 block numbers that follow it, in order.
+///
+/// Resolving one hash costs the same query as resolving a run of them, and a
+/// node works through Cardano forwards — replaying history or following the
+/// tip — so the run is what it will ask for next. An empty result means
+/// db-sync has no block of that hash.
+pub(crate) async fn get_block_numbers_from(
+	pool: &Pool<Postgres>,
+	hash: &[u8; 32],
+	window: u32,
+) -> Result<Vec<BlockNumberRow>, SqlxError> {
+	// Byron-era blocks have a null block_no; the range comparison drops them.
+	let sql = "WITH anchor AS (SELECT block_no FROM block WHERE hash = $1)
+		SELECT block.hash AS hash, block.block_no AS block_no
+		FROM block, anchor
+		WHERE block.block_no >= anchor.block_no
+			AND block.block_no < anchor.block_no + $2
+		ORDER BY block.block_no";
+	Ok(sqlx::query_as::<_, BlockNumberRow>(sql)
+		.bind(hash.as_slice())
+		.bind(window as i32)
+		.fetch_all(pool)
+		.await?)
 }

@@ -145,7 +145,8 @@ pub struct PoolSignatureBytes(pub [u8; POOL_SIGNATURE_LEN]);
 /// UTxO disappearing: A6 says the transaction spending a registration output
 /// deposits a new registration output, which may carry the Inactive flag, so
 /// the layers close to the indexer never have to track consumption at all.
-/// The deposit that stands a pool down need not resemble the one it replaces.
+/// The deposit that inactivates a registration need not resemble the one it
+/// replaces.
 #[derive(
 	Clone,
 	Copy,
@@ -161,7 +162,7 @@ pub struct PoolSignatureBytes(pub [u8; POOL_SIGNATURE_LEN]);
 pub enum RegistrationStatus {
 	/// The pool is claiming the keys in this datum.
 	Active,
-	/// The pool is standing down the registration it last posted.
+	/// The pool is inactivating the registration it last posted.
 	Inactive,
 }
 
@@ -170,8 +171,6 @@ pub enum RegistrationStatus {
 	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
 pub struct RegistrationDatum {
-	/// Whether this deposit claims a candidacy or stands one down.
-	pub status: RegistrationStatus,
 	/// The pool's cold verification key — the pool's identity.
 	pub cold_pub_key: StakePoolPublicKey,
 	/// That key's signature over the registration message. Checked on Cardano.
@@ -180,6 +179,8 @@ pub struct RegistrationDatum {
 	pub cross_chain_pub_key: CrossChainPublicKeyBytes,
 	/// Proof that the registrant holds `cross_chain_pub_key`.
 	pub cross_chain_signature: CrossChainSignatureBytes,
+	/// Whether this deposit claims a candidacy or inactivates one.
+	pub status: RegistrationStatus,
 	/// Session keys, each next to its own proof of possession.
 	pub keys: CandidateKeys,
 }
@@ -294,7 +295,7 @@ pub enum RegistrationInvalidReason {
 /// A registration first appears Active or, if it failed admission, Invalid.
 /// A pool may register afresh from any of the three, so every state can move
 /// to Active or Invalid; only a state that is not already Inactive can be
-/// stood down. The pallet keeps only the state the latest event left behind,
+/// inactivated. The pallet keeps only the state the latest event left behind,
 /// and never drops a record — the map only ever grows, so a pool that has
 /// registered once stays addressable whatever it did afterwards.
 #[derive(
