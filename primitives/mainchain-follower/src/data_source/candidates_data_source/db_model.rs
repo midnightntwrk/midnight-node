@@ -12,15 +12,10 @@
 // limitations under the License.
 
 use crate::db::{DbDatum, DbDatumIfValid};
-use cardano_serialization_lib::PlutusData;
 use db_sync_sqlx::{Address, BlockNumber, EpochNumber, SlotNumber, TxIndex, TxIndexInBlock};
 use log::info;
-use sidechain_domain::{McTxHash, UtxoId, UtxoIndex};
-use sqlx::{PgPool, Pool, Postgres};
-use std::cell::OnceCell;
-use std::str::FromStr;
-use std::sync::Arc;
-use tokio::sync::Mutex;
+use midnight_primitives_candidate_registrations::CardanoTxPosition;
+use sqlx::{Pool, Postgres};
 
 /// Error type returned by Db-Sync based data sources
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -208,20 +203,6 @@ pub(crate) struct TokenTxOutput {
 #[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
 pub(crate) struct MainchainEpochNonce(pub Vec<u8>);
 
-pub(crate) async fn get_latest_block_for_epoch(
-	pool: &Pool<Postgres>,
-	epoch: EpochNumber,
-) -> Result<Option<Block>, SqlxError> {
-	// Query below contains additional filters for slot_no and block_no not null, because
-	// there exists blocks in Byron Era with Ouroboros classic consensus that have null values for these fields.
-	let sql = "SELECT block.block_no, block.hash, block.epoch_no, block.slot_no
-		FROM block
-		WHERE block.epoch_no <= $1 AND block.slot_no IS NOT NULL AND block.block_no IS NOT NULL
-		ORDER BY block.slot_no DESC
-		LIMIT 1";
-	Ok(sqlx::query_as::<_, Block>(sql).bind(epoch).fetch_optional(pool).await?)
-}
-
 /// Returns number of the latest epoch that is stable - no block in such an epoch can be rolled back.
 /// The latest stable epoch is one less than epoch of the highest stable block (HSB),
 /// because unstable part could be replaced with blocks sequence starting from the block that has
@@ -241,19 +222,6 @@ LIMIT 1";
 		.fetch_optional(pool)
 		.await?
 		.map(EpochNumber::from))
-}
-
-pub(crate) async fn get_stake_distribution(
-	pool: &Pool<Postgres>,
-	epoch: EpochNumber,
-) -> Result<Vec<StakePoolEntry>, SqlxError> {
-	let sql = "
-        SELECT ph.hash_raw as pool_hash, SUM(es.amount) as stake
-        FROM epoch_stake es
-        INNER JOIN pool_hash ph ON es.pool_id = ph.id
-        WHERE es.epoch_no = $1
-        GROUP BY ph.hash_raw";
-	Ok(sqlx::query_as::<_, StakePoolEntry>(sql).bind(epoch).fetch_all(pool).await?)
 }
 
 /// Returns the token data of the given policy at the given slot.
@@ -312,116 +280,6 @@ pub async fn get_epoch_for_block_hash(
 		.map(EpochNumber::from))
 }
 
-pub(crate) async fn get_utxos_for_address(
-	pool: &Pool<Postgres>,
-	address: &Address,
-	block: BlockNumber,
-	tx_in_configuration: TxInConfiguration,
-) -> Result<Vec<MainchainTxOutput>, SqlxError> {
-	match tx_in_configuration {
-		TxInConfiguration::Enabled => {
-			get_utxos_for_address_tx_in_enabled(pool, address, block).await
-		},
-		TxInConfiguration::Consumed => {
-			get_utxos_for_address_tx_in_consumed(pool, address, block).await
-		},
-	}
-}
-
-pub(crate) async fn get_utxos_for_address_tx_in_enabled(
-	pool: &Pool<Postgres>,
-	address: &Address,
-	block: BlockNumber,
-) -> Result<Vec<MainchainTxOutput>, SqlxError> {
-	let query = "SELECT
-          		origin_tx.hash as utxo_id_tx_hash,
-          		tx_out.index as utxo_id_index,
-          		origin_block.block_no as tx_block_no,
-          		origin_block.slot_no as tx_slot_no,
-          		origin_block.epoch_no as tx_epoch_no,
-          		origin_tx.block_index as tx_index_in_block,
-          		tx_out.address,
-          		datum.value as datum,
-          		array_agg(concat_ws('#', encode(consumes_tx.hash, 'hex'), consumes_tx_in.tx_out_index) ORDER BY consumes_tx.hash, consumes_tx_in.tx_out_index) as tx_inputs
-			FROM tx_out
-			INNER JOIN tx    origin_tx       ON tx_out.tx_id = origin_tx.id
-			INNER JOIN block origin_block    ON origin_tx.block_id = origin_block.id
-          	LEFT JOIN tx_in consuming_tx_in  ON tx_out.tx_id = consuming_tx_in.tx_out_id AND tx_out.index = consuming_tx_in.tx_out_index
-          	LEFT JOIN tx    consuming_tx     ON consuming_tx_in.tx_in_id = consuming_tx.id
-          	LEFT JOIN block consuming_block  ON consuming_tx.block_id = consuming_block.id
-			LEFT JOIN tx_in consumes_tx_in   ON consumes_tx_in.tx_in_id = origin_tx.id
-          	LEFT JOIN tx_out consumes_tx_out ON consumes_tx_out.tx_id = consumes_tx_in.tx_out_id AND consumes_tx_in.tx_out_index = consumes_tx_out.index
-          	LEFT JOIN tx consumes_tx         ON consumes_tx.id = consumes_tx_out.tx_id
-          	LEFT JOIN datum                  ON tx_out.data_hash = datum.hash
-          	WHERE
-          		tx_out.address = $1 AND origin_block.block_no <= $2
-          		AND (consuming_tx_in.id IS NULL OR consuming_block.block_no > $2)
-          		GROUP BY (
-					utxo_id_tx_hash,
-					utxo_id_index,
-					tx_block_no,
-					tx_slot_no,
-					tx_epoch_no,
-					tx_index_in_block,
-					tx_out.address,
-					datum
-				)";
-	let rows = sqlx::query_as::<_, MainchainTxOutputRow>(query)
-		.bind(&address.0)
-		.bind(block)
-		.fetch_all(pool)
-		.await?;
-	let result: Result<Vec<MainchainTxOutput>, sqlx::Error> =
-		rows.into_iter().map(MainchainTxOutput::try_from).collect();
-	Ok(result?)
-}
-
-pub(crate) async fn get_utxos_for_address_tx_in_consumed(
-	pool: &Pool<Postgres>,
-	address: &Address,
-	block: BlockNumber,
-) -> Result<Vec<MainchainTxOutput>, SqlxError> {
-	let query = "SELECT
-          		origin_tx.hash as utxo_id_tx_hash,
-          		tx_out.index as utxo_id_index,
-          		origin_block.block_no as tx_block_no,
-          		origin_block.slot_no as tx_slot_no,
-          		origin_block.epoch_no as tx_epoch_no,
-          		origin_tx.block_index as tx_index_in_block,
-          		tx_out.address,
-          		datum.value as datum,
-          		array_agg(concat_ws('#', encode(consumes_tx.hash, 'hex'), consumes_tx_out.index) ORDER BY consumes_tx.hash, consumes_tx_out.index) as tx_inputs
-			FROM tx_out
-			INNER JOIN tx    origin_tx       ON tx_out.tx_id = origin_tx.id
-			INNER JOIN block origin_block    ON origin_tx.block_id = origin_block.id
-			LEFT JOIN tx    consuming_tx     ON tx_out.consumed_by_tx_id = consuming_tx.id
-			LEFT JOIN block consuming_block  ON consuming_tx.block_id = consuming_block.id
-			LEFT JOIN tx_out consumes_tx_out ON consumes_tx_out.consumed_by_tx_id = origin_tx.id
-			LEFT JOIN tx consumes_tx         ON consumes_tx.id = consumes_tx_out.tx_id
-			LEFT JOIN datum                  ON tx_out.data_hash = datum.hash
-          	WHERE
-          		tx_out.address = $1 AND origin_block.block_no <= $2
-          		AND (tx_out.consumed_by_tx_id IS NULL OR consuming_block.block_no > $2)
-          		GROUP BY (
-					utxo_id_tx_hash,
-					utxo_id_index,
-					tx_block_no,
-					tx_slot_no,
-					tx_epoch_no,
-					tx_index_in_block,
-					tx_out.address,
-					datum
-				)";
-	let rows = sqlx::query_as::<_, MainchainTxOutputRow>(query)
-		.bind(&address.0)
-		.bind(block)
-		.fetch_all(pool)
-		.await?;
-	let result: Result<Vec<MainchainTxOutput>, sqlx::Error> =
-		rows.into_iter().map(MainchainTxOutput::try_from).collect();
-	Ok(result?)
-}
-
 /// Used by `get_token_utxo_for_epoch` (CandidatesDataSourceImpl),
 pub(crate) async fn create_idx_ma_tx_out_ident(pool: &Pool<Postgres>) -> Result<(), SqlxError> {
 	let exists = index_exists(pool, "idx_ma_tx_out_ident").await?;
@@ -470,4 +328,158 @@ async fn index_exists(pool: &Pool<Postgres>, index_name: &str) -> Result<bool, s
 		.fetch_all(pool)
 		.await
 		.map(|rows| rows.len() == 1)
+}
+
+/// One output at the candidates validator address carrying a Registration
+/// Token, as the registrations query returns it.
+#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
+pub(crate) struct RegistrationDepositRow {
+	pub block_no: BlockNumber,
+	pub tx_index_in_block: TxIndexInBlock,
+	pub utxo_tx_hash: [u8; 32],
+	pub utxo_index: TxIndex,
+	/// `None` for a deposit whose datum cannot be read out of the row at all.
+	/// Anyone can pay to the validator address, so that must not fail the
+	/// query: the deposit stalls observation where it sits, like one whose
+	/// datum reads but does not decode.
+	#[sqlx(try_from = "DbDatumIfValid")]
+	pub datum: Option<DbDatum>,
+}
+
+impl RegistrationDepositRow {
+	/// Where the depositing transaction sits in Cardano's total order.
+	pub(crate) fn position(&self) -> CardanoTxPosition {
+		CardanoTxPosition::new(self.block_no.0, self.tx_index_in_block.0)
+	}
+}
+
+/// Returns registration deposits in `(block_no, tx_index_in_block)` order,
+/// starting at `start` and ending at the last transaction of `end_block`, at
+/// most `limit` of them.
+///
+/// Only outputs carrying a token of `registration_policy_id` are returned. The
+/// validator address is permissionless, so the token is what separates a
+/// registration from anything anyone chose to leave there: the minting policy
+/// mints it only for a real stake pool, and this is the cheapest place to ask.
+///
+/// `DISTINCT ON` is what holds one transaction to one deposit, which the
+/// runtime requires of an observation and which the cursor's granularity
+/// assumes. Two rows for one transaction are possible without it: a second
+/// output at the address could also carry a token, or one output could carry
+/// several assets of the same policy. Ordering by `tx_out.index` resolves
+/// either to the transaction's first such output, which is where a
+/// registration is.
+pub(crate) async fn get_registration_deposits(
+	pool: &Pool<Postgres>,
+	address: &Address,
+	registration_policy_id: &[u8],
+	start: CardanoTxPosition,
+	end_block: BlockNumber,
+	limit: u32,
+) -> Result<Vec<RegistrationDepositRow>, SqlxError> {
+	let sql = "SELECT DISTINCT ON (block.block_no, tx.block_index)
+			block.block_no     AS block_no,
+			tx.block_index     AS tx_index_in_block,
+			tx.hash            AS utxo_tx_hash,
+			tx_out.index       AS utxo_index,
+			datum.value        AS datum
+		FROM tx_out
+		INNER JOIN tx                  ON tx.id = tx_out.tx_id
+		INNER JOIN block               ON block.id = tx.block_id
+		INNER JOIN ma_tx_out           ON ma_tx_out.tx_out_id = tx_out.id
+		INNER JOIN multi_asset         ON multi_asset.id = ma_tx_out.ident
+		LEFT JOIN datum                ON datum.hash = tx_out.data_hash
+		WHERE tx_out.address = $1
+			AND multi_asset.policy = $2
+			AND block.block_no >= $3 AND block.block_no <= $5
+			AND (block.block_no > $3 OR tx.block_index >= $4)
+		ORDER BY block.block_no, tx.block_index, tx_out.index
+		LIMIT $6";
+	Ok(sqlx::query_as::<_, RegistrationDepositRow>(sql)
+		.bind(&address.0)
+		.bind(registration_policy_id)
+		.bind(BlockNumber(start.block_no))
+		.bind(start.tx_index_in_block as i32)
+		.bind(end_block)
+		.bind(limit as i64)
+		.fetch_all(pool)
+		.await?)
+}
+
+/// Returns the stake delegated to each of `pool_ids` in `epoch`.
+///
+/// Pools Cardano states no stake for are absent from the result rather than
+/// present with zero: the join against the registration set is an inner one,
+/// and a pool with no stake is not a candidate this epoch.
+pub(crate) async fn get_stake_distribution_for_pools(
+	pool: &Pool<Postgres>,
+	epoch: EpochNumber,
+	pool_ids: &[[u8; 28]],
+) -> Result<Vec<StakePoolEntry>, SqlxError> {
+	let pool_ids: Vec<&[u8]> = pool_ids.iter().map(|id| id.as_slice()).collect();
+	let sql = "
+        SELECT ph.hash_raw as pool_hash, SUM(es.amount) as stake
+        FROM epoch_stake es
+        INNER JOIN pool_hash ph ON es.pool_id = ph.id
+        WHERE es.epoch_no = $1 AND ph.hash_raw = ANY($2)
+        GROUP BY ph.hash_raw";
+	Ok(sqlx::query_as::<_, StakePoolEntry>(sql)
+		.bind(epoch)
+		.bind(pool_ids)
+		.fetch_all(pool)
+		.await?)
+}
+
+/// Returns the number of the newest Cardano block that cannot be rolled back,
+/// which is `security_parameter` blocks behind the one db-sync has last.
+///
+/// This is deliberately not derived from any Midnight block's Cardano
+/// reference. A node replaying history asks about references that are months
+/// old, and reading ahead to them would read ahead by nothing; the point of
+/// this bound is to reach the part of Cardano that exists *now*, so one query
+/// can answer the whole replay.
+pub(crate) async fn get_latest_stable_block(
+	pool: &Pool<Postgres>,
+	security_parameter: u32,
+) -> Result<Option<BlockNumber>, SqlxError> {
+	// Byron-era blocks have a null block_no, so they are not candidates for
+	// being the chain's last block.
+	let sql =
+		"SELECT block_no FROM block WHERE block_no IS NOT NULL ORDER BY block_no DESC LIMIT 1";
+	let latest: Option<i32> = sqlx::query_scalar(sql).fetch_optional(pool).await?;
+	Ok(latest.map(|latest| {
+		BlockNumber(u32::try_from(latest).unwrap_or(0).saturating_sub(security_parameter))
+	}))
+}
+
+/// A Cardano block hash alongside the number it identifies.
+#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
+pub(crate) struct BlockNumberRow {
+	pub hash: [u8; 32],
+	pub block_no: BlockNumber,
+}
+
+/// Returns `hash` and the `window` - 1 block numbers that follow it, in order.
+///
+/// Resolving one hash costs the same query as resolving a run of them, and a
+/// node works through Cardano forwards — replaying history or following the
+/// tip — so the run is what it will ask for next. An empty result means
+/// db-sync has no block of that hash.
+pub(crate) async fn get_block_numbers_from(
+	pool: &Pool<Postgres>,
+	hash: &[u8; 32],
+	window: u32,
+) -> Result<Vec<BlockNumberRow>, SqlxError> {
+	// Byron-era blocks have a null block_no; the range comparison drops them.
+	let sql = "WITH anchor AS (SELECT block_no FROM block WHERE hash = $1)
+		SELECT block.hash AS hash, block.block_no AS block_no
+		FROM block, anchor
+		WHERE block.block_no >= anchor.block_no
+			AND block.block_no < anchor.block_no + $2
+		ORDER BY block.block_no";
+	Ok(sqlx::query_as::<_, BlockNumberRow>(sql)
+		.bind(hash.as_slice())
+		.bind(window as i32)
+		.fetch_all(pool)
+		.await?)
 }

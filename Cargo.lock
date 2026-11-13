@@ -9073,6 +9073,7 @@ dependencies = [
  "itertools 0.14.0",
  "log",
  "lru 0.18.2",
+ "midnight-primitives-candidate-registrations",
  "midnight-primitives-cnight-observation",
  "midnight-primitives-federated-authority-observation",
  "parity-scale-codec",

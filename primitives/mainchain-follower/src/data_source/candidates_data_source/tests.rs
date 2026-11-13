@@ -1,0 +1,583 @@
+// This file is part of midnight-node.
+// Copyright (C) Midnight Foundation
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 (the "License");
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The registration queries, run against a db-sync schema.
+//!
+//! Each test starts its own Postgres container (see [`crate::test_db`]), so
+//! these need a running Docker.
+//!
+//! The fixtures in `testdata/candidate-registrations` are what the queries are
+//! stated against: six Cardano blocks holding one registration deposit each,
+//! interleaved with the near misses that must not be read as registrations.
+
+use super::*;
+use midnight_primitives_candidate_registrations::{
+	CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey, CrossChainPublicKeyBytes,
+	CrossChainSignatureBytes, POOL_SIGNATURE_LEN, PoolSignatureBytes, RegistrationDatum,
+	RegistrationStatus,
+};
+use sqlx::PgPool;
+
+use super::cached;
+
+const MIGRATIONS: &str = "./testdata/candidate-registrations";
+
+const VALIDATOR_ADDRESS: &str = "addr_test_candidates_validator";
+const REGISTRATION_POLICY: PolicyId = PolicyId([0xa1; 28]);
+const OTHER_POLICY: PolicyId = PolicyId([0xb2; 28]);
+/// Past every fixture block, so a query bounded by it sees all of them.
+const TIP: u32 = 105;
+/// More than the fixtures hold, so a query bounded by it is bounded by the tip.
+const NO_LIMIT: u32 = 100;
+
+async fn source(pool: PgPool) -> CandidatesDataSourceImpl {
+	CandidatesDataSourceImpl::new(pool, None).await.unwrap()
+}
+
+/// The hash of the fixture block with this number, as `get_registrations`
+/// takes its upper bound.
+fn block_hash(block_no: u32) -> McBlockHash {
+	McBlockHash([u8::try_from(block_no % 256).unwrap(); 32])
+}
+
+fn position(block_no: u32, tx_index_in_block: u32) -> CardanoTxPosition {
+	CardanoTxPosition::new(block_no, tx_index_in_block)
+}
+
+fn utxo(tx_hash_byte: u8, index: u16) -> UtxoId {
+	UtxoId { tx_hash: McTxHash([tx_hash_byte; 32]), index: UtxoIndex(index) }
+}
+
+fn key(id: [u8; 4], byte: u8) -> CandidateKey {
+	CandidateKey {
+		id,
+		bytes: vec![byte; 32].try_into().unwrap(),
+		proof: vec![byte; 64].try_into().unwrap(),
+	}
+}
+
+fn datum(
+	status: RegistrationStatus,
+	cold_key_byte: u8,
+	keys: Vec<CandidateKey>,
+) -> RegistrationDatum {
+	RegistrationDatum {
+		cold_pub_key: StakePoolPublicKey([cold_key_byte; 32]),
+		pool_signature: PoolSignatureBytes([0x22; POOL_SIGNATURE_LEN]),
+		cross_chain_pub_key: CrossChainPublicKeyBytes([0x33; CROSS_CHAIN_PUBLIC_KEY_LEN]),
+		cross_chain_signature: CrossChainSignatureBytes([0x44; CROSS_CHAIN_SIGNATURE_LEN]),
+		status,
+		keys: keys.try_into().unwrap(),
+	}
+}
+
+fn pool_a_activates() -> ObservedRegistration {
+	ObservedRegistration {
+		position: position(100, 0),
+		utxo: utxo(0xe8, 0),
+		datum: datum(
+			RegistrationStatus::Active,
+			0x0a,
+			vec![key(*b"aura", 0x71), key(*b"gran", 0x72)],
+		),
+	}
+}
+
+fn pool_b_inactivates() -> ObservedRegistration {
+	ObservedRegistration {
+		position: position(101, 3),
+		utxo: utxo(0xeb, 0),
+		datum: datum(RegistrationStatus::Inactive, 0x0b, vec![]),
+	}
+}
+
+fn pool_c_activates() -> ObservedRegistration {
+	ObservedRegistration {
+		position: position(103, 2),
+		utxo: utxo(0xed, 0),
+		datum: datum(RegistrationStatus::Active, 0x0c, vec![key(*b"gran", 0x73)]),
+	}
+}
+
+async fn registrations(
+	pool: PgPool,
+	start: CardanoTxPosition,
+	up_to_block: u32,
+	limit: u32,
+) -> RegistrationsObservation {
+	source(pool)
+		.await
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			start,
+			&block_hash(up_to_block),
+			limit,
+		)
+		.await
+		.unwrap()
+}
+
+#[tokio::test]
+async fn reads_deposits_in_cardano_order_ignoring_everything_else() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// Everything up to the undecodable deposit in block 104: the token-less
+	// output, the token at another address and the token of another policy are
+	// all passed over, and pool B's second token-bearing output does not
+	// become a second deposit for the one transaction that paid it.
+	let observed = registrations(pool, position(0, 0), TIP, NO_LIMIT).await;
+
+	assert_eq!(
+		observed.registrations,
+		vec![pool_a_activates(), pool_b_inactivates(), pool_c_activates()]
+	);
+	assert_eq!(observed.next_position, position(104, 0));
+}
+
+#[tokio::test]
+async fn starts_at_the_cursor() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// The cursor sits on pool B's transaction, which has not been applied yet.
+	let observed = registrations(pool, position(101, 3), TIP, NO_LIMIT).await;
+
+	assert_eq!(observed.registrations, vec![pool_b_inactivates(), pool_c_activates()]);
+}
+
+#[tokio::test]
+async fn skips_what_the_cursor_has_passed() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// One past pool B's transaction, which is where applying it leaves the
+	// cursor. Earlier transactions of the same block stay behind it.
+	let observed = registrations(pool, position(101, 4), TIP, NO_LIMIT).await;
+
+	assert_eq!(observed.registrations, vec![pool_c_activates()]);
+}
+
+#[tokio::test]
+async fn stops_at_the_requested_block() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// The caller's Cardano tip is block 101, so block 103's deposit is not yet
+	// visible and the cursor stops just past 101.
+	let observed = registrations(pool, position(0, 0), 101, NO_LIMIT).await;
+
+	assert_eq!(observed.registrations, vec![pool_a_activates(), pool_b_inactivates()]);
+	assert_eq!(observed.next_position, position(102, 0));
+}
+
+#[tokio::test]
+async fn a_full_batch_advances_only_past_what_it_carries() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	let observed = registrations(pool, position(0, 0), TIP, 2).await;
+
+	assert_eq!(observed.registrations, vec![pool_a_activates(), pool_b_inactivates()]);
+	assert_eq!(observed.next_position, position(101, 4));
+}
+
+#[tokio::test]
+async fn an_undecodable_deposit_stalls_the_cursor_on_itself() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// Block 104's deposit carries a datum this node has no decoder for. The
+	// three before it are still handed over, and the cursor stops *at* the bad
+	// one rather than stepping over it — so block 105's deposit waits, and
+	// every later query re-reads the same transaction until a node that
+	// understands it ships.
+	let observed = registrations(pool.clone(), position(0, 0), TIP, NO_LIMIT).await;
+
+	assert_eq!(
+		observed.registrations,
+		vec![pool_a_activates(), pool_b_inactivates(), pool_c_activates()]
+	);
+	assert_eq!(observed.next_position, position(104, 0));
+
+	let stuck = registrations(pool, observed.next_position, TIP, NO_LIMIT).await;
+	assert_eq!(stuck.registrations, vec![]);
+	assert_eq!(stuck.next_position, position(104, 0));
+}
+
+#[tokio::test]
+async fn the_token_filter_discriminates_by_policy() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// Block 102 holds an output at the validator address carrying a token of
+	// another policy, over a datum that would decode perfectly well. Asking
+	// for that policy finds it, which is what makes its absence from every
+	// registration-policy query above a filter rather than a coincidence.
+	let observed = source(pool)
+		.await
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&OTHER_POLICY,
+			position(0, 0),
+			&block_hash(TIP),
+			NO_LIMIT,
+		)
+		.await
+		.unwrap();
+
+	assert_eq!(
+		observed.registrations.iter().map(|r| r.position).collect::<Vec<_>>(),
+		vec![position(102, 0)]
+	);
+}
+
+#[tokio::test]
+async fn the_cursor_never_moves_backwards() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// A node whose Cardano tip lags the cursor — because another node's
+	// observation was already applied past it — must not rewind it.
+	let ahead = position(104, 0);
+	let observed = registrations(pool, ahead, 101, NO_LIMIT).await;
+
+	assert_eq!(observed.registrations, vec![]);
+	assert_eq!(observed.next_position, ahead);
+}
+
+#[tokio::test]
+async fn a_drained_tip_is_observed_again_without_touching_the_database() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// Steady state: block 103 is the Cardano tip for a run of Midnight blocks,
+	// the first of which drains it and leaves the cursor at (104, 0). Every
+	// later block in that run asks the same question and must be answered
+	// without a query.
+	//
+	// The fixtures are dropped between the two calls to prove it. A second
+	// call that reached db-sync at all — for the deposits, or merely to
+	// resolve the tip's block number — would fail instead of answering.
+	let source = source(pool.clone()).await;
+	let drained = source
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			position(0, 0),
+			&block_hash(103),
+			NO_LIMIT,
+		)
+		.await
+		.unwrap();
+	assert_eq!(drained.next_position, position(104, 0));
+
+	sqlx::query("DROP TABLE ma_tx_out, multi_asset, tx_out, datum, tx, block CASCADE")
+		.execute(&pool)
+		.await
+		.unwrap();
+
+	let observed = source
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			drained.next_position,
+			&block_hash(103),
+			NO_LIMIT,
+		)
+		.await
+		.expect("a cursor past the tip is answered from memory");
+
+	assert_eq!(observed.registrations, vec![]);
+	assert_eq!(observed.next_position, drained.next_position);
+}
+
+#[tokio::test]
+async fn an_unknown_tip_is_an_error() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	let result = source(pool)
+		.await
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			position(0, 0),
+			&McBlockHash([0xff; 32]),
+			NO_LIMIT,
+		)
+		.await;
+
+	assert!(result.is_err(), "a tip db-sync has never seen cannot bound a query");
+}
+
+#[tokio::test]
+async fn reads_stake_of_the_named_pools_only() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	let pool_a = StakePoolPublicKey([0x0a; 32]).hash();
+	let pool_b = StakePoolPublicKey([0x0b; 32]).hash();
+	let pool_c = StakePoolPublicKey([0x0c; 32]).hash();
+	let pool_d = StakePoolPublicKey([0x0d; 32]).hash();
+
+	// Epoch 21 is backed by the settled epoch 19 the fixtures hold stake for.
+	let stake = source(pool)
+		.await
+		.get_registered_candidate_stake(McEpochNumber(21), &[pool_a, pool_b, pool_c, pool_d])
+		.await
+		.unwrap();
+
+	// Pool A's two delegations are summed; pool C delegated nothing in this
+	// epoch and pool D is unknown to db-sync, so neither is a candidate.
+	assert_eq!(
+		stake,
+		BTreeMap::from([(pool_a, StakeDelegation(3500)), (pool_b, StakeDelegation(700))])
+	);
+}
+
+#[tokio::test]
+async fn asking_about_no_pools_reads_nothing() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	let stake = source(pool)
+		.await
+		.get_registered_candidate_stake(McEpochNumber(21), &[])
+		.await
+		.unwrap();
+
+	assert_eq!(stake, BTreeMap::new());
+}
+
+/// The caching wrapper, with no gap between the chain's last block and the
+/// last one it considers stable — the fixtures are all stable history.
+async fn cached_source(pool: PgPool) -> cached::CandidateDataSourceCached {
+	cached::CandidateDataSourceCached::new(source(pool).await, 8, 0)
+}
+
+#[tokio::test]
+async fn a_replay_reads_past_the_blocks_it_is_replaying() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// A node replaying history asks about Cardano references that are far
+	// behind where Cardano is. Each block advances the cursor over a sliver of
+	// it, so reading only as far as the block's own reference would mean a
+	// query per block. Reading to where Cardano *is* answers the whole replay
+	// from one.
+	//
+	// Every table is dropped after the first block's question, to prove the
+	// rest of the replay never goes back to db-sync at all — not for the
+	// deposits, and not to resolve the Cardano reference each replayed block
+	// names, which is a reference the node has never seen before.
+	let source = cached_source(pool.clone()).await;
+
+	let first = source
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			position(0, 0),
+			&block_hash(100),
+			NO_LIMIT,
+		)
+		.await
+		.unwrap();
+	assert_eq!(first.registrations, vec![pool_a_activates()]);
+	assert_eq!(first.next_position, position(101, 0));
+
+	sqlx::query("DROP TABLE ma_tx_out, multi_asset, tx_out, datum, tx, block CASCADE")
+		.execute(&pool)
+		.await
+		.unwrap();
+
+	let replayed = |start, tip| {
+		let source = &source;
+		async move {
+			source
+				.get_registrations(
+					VALIDATOR_ADDRESS,
+					&REGISTRATION_POLICY,
+					start,
+					&block_hash(tip),
+					NO_LIMIT,
+				)
+				.await
+				.expect("the replay is served from the buffer")
+		}
+	};
+
+	// The Cardano reference advances block by block, and each answer is cut
+	// off at it even though the buffer holds more.
+	let second = replayed(first.next_position, 102).await;
+	assert_eq!(second.registrations, vec![pool_b_inactivates()]);
+	assert_eq!(second.next_position, position(103, 0));
+
+	let third = replayed(second.next_position, 103).await;
+	assert_eq!(third.registrations, vec![pool_c_activates()]);
+	assert_eq!(third.next_position, position(104, 0));
+
+	// A deposit the buffer holds but cannot decode stalls the replay where it
+	// sits, exactly as it would have had it been read one block at a time.
+	let stalled = replayed(third.next_position, 105).await;
+	assert_eq!(stalled.registrations, vec![]);
+	assert_eq!(stalled.next_position, position(104, 0));
+}
+
+#[tokio::test]
+async fn a_buffered_batch_stops_at_the_limit() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	let source = cached_source(pool.clone()).await;
+
+	let batch = source
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			position(0, 0),
+			&block_hash(TIP),
+			1,
+		)
+		.await
+		.unwrap();
+
+	// One deposit, and a cursor that advances only past it — the buffer holds
+	// the rest, but the caller asked for one.
+	assert_eq!(batch.registrations, vec![pool_a_activates()]);
+	assert_eq!(batch.next_position, position(100, 1));
+}
+
+#[tokio::test]
+async fn buffering_does_not_change_any_answer() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// Everything the buffer does is invisible: for every cursor, tip and
+	// limit the fixtures can be asked about, it answers what a query bounded
+	// by that tip alone would have.
+	let buffered = cached_source(pool.clone()).await;
+	let direct = source(pool).await;
+
+	for tip in [100, 101, 102, 103, 104, TIP] {
+		for start in [position(0, 0), position(100, 1), position(101, 3), position(104, 0)] {
+			for limit in [0, 1, 2, NO_LIMIT] {
+				let expected = direct
+					.get_registrations(
+						VALIDATOR_ADDRESS,
+						&REGISTRATION_POLICY,
+						start,
+						&block_hash(tip),
+						limit,
+					)
+					.await
+					.unwrap();
+				let actual = buffered
+					.get_registrations(
+						VALIDATOR_ADDRESS,
+						&REGISTRATION_POLICY,
+						start,
+						&block_hash(tip),
+						limit,
+					)
+					.await
+					.unwrap();
+
+				assert_eq!(actual, expected, "at tip {tip}, from {start}, limit {limit}");
+			}
+		}
+	}
+}
+
+#[tokio::test]
+async fn moving_the_policy_empties_the_buffer() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// A runtime upgrade can move the Registration policy or the validator
+	// address. Deposits read under the old one are not a stale answer to the
+	// new question, they are deposits from somewhere else, so the buffer must
+	// go rather than be consulted and declined.
+	let source = cached_source(pool.clone()).await;
+
+	let under_old_policy = source
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			position(0, 0),
+			&block_hash(TIP),
+			NO_LIMIT,
+		)
+		.await
+		.unwrap();
+	assert_eq!(
+		under_old_policy.registrations,
+		vec![pool_a_activates(), pool_b_inactivates(), pool_c_activates()]
+	);
+
+	let under_new_policy = source
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&OTHER_POLICY,
+			position(0, 0),
+			&block_hash(TIP),
+			NO_LIMIT,
+		)
+		.await
+		.unwrap();
+
+	// Only the one output that carries the other policy, read afresh.
+	assert_eq!(
+		under_new_policy.registrations.iter().map(|r| r.position).collect::<Vec<_>>(),
+		vec![position(102, 0)]
+	);
+
+	// And the buffer now holds that policy's deposits, not the old one's.
+	let moved_back = source
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			position(0, 0),
+			&block_hash(TIP),
+			NO_LIMIT,
+		)
+		.await
+		.unwrap();
+	assert_eq!(moved_back, under_old_policy);
+}
+
+#[tokio::test]
+async fn moving_the_validator_address_empties_the_buffer() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	let source = cached_source(pool.clone()).await;
+
+	let at_the_validator = source
+		.get_registrations(
+			VALIDATOR_ADDRESS,
+			&REGISTRATION_POLICY,
+			position(0, 0),
+			&block_hash(TIP),
+			NO_LIMIT,
+		)
+		.await
+		.unwrap();
+	assert_eq!(at_the_validator.registrations.len(), 3);
+
+	let elsewhere = source
+		.get_registrations(
+			"addr_test_somewhere_else",
+			&REGISTRATION_POLICY,
+			position(0, 0),
+			&block_hash(TIP),
+			NO_LIMIT,
+		)
+		.await
+		.unwrap();
+
+	// The other address holds one token-bearing output, at block 101.
+	assert_eq!(
+		elsewhere.registrations.iter().map(|r| r.position).collect::<Vec<_>>(),
+		vec![position(101, 0)]
+	);
+}
+
+#[tokio::test]
+async fn a_datum_that_cannot_be_read_stalls_like_any_other() {
+	// The validator address is permissionless, so a deposit can carry a datum
+	// that is not merely undecodable but unreadable — db-sync stores it, and
+	// nothing can get it out of the row as Plutus data. Block 106 holds one:
+	// sixty-four nested lists, which reaches serde_json's nesting limit.
+	//
+	// It has to stall where it sits, like a datum this node has no decoder
+	// for. Letting the row's own decoding fail would take the whole query
+	// with it, which loses the deposits before it as well and names no
+	// position for an operator to look at.
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+
+	let observed = registrations(pool, position(105, 0), 106, NO_LIMIT).await;
+
+	assert_eq!(
+		observed.registrations.iter().map(|r| r.position).collect::<Vec<_>>(),
+		vec![position(105, 0)]
+	);
+	assert_eq!(observed.next_position, position(106, 0));
+}
