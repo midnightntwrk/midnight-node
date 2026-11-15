@@ -19,5 +19,5 @@ on `unified` keeps its database.
 `storage_separation` (and `STORAGE_SEPARATION`) is deprecated: `unified` is accepted as a no-op,
 `separate` is rejected at config validation with the same resync guidance.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2333
 Issue: https://github.com/midnightntwrk/midnight-node/issues/1464
