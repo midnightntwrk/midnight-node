@@ -193,6 +193,7 @@ show_input_files() {
         "pc-chain-config.json"
         "system-parameters-config.json"
         "registered-candidates-addresses.json"
+        "night_registrations_addresses.json"
         "message-config.json"
         "chain-spec-raw.json"
     )

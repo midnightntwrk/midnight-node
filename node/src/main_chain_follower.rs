@@ -40,7 +40,8 @@ use std::{
 };
 
 use midnight_primitives_mainchain_follower::{
-	CNightObservationDataSourceMock, FederatedAuthorityObservationDataSource,
+	CNightObservationDataSourceMock, CandidateRegistrationsDataSource,
+	CandidateRegistrationsDataSourceMock, FederatedAuthorityObservationDataSource,
 	FederatedAuthorityObservationDataSourceImpl, FederatedAuthorityObservationDataSourceMock,
 	MidnightCNightObservationDataSource, MidnightCNightObservationDataSourceImpl,
 };
@@ -49,6 +50,7 @@ use midnight_primitives_mainchain_follower::{
 pub struct DataSources {
 	pub mc_hash: Arc<dyn McHashDataSource + Send + Sync>,
 	pub authority_selection: Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
+	pub candidate_registrations: Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
 	pub cnight_observation: Arc<dyn MidnightCNightObservationDataSource + Send + Sync>,
 	pub sidechain_rpc: Arc<dyn SidechainRpcDataSource + Send + Sync>,
 	pub federated_authority_observation:
@@ -103,6 +105,7 @@ pub async fn create_mock_data_sources(
 		sidechain_rpc: Arc::new(SidechainRpcDataSourceMock::new(block.clone())),
 		mc_hash: Arc::new(McHashDataSourceMock::new(block)),
 		authority_selection: Arc::new(authority_selection_data_source_mock),
+		candidate_registrations: Arc::new(CandidateRegistrationsDataSourceMock::new()),
 		cnight_observation: Arc::new(CNightObservationDataSourceMock::new()),
 		federated_authority_observation: Arc::new(
 			FederatedAuthorityObservationDataSourceMock::new(),
@@ -269,36 +272,41 @@ pub async fn create_cached_data_sources(
 		slot_duration_millis: Duration::from_millis(cfg.mc_slot_duration_millis),
 	};
 
-	let authority_selection: Arc<dyn AuthoritySelectionDataSource + Send + Sync> =
-		if let Some(mock) = &mock_sources {
-			mock.authority_selection.clone()
-		} else {
-			let candidates_pool =
-				get_connection(postgres_uri, CANDIDATES_POOL_CFG, cfg.ssl_root_cert.as_deref())
-					.await
-					.map_err(|e| {
-						log::warn!("Failed to connect to database for candidates data source: {e}");
-						e
-					})?;
-
-			// All these pools are connections to the same database, so we can use any pool to create the index
-			create_index_if_not_exists(&candidates_pool).await;
-
-			let candidates_data_source =
-				CandidatesDataSourceImpl::new(candidates_pool, midnight_metrics_opt.clone())
-					.await
-					.map_err(|e| {
-						log::warn!("Failed to initialise candidates data source: {e}");
-						e
-					})?;
-			let candidates_data_source_cached =
-				candidates_data_source.cached(CANDIDATES_FOR_EPOCH_CACHE_SIZE).map_err(|e| {
-					log::warn!("Failed to create candidates data source cache: {e}");
+	// One cached source serves both: committee selection and registration
+	// observation read the same db-sync tables.
+	let (authority_selection, candidate_registrations): (
+		Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
+		Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
+	) = if let Some(mock) = &mock_sources {
+		(mock.authority_selection.clone(), mock.candidate_registrations.clone())
+	} else {
+		let candidates_pool =
+			get_connection(postgres_uri, CANDIDATES_POOL_CFG, cfg.ssl_root_cert.as_deref())
+				.await
+				.map_err(|e| {
+					log::warn!("Failed to connect to database for candidates data source: {e}");
 					e
 				})?;
 
-			Arc::new(candidates_data_source_cached)
-		};
+		// All these pools are connections to the same database, so we can use any pool to create the index
+		create_index_if_not_exists(&candidates_pool).await;
+
+		let candidates_data_source =
+			CandidatesDataSourceImpl::new(candidates_pool, midnight_metrics_opt.clone())
+				.await
+				.map_err(|e| {
+					log::warn!("Failed to initialise candidates data source: {e}");
+					e
+				})?;
+		let candidates_data_source_cached =
+			candidates_data_source.cached(CANDIDATES_FOR_EPOCH_CACHE_SIZE).map_err(|e| {
+				log::warn!("Failed to create candidates data source cache: {e}");
+				e
+			})?;
+
+		let candidates_data_source_cached = Arc::new(candidates_data_source_cached);
+		(candidates_data_source_cached.clone(), candidates_data_source_cached)
+	};
 
 	let sidechain_pool =
 		get_connection(postgres_uri, SIDECHAIN_POOL_CFG, cfg.ssl_root_cert.as_deref())
@@ -389,6 +397,7 @@ pub async fn create_cached_data_sources(
 		sidechain_rpc: Arc::new(sidechain_rpc),
 		mc_hash: Arc::new(mc_hash),
 		authority_selection,
+		candidate_registrations,
 		cnight_observation: Arc::new(cnight_observation),
 		bridge: Arc::new(bridge),
 		federated_authority_observation,

@@ -32,7 +32,8 @@ pub(crate) mod test_db;
 #[cfg(feature = "std")]
 pub use {
 	data_source::{
-		CNightObservationDataSourceMock, CandidateDataSourceCached, CandidatesDataSourceImpl,
+		CNightObservationDataSourceMock, CandidateDataSourceCached,
+		CandidateRegistrationsDataSourceMock, CandidatesDataSourceImpl,
 		FederatedAuthorityObservationDataSourceImpl, FederatedAuthorityObservationDataSourceMock,
 		MidnightCNightObservationDataSourceImpl, get_epoch_for_block_hash,
 		metrics::MidnightDataSourceMetrics,
@@ -51,9 +52,7 @@ pub mod inherent_provider {
 	use midnight_primitives_federated_authority_observation::{
 		FederatedAuthorityData, FederatedAuthorityObservationConfig,
 	};
-	use sidechain_domain::{
-		MainchainKeyHash, McBlockHash, McEpochNumber, PolicyId, StakeDelegation,
-	};
+	use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber, StakeDelegation};
 	use std::collections::BTreeMap;
 
 	/// How one block's cNIGHT observation batch is bounded.
@@ -93,14 +92,17 @@ pub mod inherent_provider {
 	/// epoch, so it is the only part still read per selection.
 	#[async_trait::async_trait]
 	pub trait CandidateRegistrationsDataSource {
-		/// Registration deposits after `start_position`, in Cardano order, up
-		/// to and including the block `up_to_block`, at most `limit` of them.
+		/// Registration deposits at `validator_address` after
+		/// `start_position`, in Cardano order, up to and including the block
+		/// `up_to_block`, at most `limit` of them.
 		///
-		/// Only outputs carrying a token of `registration_policy_id` count: the
-		/// validator address is permissionless and anyone can leave anything
-		/// there, so the token is both the evidence that a real stake pool
-		/// posted the deposit and the filter that makes spamming the address
-		/// pointless.
+		/// Only outputs carrying a Registration Token count: the validator
+		/// address is permissionless and anyone can leave anything there, so
+		/// the token is both the evidence that a real stake pool posted the
+		/// deposit and the filter that makes spamming the address pointless.
+		/// By design the validator and the Registration Token minting policy
+		/// are one script, so the token's policy id is the script hash in
+		/// `validator_address`, which must be an enterprise script address.
 		///
 		/// The returned
 		/// [`next_position`](midnight_primitives_candidate_registrations::RegistrationsObservation::next_position)
@@ -110,7 +112,6 @@ pub mod inherent_provider {
 		async fn get_registrations(
 			&self,
 			validator_address: &str,
-			registration_policy_id: &PolicyId,
 			start_position: CardanoTxPosition,
 			up_to_block: &McBlockHash,
 			limit: u32,

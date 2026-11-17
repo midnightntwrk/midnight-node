@@ -92,11 +92,10 @@ pub mod pallet {
 	use frame_support::storage::transactional::with_transaction;
 	use midnight_primitives_candidate_registrations::{
 		CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrossChainAccount, KeyCollision,
-		ObservedRegistration, POLICY_ID_LENGTH, RegistrationDatum, RegistrationInvalidReason,
-		RegistrationMessage, RegistrationRecord, RegistrationState, RegistrationStatus,
-		SessionKeyAuthority,
+		ObservedRegistration, RegistrationDatum, RegistrationInvalidReason, RegistrationMessage,
+		RegistrationRecord, RegistrationState, RegistrationStatus, SessionKeyAuthority,
 	};
-	use sidechain_domain::MainchainKeyHash;
+	use sidechain_domain::{MainchainKeyHash, cardano_address::validate_enterprise_script_address};
 	use sp_runtime::traits::OpaqueKeys;
 
 	use crate::config::CandidateRegistrationsGenesis;
@@ -113,9 +112,6 @@ pub mod pallet {
 
 	/// Bech32 Cardano address, bounded for storage.
 	pub type BoundedCardanoAddress = BoundedVec<u8, ConstU32<CARDANO_BECH32_ADDRESS_MAX_LENGTH>>;
-
-	/// Cardano minting policy id, bounded for storage.
-	pub type BoundedPolicyId = BoundedVec<u8, ConstU32<POLICY_ID_LENGTH>>;
 
 	/// One block's batch of registration events.
 	pub type RegistrationBatch<T> =
@@ -240,13 +236,14 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type NextCardanoPosition<T: Config> = StorageValue<_, CardanoTxPosition, ValueQuery>;
 
-	/// Bech32 address of the candidates validator on Cardano.
+	/// Bech32 enterprise script address of the candidates validator on
+	/// Cardano. Empty while unconfigured.
+	///
+	/// By design the validator and the Registration Token minting policy are
+	/// one script, so the policy id is not stored: it is the script hash in
+	/// this address's payment credential, and the node derives it from here.
 	#[pallet::storage]
 	pub type ValidatorAddress<T: Config> = StorageValue<_, BoundedCardanoAddress, ValueQuery>;
-
-	/// Policy id of the Registration Token.
-	#[pallet::storage]
-	pub type RegistrationPolicyId<T: Config> = StorageValue<_, BoundedPolicyId, ValueQuery>;
 
 	#[pallet::storage]
 	pub type InherentExecutedThisBlock<T: Config> = StorageValue<_, bool, ValueQuery>;
@@ -268,23 +265,28 @@ pub mod pallet {
 			// invalid chain-spec input panics rather than producing state that
 			// is quietly wrong. The panic names the camelCase JSON path the
 			// operator edits.
+			//
+			// An empty address means unset, so that the default config still
+			// builds. Anything else must be an address the node can derive the
+			// policy id from: an undecodable one would fail every node's
+			// observation, and with it block production.
+			let validator_address = &self.config.validator_address;
+			if let (false, Err(e)) = (
+				validator_address.is_empty(),
+				validate_enterprise_script_address(validator_address.as_bytes()),
+			) {
+				panic!("genesis: candidateRegistrations.config.validatorAddress is invalid: {e:?}");
+			}
 			ValidatorAddress::<T>::set(
-				self.config.validator_address.as_bytes().to_vec().try_into().unwrap_or_else(
-					|v: Vec<u8>| {
-						panic!(
-							"genesis: candidateRegistrations.config.validatorAddress length {} \
+				validator_address.as_bytes().to_vec().try_into().unwrap_or_else(|v: Vec<u8>| {
+					panic!(
+						"genesis: candidateRegistrations.config.validatorAddress length {} \
 							 bytes exceeds maximum {}",
-							v.len(),
-							BoundedCardanoAddress::bound(),
-						)
-					},
-				),
+						v.len(),
+						BoundedCardanoAddress::bound(),
+					)
+				}),
 			);
-
-			// Infallible: the array length equals the BoundedVec bound.
-			RegistrationPolicyId::<T>::set(BoundedVec::truncate_from(
-				self.config.registration_policy_id.to_vec(),
-			));
 
 			NextCardanoPosition::<T>::set(self.config.next_cardano_position);
 		}

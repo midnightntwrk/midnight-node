@@ -28,6 +28,7 @@ use midnight_node_runtime::{
 	opaque::{Block, SessionKeys},
 };
 use midnight_primitives::BridgeRecipient;
+use midnight_primitives_candidate_registrations::CandidateRegistrationsApi;
 use midnight_primitives_cnight_observation::CNightObservationApi;
 use midnight_primitives_federated_authority_observation::FederatedAuthorityObservationApi;
 use sc_consensus_aura::SlotDuration;
@@ -52,8 +53,12 @@ use std::time::Duration;
 use time_source::TimeSource;
 
 use midnight_primitives_mainchain_follower::{
-	FederatedAuthorityObservationDataSource, MidnightCNightObservationDataSource,
-	idp::{FederatedAuthorityInherentDataProvider, MidnightCNightObservationInherentDataProvider},
+	CandidateRegistrationsDataSource, FederatedAuthorityObservationDataSource,
+	MidnightCNightObservationDataSource,
+	idp::{
+		CandidateRegistrationsInherentDataProvider, FederatedAuthorityInherentDataProvider,
+		MidnightCNightObservationInherentDataProvider,
+	},
 };
 
 /// Default [`CreateInherentDataConfig::cardano_check_backoff`]: how long block verification waits
@@ -73,6 +78,7 @@ pub(crate) struct ProposalCIDP<T> {
 	client: Arc<T>,
 	mc_hash_data_source: Arc<dyn McHashDataSource + Send + Sync>,
 	authority_selection_data_source: Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
+	candidate_registrations_data_source: Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
 	cnight_observation_data_source: Arc<dyn MidnightCNightObservationDataSource + Send + Sync>,
 	federated_authority_observation_data_source:
 		Arc<dyn FederatedAuthorityObservationDataSource + Send + Sync>,
@@ -92,6 +98,7 @@ where
 		>,
 	T::Api: CNightObservationApi<Block>,
 	T::Api: FederatedAuthorityObservationApi<Block>,
+	T::Api: CandidateRegistrationsApi<Block>,
 	T::Api: TokenBridgeIDPRuntimeApi<Block>,
 {
 	type InherentDataProviders = (
@@ -102,6 +109,7 @@ where
 		MidnightCNightObservationInherentDataProvider,
 		FederatedAuthorityInherentDataProvider,
 		TokenBridgeInherentDataProvider<BridgeRecipient>,
+		CandidateRegistrationsInherentDataProvider,
 	);
 
 	async fn create_inherent_data_providers(
@@ -114,6 +122,7 @@ where
 			client,
 			mc_hash_data_source,
 			authority_selection_data_source,
+			candidate_registrations_data_source,
 			cnight_observation_data_source,
 			federated_authority_observation_data_source,
 			bridge_data_source,
@@ -190,6 +199,18 @@ where
 			e
 		})?;
 
+		let candidate_registrations = CandidateRegistrationsInherentDataProvider::new(
+			client.as_ref(),
+			candidate_registrations_data_source.as_ref(),
+			parent_hash,
+			&mc_hash.mc_hash(),
+		)
+		.await
+		.map_err(|e| {
+			log::warn!("Failed to create candidate_registrations inherent data for proposal: {e}");
+			e
+		})?;
+
 		Ok((
 			slot,
 			timestamp,
@@ -198,6 +219,7 @@ where
 			cnight_observation,
 			federated_authority,
 			bridge,
+			candidate_registrations,
 		))
 	}
 }
@@ -210,6 +232,7 @@ pub struct VerifierCIDP<T> {
 	client: Arc<T>,
 	mc_hash_data_source: Arc<dyn McHashDataSource + Send + Sync>,
 	authority_selection_data_source: Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
+	candidate_registrations_data_source: Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
 	cnight_observation_data_source: Arc<dyn MidnightCNightObservationDataSource + Send + Sync>,
 	federated_authority_observation_data_source:
 		Arc<dyn FederatedAuthorityObservationDataSource + Send + Sync>,
@@ -224,6 +247,7 @@ impl<T> Clone for VerifierCIDP<T> {
 			client: self.client.clone(),
 			mc_hash_data_source: self.mc_hash_data_source.clone(),
 			authority_selection_data_source: self.authority_selection_data_source.clone(),
+			candidate_registrations_data_source: self.candidate_registrations_data_source.clone(),
 			cnight_observation_data_source: self.cnight_observation_data_source.clone(),
 			federated_authority_observation_data_source: self
 				.federated_authority_observation_data_source
@@ -245,6 +269,7 @@ where
 		>,
 	T::Api: CNightObservationApi<Block>,
 	T::Api: FederatedAuthorityObservationApi<Block>,
+	T::Api: CandidateRegistrationsApi<Block>,
 	T::Api: TokenBridgeIDPRuntimeApi<Block>,
 {
 	type InherentDataProviders = (
@@ -253,6 +278,7 @@ where
 		MidnightCNightObservationInherentDataProvider,
 		FederatedAuthorityInherentDataProvider,
 		TokenBridgeInherentDataProvider<BridgeRecipient>,
+		CandidateRegistrationsInherentDataProvider,
 	);
 
 	async fn create_inherent_data_providers(
@@ -265,6 +291,7 @@ where
 			client,
 			mc_hash_data_source,
 			authority_selection_data_source,
+			candidate_registrations_data_source,
 			cnight_observation_data_source,
 			federated_authority_observation_data_source,
 			bridge_data_source,
@@ -351,6 +378,20 @@ where
 			e
 		})?;
 
+		let candidate_registrations = CandidateRegistrationsInherentDataProvider::new(
+			client.as_ref(),
+			candidate_registrations_data_source.as_ref(),
+			parent_hash,
+			&mc_hash,
+		)
+		.await
+		.map_err(|e| {
+			log::warn!(
+				"Failed to create candidate_registrations inherent data for verification: {e}"
+			);
+			e
+		})?;
+
 		let bridge = TokenBridgeInherentDataProvider::new(
 			client.as_ref(),
 			parent_hash,
@@ -363,7 +404,14 @@ where
 			e
 		})?;
 
-		Ok((timestamp, ariadne_data_provider, cnight_observation, federated_authority, bridge))
+		Ok((
+			timestamp,
+			ariadne_data_provider,
+			cnight_observation,
+			federated_authority,
+			bridge,
+			candidate_registrations,
+		))
 	}
 }
 

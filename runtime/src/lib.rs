@@ -967,6 +967,22 @@ impl pallet_federated_authority_observation::Config for Runtime {
 	type WeightInfo = weights::pallet_federated_authority_observation::WeightInfo<Runtime>;
 }
 
+parameter_types! {
+	pub const MaxCandidateRegistrations: u32 =
+		midnight_primitives_candidate_registrations::DEFAULT_MAX_REGISTRATIONS;
+	pub const MaxRegistrationEventsPerBlock: u32 =
+		midnight_primitives_candidate_registrations::MAX_REGISTRATION_EVENTS_PER_BLOCK;
+}
+
+impl pallet_candidate_registrations::Config for Runtime {
+	type SessionKeyAuthority = candidate_registrations::RuntimeSessionKeyAuthority;
+	type MaxRegistrations = MaxCandidateRegistrations;
+	type MaxRegistrationEventsPerBlock = MaxRegistrationEventsPerBlock;
+	type CrossChainAccount = candidate_registrations::CrossChainAccountId;
+	// Placeholder weights until the pallet is benchmarked.
+	type WeightInfo = pallet_candidate_registrations::weights::SubstrateWeight<Runtime>;
+}
+
 impl pallet_system_parameters::Config for Runtime {
 	type SystemOrigin = EnsureRoot<AccountId>;
 	type MaxCommitteeSize = MaxAuthorities;
@@ -1151,6 +1167,9 @@ mod runtime {
 
 	#[runtime::pallet_index(13)]
 	pub type CNightObservation = pallet_cnight_observation::Pallet<Runtime>;
+
+	#[runtime::pallet_index(14)]
+	pub type CandidateRegistrations = pallet_candidate_registrations::Pallet<Runtime>;
 
 	// Utility
 	#[runtime::pallet_index(15)]
@@ -2017,6 +2036,26 @@ impl_runtime_apis! {
 
 		fn get_next_cardano_cursor() -> CardanoCursor {
 			pallet_cnight_observation::NextCardanoCursor::<Runtime>::get()
+		}
+	}
+
+	impl midnight_primitives_candidate_registrations::CandidateRegistrationsApi<Block> for Runtime {
+		fn validator_address() -> Vec<u8> {
+			pallet_candidate_registrations::ValidatorAddress::<Runtime>::get().into_inner()
+		}
+
+		fn next_cardano_position() -> midnight_primitives_candidate_registrations::CardanoTxPosition {
+			pallet_candidate_registrations::NextCardanoPosition::<Runtime>::get()
+		}
+
+		fn max_registration_events_per_block() -> u32 {
+			MaxRegistrationEventsPerBlock::get()
+		}
+
+		fn validate_registration(
+			datum: midnight_primitives_candidate_registrations::RegistrationDatum,
+		) -> Option<midnight_primitives_candidate_registrations::RegistrationInvalidReason> {
+			CandidateRegistrations::validate_registration(&datum)
 		}
 	}
 

@@ -12,8 +12,8 @@
 // limitations under the License.
 
 use super::{
-	Bridge, CNightObservation, FederatedAuthorityObservation, Runtime, RuntimeCall, RuntimeOrigin,
-	SessionCommitteeManagement, Timestamp,
+	Bridge, CNightObservation, CandidateRegistrations, FederatedAuthorityObservation, Runtime,
+	RuntimeCall, RuntimeOrigin, SessionCommitteeManagement, Timestamp,
 };
 use frame_support::{
 	pallet_prelude::TransactionSource,
@@ -67,7 +67,9 @@ impl Contains<RuntimeCall> for InherentCalls {
 				| RuntimeCall::Bridge(pallet_partner_chains_bridge::Call::handle_transfers { .. })
 				| RuntimeCall::FederatedAuthorityObservation(
 					pallet_federated_authority_observation::Call::reset_members { .. }
-				)
+				) | RuntimeCall::CandidateRegistrations(
+				pallet_candidate_registrations::Call::apply_registrations { .. }
+			)
 		)
 	}
 }
@@ -81,6 +83,7 @@ impl Contains<RuntimeCallNameOf<Runtime>> for InherentCalls {
 			(CNightObservation::name(), "process_tokens"),
 			(Bridge::name(), "handle_transfers"),
 			(FederatedAuthorityObservation::name(), "reset_members"),
+			(CandidateRegistrations::name(), "apply_registrations"),
 		]
 		.iter()
 		.any(|(p, c)| p.as_bytes() == pallet.as_slice() && c.as_bytes() == call.as_slice())

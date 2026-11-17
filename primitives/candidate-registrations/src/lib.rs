@@ -63,9 +63,6 @@ pub const MAX_REGISTRATION_EVENTS_PER_BLOCK: u32 = 64;
 /// It exists only so the map has a stated bound.
 pub const DEFAULT_MAX_REGISTRATIONS: u32 = 100_000;
 
-/// Length of a Cardano minting policy id.
-pub const POLICY_ID_LENGTH: u32 = 28;
-
 /// Longest Bech32 Cardano address, as in
 /// `midnight_primitives_cnight_observation::CARDANO_BECH32_ADDRESS_MAX_LENGTH`.
 pub const CARDANO_BECH32_ADDRESS_MAX_LENGTH: u32 = 108;
@@ -106,12 +103,13 @@ decl_runtime_apis! {
 	/// What the node needs from the runtime to observe registrations, and what
 	/// an operator needs to find out whether a registration will be admitted.
 	pub trait CandidateRegistrationsApi {
-		/// Bech32 address of the candidates validator on Cardano.
+		/// Bech32 address of the candidates validator on Cardano: an
+		/// enterprise script address, or empty while unconfigured.
+		///
+		/// By design the validator and the Registration Token minting policy
+		/// are one script, so the policy id is the script hash in this
+		/// address's payment credential and is not published separately.
 		fn validator_address() -> Vec<u8>;
-
-		/// Policy id of the Registration Token. An output at the validator
-		/// address without this token is not a registration.
-		fn registration_policy_id() -> Vec<u8>;
 
 		/// Cursor: the first Cardano transaction not yet applied.
 		fn next_cardano_position() -> CardanoTxPosition;
