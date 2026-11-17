@@ -7,5 +7,5 @@ Previously such a batch reached the Cardano tip, so rows past the full page
 were never fetched or observed. The new cut takes effect from runtime
 `spec_version` 2_001_300, so every validator switches at the same block.
 
-PR:
+PR: https://github.com/shieldedtech/shadow-midnight-node/pull/118
 Issue:
