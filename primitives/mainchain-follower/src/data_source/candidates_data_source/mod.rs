@@ -137,11 +137,11 @@ impl CandidateRegistrationsDataSource for CandidatesDataSourceImpl {
 	async fn get_registrations(
 		&self,
 		validator_address: &str,
-		registration_policy_id: &PolicyId,
 		start_position: CardanoTxPosition,
 		up_to_block: &McBlockHash,
 		limit: u32,
 	) -> Result<RegistrationsObservation, Box<dyn std::error::Error + Send + Sync>> {
+		let registration_policy_id = registration_policy_id(validator_address)?;
 		let tip_block_no = self.tip_block_number(up_to_block).await?.0;
 
 		// Steady state: Cardano blocks are slower than Midnight's, so a run of
@@ -157,7 +157,7 @@ impl CandidateRegistrationsDataSource for CandidatesDataSourceImpl {
 		} else {
 			self.registration_deposits(
 				validator_address,
-				registration_policy_id,
+				&registration_policy_id,
 				start_position,
 				tip_block_no,
 				limit,
@@ -189,6 +189,33 @@ impl CandidateRegistrationsDataSource for CandidatesDataSourceImpl {
 			.collect())
 	}
 });
+
+/// The policy id of the Registration Token deposited at `validator_address`.
+///
+/// By design the candidates validator and the Registration Token minting
+/// policy are one script, so the policy id is the script hash that is the
+/// payment credential of the validator's enterprise address.
+pub(crate) fn registration_policy_id(
+	validator_address: &str,
+) -> Result<PolicyId, Box<dyn Error + Send + Sync>> {
+	let invalid =
+		|reason: &str| format!("Candidates validator address {validator_address:?} {reason}");
+
+	let address = cardano_serialization_lib::Address::from_bech32(validator_address)
+		.map_err(|e| invalid(&format!("is not a Bech32 Cardano address: {e}")))?;
+	let script_hash = cardano_serialization_lib::EnterpriseAddress::from_address(&address)
+		.ok_or_else(|| invalid("is not an enterprise address"))?
+		.payment_cred()
+		.to_scripthash()
+		.ok_or_else(|| invalid("has a key hash, not a script hash, as its payment credential"))?;
+
+	Ok(PolicyId(
+		script_hash
+			.to_bytes()
+			.try_into()
+			.map_err(|_| invalid("has a payment credential that is not a 28-byte script hash"))?,
+	))
+}
 
 /// Turns the rows of one registrations query into the batch the runtime will
 /// apply, and says where the cursor goes once it has.

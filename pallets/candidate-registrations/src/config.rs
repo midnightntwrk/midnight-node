@@ -19,17 +19,14 @@ use serde::{Deserialize, Serialize};
 
 /// Where on Cardano registrations live, and where observation starts.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "std", derive(serde_valid::Validate))]
 pub struct CandidateRegistrationsGenesis {
-	/// Bech32 address of the candidates validator.
-	#[cfg_attr(feature = "std", validate(pattern = r"^(addr|addr_test)1[0-9a-z]{1,108}$"))]
+	/// Bech32 enterprise script address of the candidates validator. Empty
+	/// leaves observation off.
+	///
+	/// By design the validator and the Registration Token minting policy are
+	/// one script, so this address also determines the policy id: the script
+	/// hash in its payment credential.
 	pub validator_address: String,
-
-	/// Policy id of the Registration Token. An output at `validator_address`
-	/// without this token is not a registration, and is filtered out before
-	/// anything else looks at it.
-	#[serde(with = "hex")]
-	pub registration_policy_id: [u8; 28],
 
 	/// First Cardano transaction to observe.
 	pub next_cardano_position: CardanoTxPosition,

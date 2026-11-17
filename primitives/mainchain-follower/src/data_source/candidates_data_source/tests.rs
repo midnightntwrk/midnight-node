@@ -32,9 +32,13 @@ use super::cached;
 
 const MIGRATIONS: &str = "./testdata/candidate-registrations";
 
-const VALIDATOR_ADDRESS: &str = "addr_test_candidates_validator";
-const REGISTRATION_POLICY: PolicyId = PolicyId([0xa1; 28]);
-const OTHER_POLICY: PolicyId = PolicyId([0xb2; 28]);
+/// Enterprise script address of the candidates validator. Its script hash,
+/// `[0xa1; 28]`, is also the Registration Token's policy id.
+const VALIDATOR_ADDRESS: &str = "addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml";
+/// Another validator, whose script hash `[0xb2; 28]` is the policy of the
+/// fixtures' other token.
+const OTHER_VALIDATOR_ADDRESS: &str =
+	"addr_test1wzet9v4jk2et9v4jk2et9v4jk2et9v4jk2et9v4jk2et9vsgm9unz";
 /// Past every fixture block, so a query bounded by it sees all of them.
 const TIP: u32 = 105;
 /// More than the fixtures hold, so a query bounded by it is bounded by the tip.
@@ -117,13 +121,7 @@ async fn registrations(
 ) -> RegistrationsObservation {
 	source(pool)
 		.await
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			start,
-			&block_hash(up_to_block),
-			limit,
-		)
+		.get_registrations(VALIDATOR_ADDRESS, start, &block_hash(up_to_block), limit)
 		.await
 		.unwrap()
 }
@@ -208,18 +206,13 @@ async fn an_undecodable_deposit_stalls_the_cursor_on_itself() {
 async fn the_token_filter_discriminates_by_policy() {
 	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
 	// Block 102 holds an output at the validator address carrying a token of
-	// another policy, over a datum that would decode perfectly well. Asking
-	// for that policy finds it, which is what makes its absence from every
-	// registration-policy query above a filter rather than a coincidence.
+	// another policy, over a datum that would decode perfectly well. The same
+	// transaction pays that token to the validator whose script *is* that
+	// policy, and asking there finds it — which is what makes its absence from
+	// every query above a filter rather than a coincidence.
 	let observed = source(pool)
 		.await
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&OTHER_POLICY,
-			position(0, 0),
-			&block_hash(TIP),
-			NO_LIMIT,
-		)
+		.get_registrations(OTHER_VALIDATOR_ADDRESS, position(0, 0), &block_hash(TIP), NO_LIMIT)
 		.await
 		.unwrap();
 
@@ -254,13 +247,7 @@ async fn a_drained_tip_is_observed_again_without_touching_the_database() {
 	// resolve the tip's block number — would fail instead of answering.
 	let source = source(pool.clone()).await;
 	let drained = source
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			position(0, 0),
-			&block_hash(103),
-			NO_LIMIT,
-		)
+		.get_registrations(VALIDATOR_ADDRESS, position(0, 0), &block_hash(103), NO_LIMIT)
 		.await
 		.unwrap();
 	assert_eq!(drained.next_position, position(104, 0));
@@ -271,13 +258,7 @@ async fn a_drained_tip_is_observed_again_without_touching_the_database() {
 		.unwrap();
 
 	let observed = source
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			drained.next_position,
-			&block_hash(103),
-			NO_LIMIT,
-		)
+		.get_registrations(VALIDATOR_ADDRESS, drained.next_position, &block_hash(103), NO_LIMIT)
 		.await
 		.expect("a cursor past the tip is answered from memory");
 
@@ -290,13 +271,7 @@ async fn an_unknown_tip_is_an_error() {
 	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
 	let result = source(pool)
 		.await
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			position(0, 0),
-			&McBlockHash([0xff; 32]),
-			NO_LIMIT,
-		)
+		.get_registrations(VALIDATOR_ADDRESS, position(0, 0), &McBlockHash([0xff; 32]), NO_LIMIT)
 		.await;
 
 	assert!(result.is_err(), "a tip db-sync has never seen cannot bound a query");
@@ -359,13 +334,7 @@ async fn a_replay_reads_past_the_blocks_it_is_replaying() {
 	let source = cached_source(pool.clone()).await;
 
 	let first = source
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			position(0, 0),
-			&block_hash(100),
-			NO_LIMIT,
-		)
+		.get_registrations(VALIDATOR_ADDRESS, position(0, 0), &block_hash(100), NO_LIMIT)
 		.await
 		.unwrap();
 	assert_eq!(first.registrations, vec![pool_a_activates()]);
@@ -380,13 +349,7 @@ async fn a_replay_reads_past_the_blocks_it_is_replaying() {
 		let source = &source;
 		async move {
 			source
-				.get_registrations(
-					VALIDATOR_ADDRESS,
-					&REGISTRATION_POLICY,
-					start,
-					&block_hash(tip),
-					NO_LIMIT,
-				)
+				.get_registrations(VALIDATOR_ADDRESS, start, &block_hash(tip), NO_LIMIT)
 				.await
 				.expect("the replay is served from the buffer")
 		}
@@ -415,13 +378,7 @@ async fn a_buffered_batch_stops_at_the_limit() {
 	let source = cached_source(pool.clone()).await;
 
 	let batch = source
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			position(0, 0),
-			&block_hash(TIP),
-			1,
-		)
+		.get_registrations(VALIDATOR_ADDRESS, position(0, 0), &block_hash(TIP), 1)
 		.await
 		.unwrap();
 
@@ -444,23 +401,11 @@ async fn buffering_does_not_change_any_answer() {
 		for start in [position(0, 0), position(100, 1), position(101, 3), position(104, 0)] {
 			for limit in [0, 1, 2, NO_LIMIT] {
 				let expected = direct
-					.get_registrations(
-						VALIDATOR_ADDRESS,
-						&REGISTRATION_POLICY,
-						start,
-						&block_hash(tip),
-						limit,
-					)
+					.get_registrations(VALIDATOR_ADDRESS, start, &block_hash(tip), limit)
 					.await
 					.unwrap();
 				let actual = buffered
-					.get_registrations(
-						VALIDATOR_ADDRESS,
-						&REGISTRATION_POLICY,
-						start,
-						&block_hash(tip),
-						limit,
-					)
+					.get_registrations(VALIDATOR_ADDRESS, start, &block_hash(tip), limit)
 					.await
 					.unwrap();
 
@@ -471,22 +416,16 @@ async fn buffering_does_not_change_any_answer() {
 }
 
 #[tokio::test]
-async fn moving_the_policy_empties_the_buffer() {
+async fn moving_the_validator_empties_the_buffer() {
 	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
-	// A runtime upgrade can move the Registration policy or the validator
-	// address. Deposits read under the old one are not a stale answer to the
-	// new question, they are deposits from somewhere else, so the buffer must
-	// go rather than be consulted and declined.
+	// A runtime upgrade can move the validator address, and with it the
+	// Registration policy. Deposits read under the old one are not a stale
+	// answer to the new question, they are deposits from somewhere else, so
+	// the buffer must go rather than be consulted and declined.
 	let source = cached_source(pool.clone()).await;
 
 	let under_old_policy = source
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			position(0, 0),
-			&block_hash(TIP),
-			NO_LIMIT,
-		)
+		.get_registrations(VALIDATOR_ADDRESS, position(0, 0), &block_hash(TIP), NO_LIMIT)
 		.await
 		.unwrap();
 	assert_eq!(
@@ -495,13 +434,7 @@ async fn moving_the_policy_empties_the_buffer() {
 	);
 
 	let under_new_policy = source
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&OTHER_POLICY,
-			position(0, 0),
-			&block_hash(TIP),
-			NO_LIMIT,
-		)
+		.get_registrations(OTHER_VALIDATOR_ADDRESS, position(0, 0), &block_hash(TIP), NO_LIMIT)
 		.await
 		.unwrap();
 
@@ -513,51 +446,10 @@ async fn moving_the_policy_empties_the_buffer() {
 
 	// And the buffer now holds that policy's deposits, not the old one's.
 	let moved_back = source
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			position(0, 0),
-			&block_hash(TIP),
-			NO_LIMIT,
-		)
+		.get_registrations(VALIDATOR_ADDRESS, position(0, 0), &block_hash(TIP), NO_LIMIT)
 		.await
 		.unwrap();
 	assert_eq!(moved_back, under_old_policy);
-}
-
-#[tokio::test]
-async fn moving_the_validator_address_empties_the_buffer() {
-	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
-	let source = cached_source(pool.clone()).await;
-
-	let at_the_validator = source
-		.get_registrations(
-			VALIDATOR_ADDRESS,
-			&REGISTRATION_POLICY,
-			position(0, 0),
-			&block_hash(TIP),
-			NO_LIMIT,
-		)
-		.await
-		.unwrap();
-	assert_eq!(at_the_validator.registrations.len(), 3);
-
-	let elsewhere = source
-		.get_registrations(
-			"addr_test_somewhere_else",
-			&REGISTRATION_POLICY,
-			position(0, 0),
-			&block_hash(TIP),
-			NO_LIMIT,
-		)
-		.await
-		.unwrap();
-
-	// The other address holds one token-bearing output, at block 101.
-	assert_eq!(
-		elsewhere.registrations.iter().map(|r| r.position).collect::<Vec<_>>(),
-		vec![position(101, 0)]
-	);
 }
 
 #[tokio::test]
@@ -580,4 +472,28 @@ async fn a_datum_that_cannot_be_read_stalls_like_any_other() {
 		vec![position(105, 0)]
 	);
 	assert_eq!(observed.next_position, position(106, 0));
+}
+
+#[tokio::test]
+async fn a_validator_address_without_a_script_hash_is_an_error() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	// An enterprise address whose payment credential is a key hash names no
+	// script, so there is no policy to filter by.
+	let key_hash_address = "addr_test1vrxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumng5y82j7";
+
+	let result = source(pool)
+		.await
+		.get_registrations(key_hash_address, position(0, 0), &block_hash(TIP), NO_LIMIT)
+		.await;
+
+	assert!(result.is_err());
+}
+
+#[test]
+fn the_policy_id_is_the_validator_script_hash() {
+	assert_eq!(super::registration_policy_id(VALIDATOR_ADDRESS).unwrap(), PolicyId([0xa1; 28]));
+	assert_eq!(
+		super::registration_policy_id(OTHER_VALIDATOR_ADDRESS).unwrap(),
+		PolicyId([0xb2; 28])
+	);
 }

@@ -1238,7 +1238,7 @@ mod tx_pause_inherents {
 	fn whitelists_match_runtime_inherents() {
 		let calls = every_call();
 		let inherents = calls.iter().filter(|c| is_inherent(c)).count();
-		assert_eq!(inherents, 5, "inherent set changed, update `InherentCalls`");
+		assert_eq!(inherents, 6, "inherent set changed, update `InherentCalls`");
 		for call in &calls {
 			let CallMetadata { pallet_name, function_name } = call.get_call_metadata();
 			let expected = is_inherent(call);

@@ -19,7 +19,7 @@ use pallet_cnight_observation::config::CNightGenesis;
 
 use super::{
 	C2MBridgeConfig, InitialAuthorityData, MainChainScripts, MessageConfig, MidnightNetwork,
-	PermissionedCandidatesConfig, RegisteredCandidatesAddresses,
+	NightRegistrationsAddresses, PermissionedCandidatesConfig, RegisteredCandidatesAddresses,
 };
 
 pub struct UndeployedNetwork;
@@ -85,6 +85,12 @@ impl MidnightNetwork for UndeployedNetwork {
 		serde_json::from_str(&config_str).unwrap()
 	}
 
+	fn night_registrations_addresses(&self) -> NightRegistrationsAddresses {
+		let config_str =
+			String::from_utf8_lossy(include_bytes!("../../dev/night_registrations_addresses.json"));
+		serde_json::from_str(&config_str).unwrap()
+	}
+
 	fn genesis_utxo(&self) -> &str {
 		"c684d0f7f5fb537d4996032a01a55511f3029cda9bcfc9a76b68e7b12d5a461a#6"
 	}
@@ -124,6 +130,7 @@ pub struct CustomNetwork {
 	pub reserve_config: ReserveConfig,
 	pub message_config: Option<MessageConfig>,
 	pub c2m_bridge_config: C2MBridgeConfig,
+	pub night_registrations_addresses: NightRegistrationsAddresses,
 }
 impl MidnightNetwork for CustomNetwork {
 	fn name(&self) -> &str {
@@ -184,5 +191,9 @@ impl MidnightNetwork for CustomNetwork {
 
 	fn c2m_bridge_config(&self) -> C2MBridgeConfig {
 		self.c2m_bridge_config.clone()
+	}
+
+	fn night_registrations_addresses(&self) -> NightRegistrationsAddresses {
+		self.night_registrations_addresses.clone()
 	}
 }

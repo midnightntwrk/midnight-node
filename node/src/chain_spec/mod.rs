@@ -13,23 +13,26 @@
 
 use midnight_node_ledger_helpers::fork::raw_block_data::{RawTransaction, SerializedTxBatches};
 use midnight_node_res::networks::MidnightNetwork;
+use pallet_candidate_registrations::config::CandidateRegistrationsGenesis;
 use serde_valid::Validate as _;
 
 use midnight_node_ledger_helpers::BlockContext;
 
 use midnight_node_runtime::{
 	AccountId, Block, BridgeConfig, C2MBridgeConfig, CNightObservationCall,
-	CNightObservationConfig, CouncilConfig, CouncilMembershipConfig, CrossChainPublic,
-	FederatedAuthorityObservationConfig, MidnightCall, MidnightConfig, MidnightSystemCall,
-	RuntimeCall, RuntimeGenesisConfig, SessionCommitteeManagementConfig, SidechainConfig,
-	Signature, SystemCall, SystemParametersConfig, TechnicalCommitteeConfig,
+	CNightObservationConfig, CandidateRegistrationsConfig, CouncilConfig, CouncilMembershipConfig,
+	CrossChainPublic, FederatedAuthorityObservationConfig, MidnightCall, MidnightConfig,
+	MidnightSystemCall, RuntimeCall, RuntimeGenesisConfig, SessionCommitteeManagementConfig,
+	SidechainConfig, Signature, SystemCall, SystemParametersConfig, TechnicalCommitteeConfig,
 	TechnicalCommitteeMembershipConfig, TimestampCall, UncheckedExtrinsic, WASM_BINARY,
 	opaque::SessionKeys,
 };
 
 use midnight_primitives_cnight_observation::ObservedUtxos;
 use sc_chain_spec::{ChainSpecExtension, GenericChainSpec};
-use sidechain_domain::{AssetName, MainchainAddress, McTxHash};
+use sidechain_domain::{
+	AssetName, MainchainAddress, McTxHash, cardano_address::validate_enterprise_script_address,
+};
 use sp_consensus_aura::sr25519::AuthorityId as AuraId;
 use sp_consensus_babe::AuthorityId as BabeId;
 use sp_consensus_beefy::ecdsa_crypto::AuthorityId as BeefyId;
@@ -223,6 +226,37 @@ pub fn block_from_hash(block_hash: &str) -> H256 {
 	H256::from_slice(&hex::decode(block_hash.replace("0x", "")).unwrap()[..])
 }
 
+/// Where on Cardano `pallet-candidate-registrations` observes registrations.
+///
+/// The address comes from `night_registrations_addresses.json`. By design the
+/// NIGHT registrations validator and the Registration Token minting policy are
+/// one script, so only the address is configured: nodes derive the policy id
+/// from its payment credential. That needs an enterprise script address, which
+/// is checked here so a bad one fails chain-spec building rather than every
+/// node's observation. An empty address means the validator is not deployed,
+/// and leaves observation off.
+///
+/// Observation starts from the beginning of Cardano: the cursor only skips
+/// transactions, and none before the policy existed can carry its token.
+fn candidate_registrations_genesis(
+	validator_address: &str,
+) -> Result<CandidateRegistrationsGenesis, ChainSpecInitError> {
+	if validator_address.is_empty() {
+		return Ok(CandidateRegistrationsGenesis::default());
+	}
+
+	validate_enterprise_script_address(validator_address.as_bytes()).map_err(|e| {
+		ChainSpecInitError::ParseError(format!(
+			"night_registrations_addresses validator_address {validator_address:?} is invalid: {e}"
+		))
+	})?;
+
+	Ok(CandidateRegistrationsGenesis {
+		validator_address: validator_address.to_string(),
+		next_cardano_position: Default::default(),
+	})
+}
+
 pub fn chain_config<T: MidnightNetwork>(genesis: T) -> Result<ChainSpec, ChainSpecInitError> {
 	let chain_spec_builder = ChainSpec::builder(runtime_wasm(), Default::default())
 		.with_name(genesis.name())
@@ -259,6 +293,10 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 		ChainSpecInitError::ParseError(format!("failed to validate cnight genesis config: {e}"))
 	})?;
 
+	let candidate_registrations_genesis = candidate_registrations_genesis(
+		&genesis.night_registrations_addresses().validator_address,
+	)?;
+
 	let config = RuntimeGenesisConfig {
 		system: Default::default(),
 		aura: Default::default(),
@@ -294,6 +332,10 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 		},
 		tx_pause: Default::default(),
 		safe_mode: Default::default(),
+		candidate_registrations: CandidateRegistrationsConfig {
+			config: candidate_registrations_genesis,
+			_marker: Default::default(),
+		},
 		c_night_observation: CNightObservationConfig {
 			config: cnight_genesis,
 			_marker: Default::default(),
@@ -455,4 +497,64 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 	};
 
 	serde_json::to_value(config).map_err(|e| ChainSpecInitError::Serialization(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// Enterprise script address of a validator whose script hash is `[0xa1; 28]`.
+	const SCRIPT_ADDRESS: &str = "addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml";
+	/// Enterprise address whose payment credential is a key hash.
+	const KEY_HASH_ADDRESS: &str =
+		"addr_test1vrxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumng5y82j7";
+
+	#[test]
+	fn an_enterprise_script_address_configures_observation() {
+		let genesis =
+			candidate_registrations_genesis(SCRIPT_ADDRESS).unwrap_or_else(|e| panic!("{e}"));
+
+		assert_eq!(genesis.validator_address, SCRIPT_ADDRESS);
+		assert_eq!(genesis.next_cardano_position, Default::default());
+	}
+
+	#[test]
+	fn an_empty_address_leaves_observation_off() {
+		let genesis = candidate_registrations_genesis("").unwrap_or_else(|e| panic!("{e}"));
+
+		assert!(genesis.validator_address.is_empty());
+	}
+
+	#[test]
+	fn an_address_no_policy_id_derives_from_is_rejected() {
+		for address in [KEY_HASH_ADDRESS, "addr_test_candidates_validator"] {
+			let result = candidate_registrations_genesis(address);
+
+			assert!(matches!(result, Err(ChainSpecInitError::ParseError(_))), "{address:?}");
+		}
+	}
+
+	#[test]
+	fn every_network_configures_a_usable_validator_address() {
+		let res = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../res");
+		let mut checked = 0;
+		for entry in std::fs::read_dir(&res).unwrap() {
+			let network = entry.unwrap().path();
+			if !network.join("registered-candidates-addresses.json").exists() {
+				continue;
+			}
+			// Every network directory carries one, so no preset can point at a
+			// file that was forgotten.
+			let path = network.join("night_registrations_addresses.json");
+			let config_str = std::fs::read_to_string(&path)
+				.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+			let config: midnight_node_res::networks::NightRegistrationsAddresses =
+				serde_json::from_str(&config_str).unwrap();
+
+			candidate_registrations_genesis(&config.validator_address)
+				.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+			checked += 1;
+		}
+		assert!(checked > 0, "no network directories under {}", res.display());
+	}
 }

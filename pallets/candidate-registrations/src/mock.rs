@@ -160,11 +160,14 @@ impl pallet_candidate_registrations::Config for Test {
 	type WeightInfo = ();
 }
 
-/// A genesis that points at a plausible validator address.
+/// Enterprise script address of a validator whose script hash is `[0xa1; 28]`.
+pub const VALIDATOR_ADDRESS: &str =
+	"addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml";
+
+/// A genesis that points at a well-formed validator address.
 pub fn genesis_config() -> CandidateRegistrationsGenesis {
 	CandidateRegistrationsGenesis {
-		validator_address: "addr_test1wztestvalidatoraddress".into(),
-		registration_policy_id: [7u8; 28],
+		validator_address: VALIDATOR_ADDRESS.into(),
 		next_cardano_position: Default::default(),
 	}
 }

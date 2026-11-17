@@ -92,6 +92,12 @@ pub struct ChainSpecCfg {
 	#[serde(default)]
 	pub chainspec_registered_candidates_addresses: Option<String>,
 
+	/// Required for generic Live network chain spec
+	/// NIGHT registrations validator address file e.g. devnet/night_registrations_addresses.json
+	#[validate(custom = |s| maybe(s, path_exists))]
+	#[serde(default)]
+	pub chainspec_night_registrations_addresses: Option<String>,
+
 	/// Optional genesis remark message config file e.g. mainnet/message-config.json
 	/// If not provided, no System::remark extrinsic will be added to genesis
 	#[validate(custom = |s| maybe(s, path_exists))]
@@ -119,6 +125,7 @@ fn all_required(cfg: &ChainSpecCfg) -> Result<(), validation::Error> {
 		|| cfg.chainspec_system_parameters_config.is_some()
 		|| cfg.chainspec_permissioned_candidates_config.is_some()
 		|| cfg.chainspec_registered_candidates_addresses.is_some()
+		|| cfg.chainspec_night_registrations_addresses.is_some()
 	{
 		if cfg.chainspec_name.is_none() {
 			missing.push("chainspec_name".to_string());
@@ -158,6 +165,9 @@ fn all_required(cfg: &ChainSpecCfg) -> Result<(), validation::Error> {
 		}
 		if cfg.chainspec_registered_candidates_addresses.is_none() {
 			missing.push("chainspec_registered_candidates_addresses".to_string());
+		}
+		if cfg.chainspec_night_registrations_addresses.is_none() {
+			missing.push("chainspec_night_registrations_addresses".to_string());
 		}
 	}
 

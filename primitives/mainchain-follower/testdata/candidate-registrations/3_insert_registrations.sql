@@ -2,6 +2,11 @@
 -- not be mistaken for registrations: no Registration Token, the token at
 -- another address, a token of another policy, and a datum that does not decode.
 --
+-- The validator addresses are enterprise script addresses: by design the
+-- validator and the Registration Token minting policy are one script, so
+-- addr_test1wzs6…gwml (script hash a1…a1) is where tokens of policy a1…a1 are
+-- deposited, and addr_test1wzet…unz (b2…b2) is the other token's validator.
+--
 -- A registration's position is (block_no, tx.block_index); `tx_out.index` only
 -- decides which output of a transaction counts, and the first one does.
 
@@ -16,7 +21,7 @@ VALUES
     ( 1001 , decode('e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9','hex') , 1 , 1 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- output at the validator address with no Registration Token
     ( 1002 , decode('eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea','hex') , 2 , 0 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- Registration Token at some other address
     ( 1003 , decode('ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb','hex') , 2 , 3 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- pool B inactivates, and pays itself a second token-bearing output
-    ( 1004 , decode('ecececececececececececececececececececececececececececececececec','hex') , 3 , 0 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- validator address, token of another policy
+    ( 1004 , decode('ecececececececececececececececececececececececececececececececec','hex') , 3 , 0 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- validator address, token of another policy; that token's own validator
     ( 1005 , decode('edededededededededededededededededededededededededededededededed','hex') , 4 , 2 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- pool C activates
     ( 1006 , decode('eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee','hex') , 5 , 0 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- a token-bearing output whose datum this node cannot decode
     ( 1007 , decode('efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef','hex') , 6 , 0 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- pool D activates, behind the undecodable deposit
@@ -37,16 +42,17 @@ VALUES
 
 INSERT INTO tx_out ( id , tx_id , index , address , address_raw , address_has_script , payment_cred , stake_address_id , value , data_hash )
 VALUES
-    ( 2000 , 1000 , 0 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8','hex') ),
-    ( 2001 , 1001 , 0 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9','hex') ),
+    ( 2000 , 1000 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8','hex') ),
+    ( 2001 , 1001 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9','hex') ),
     ( 2002 , 1002 , 0 , 'addr_test_somewhere_else' , '' , TRUE , NULL , NULL , 0 , decode('e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8','hex') ),
-    ( 2003 , 1003 , 0 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb','hex') ),
-    ( 2004 , 1003 , 1 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb','hex') ),
-    ( 2005 , 1004 , 0 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb','hex') ),
-    ( 2006 , 1005 , 0 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('edededededededededededededededededededededededededededededededed','hex') ),
-    ( 2007 , 1006 , 0 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee','hex') ),
-    ( 2008 , 1007 , 0 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef','hex') ),
-    ( 2009 , 1008 , 0 , 'addr_test_candidates_validator' , '' , TRUE , NULL , NULL , 0 , decode('f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0','hex') );
+    ( 2003 , 1003 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb','hex') ),
+    ( 2004 , 1003 , 1 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb','hex') ),
+    ( 2005 , 1004 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb','hex') ),
+    ( 2010 , 1004 , 1 , 'addr_test1wzet9v4jk2et9v4jk2et9v4jk2et9v4jk2et9v4jk2et9vsgm9unz' , '' , TRUE , NULL , NULL , 0 , decode('ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb','hex') ),
+    ( 2006 , 1005 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('edededededededededededededededededededededededededededededededed','hex') ),
+    ( 2007 , 1006 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee','hex') ),
+    ( 2008 , 1007 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef','hex') ),
+    ( 2009 , 1008 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0','hex') );
 
 -- tx_out 2001 is deliberately absent here: an output at the validator address
 -- carrying no Registration Token is not a registration.
@@ -57,6 +63,7 @@ VALUES
     ( 3003 , 1 , 2003 , 1 ),
     ( 3004 , 1 , 2004 , 1 ),
     ( 3005 , 1 , 2005 , 2 ),
+    ( 3010 , 1 , 2010 , 2 ),
     ( 3006 , 1 , 2006 , 1 ),
     ( 3007 , 1 , 2007 , 1 ),
     ( 3008 , 1 , 2008 , 1 ),

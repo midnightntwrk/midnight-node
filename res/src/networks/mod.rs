@@ -123,6 +123,19 @@ pub struct RegisteredCandidatesAddresses {
 	pub committee_candidates_address: String,
 }
 
+/// Config loaded from `night_registrations_addresses.json`
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct NightRegistrationsAddresses {
+	/// Bech32 enterprise script address of the validator SPO registrations are
+	/// deposited at. Empty while it is not deployed, which leaves registration
+	/// observation off.
+	///
+	/// By design the validator and the Registration Token minting policy are
+	/// one script, so this address also determines the policy id: the script
+	/// hash in its payment credential.
+	pub validator_address: String,
+}
+
 /// Config loaded from `permissioned-candidates-config.json` (or `permissioned-candidates-addresses.json`)
 #[derive(Clone, Debug, Deserialize)]
 pub struct PermissionedCandidatesConfig {
@@ -206,6 +219,7 @@ pub trait MidnightNetwork {
 	fn reserve_config(&self) -> ReserveConfig;
 	fn message_config(&self) -> Option<MessageConfig>;
 	fn c2m_bridge_config(&self) -> C2MBridgeConfig;
+	fn night_registrations_addresses(&self) -> NightRegistrationsAddresses;
 
 	fn root_key(&self) -> Option<sp_core::sr25519::Public> {
 		Some(self.initial_authorities()[0].aura_pubkey)

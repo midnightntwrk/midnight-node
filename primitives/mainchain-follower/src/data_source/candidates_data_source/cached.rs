@@ -16,7 +16,7 @@
 //! Also provides a way of batching and caching incoming transactions,
 //! to allow efficient queries when syncing the chain.
 
-use super::{CandidatesDataSourceImpl, assemble_observation, db_model};
+use super::{CandidatesDataSourceImpl, assemble_observation, db_model, registration_policy_id};
 use crate::CandidateRegistrationsDataSource;
 use async_trait::async_trait;
 use authority_selection_inherents::*;
@@ -77,8 +77,8 @@ impl DepositRequest<'_> {
 /// position it occurs — exactly as an unbuffered query would have reported it
 /// — instead of a hole in the buffer that has to be described separately.
 struct DepositBuffer {
+	/// Also determines the policy id the deposits were filtered by.
 	validator_address: String,
-	registration_policy_id: PolicyId,
 	/// Earliest position the buffer is authoritative for.
 	from: CardanoTxPosition,
 	/// First position it is *not* authoritative for: every deposit below this
@@ -91,7 +91,6 @@ impl DepositBuffer {
 	/// Whether this buffer was filled from the place `request` is asking about.
 	fn answers_for(&self, request: &DepositRequest<'_>) -> bool {
 		self.validator_address == request.validator_address
-			&& self.registration_policy_id == *request.registration_policy_id
 	}
 
 	/// Answers `request` from the buffer, or `None` if the buffer cannot.
@@ -214,7 +213,6 @@ impl CandidateRegistrationsDataSource for CandidateDataSourceCached {
 	async fn get_registrations(
 		&self,
 		validator_address: &str,
-		registration_policy_id: &PolicyId,
 		start_position: CardanoTxPosition,
 		up_to_block: &McBlockHash,
 		limit: u32,
@@ -224,16 +222,11 @@ impl CandidateRegistrationsDataSource for CandidateDataSourceCached {
 			// there is nothing to gain by filling it.
 			return self
 				.inner
-				.get_registrations(
-					validator_address,
-					registration_policy_id,
-					start_position,
-					up_to_block,
-					limit,
-				)
+				.get_registrations(validator_address, start_position, up_to_block, limit)
 				.await;
 		}
 
+		let registration_policy_id = &registration_policy_id(validator_address)?;
 		let tip_block_no = self.inner.tip_block_number(up_to_block).await?.0;
 		let request = DepositRequest {
 			validator_address,
@@ -263,13 +256,7 @@ impl CandidateRegistrationsDataSource for CandidateDataSourceCached {
 			None => {
 				log::warn!("Read-ahead buffer could not answer the request that filled it");
 				self.inner
-					.get_registrations(
-						validator_address,
-						registration_policy_id,
-						start_position,
-						up_to_block,
-						limit,
-					)
+					.get_registrations(validator_address, start_position, up_to_block, limit)
 					.await
 			},
 		}
@@ -403,7 +390,6 @@ impl CandidateDataSourceCached {
 
 		Ok(DepositBuffer {
 			validator_address: request.validator_address.to_string(),
-			registration_policy_id: request.registration_policy_id.clone(),
 			from: request.start_position,
 			below,
 			rows,

@@ -31,8 +31,10 @@ use sp_core::{
 	proof_of_possession::ProofOfPossessionGenerator,
 	sr25519,
 };
+use sp_runtime::BuildStorage;
 use sp_runtime::traits::OpaqueKeys;
 
+use crate::config::CandidateRegistrationsGenesis;
 use crate::mock::*;
 use crate::pallet::{Config, Error, Event, NextCardanoPosition, RegistrationCount, Registrations};
 use crate::{RegistrationBatch, pallet};
@@ -265,9 +267,36 @@ fn genesis_seeds_the_observation_parameters() {
 			pallet::ValidatorAddress::<Test>::get().to_vec(),
 			genesis_config().validator_address.into_bytes()
 		);
-		assert_eq!(pallet::RegistrationPolicyId::<Test>::get().to_vec(), vec![7u8; 28]);
 		assert_eq!(RegistrationCount::<Test>::get(), 0);
 	});
+}
+
+fn build_genesis(validator_address: &str) -> sp_runtime::Storage {
+	let mut storage = frame_system::GenesisConfig::<Test>::default().build_storage().unwrap();
+	pallet::GenesisConfig::<Test> {
+		config: CandidateRegistrationsGenesis {
+			validator_address: validator_address.into(),
+			..genesis_config()
+		},
+		_marker: Default::default(),
+	}
+	.assimilate_storage(&mut storage)
+	.unwrap();
+	storage
+}
+
+#[test]
+fn an_empty_validator_address_leaves_observation_unconfigured() {
+	sp_io::TestExternalities::from(build_genesis("")).execute_with(|| {
+		assert!(pallet::ValidatorAddress::<Test>::get().is_empty());
+	});
+}
+
+#[test]
+#[should_panic(expected = "candidateRegistrations.config.validatorAddress is invalid")]
+fn a_validator_address_the_policy_id_cannot_be_derived_from_fails_genesis() {
+	// An enterprise address, but its payment credential is a key hash.
+	build_genesis("addr_test1vrxumnwdehxumnwdehxumnwdehxumnwdehxumnwdehxumng5y82j7");
 }
 
 #[test]
