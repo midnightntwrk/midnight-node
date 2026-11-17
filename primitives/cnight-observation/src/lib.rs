@@ -426,6 +426,12 @@ impl PartialOrd for ObservedUtxoHeader {
 /// ordered tx_position and then by variant rank.
 pub const DATA_ORDERED_UTXOS_SPEC_VERSION: u32 = 2_000_000;
 
+/// First runtime `spec_version` under which a cost-bounded batch that admits every
+/// fetched UTXO still stops at the page frontier, rather than reaching the Cardano
+/// tip past rows a full page never fetched. Validators must agree on the cut, so it
+/// changes with the runtime, not the node binary.
+pub const FRONTIER_HOLDS_WITHOUT_DECODED_UTXO_SPEC_VERSION: u32 = 2_001_300;
+
 impl ObservedUtxoData {
 	/// Mapping mutations run before asset events so an `AssetCreate` always
 	/// observes the final registration state, and removals run before
