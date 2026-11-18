@@ -20,7 +20,7 @@
 
 use frame_support::{construct_runtime, derive_impl, parameter_types, storage::unhashed};
 use midnight_primitives_candidate_registrations::{
-	CandidateKeys, CrossChainAccount, CrossChainPublicKeyBytes, KeyCollision, KeyTypeIdBytes,
+	CandidateKeys, CrossChainAccount, CrossChainPublicKeyBytes, KeyTypeIdBytes,
 	RegistrationInvalidReason, SessionKeyAuthority,
 };
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
@@ -110,14 +110,20 @@ impl CrossChainAccount<AccountId> for TruncatingAccount {
 }
 
 /// Stands in for the runtime: assembles `MockSessionKeys` the same way
-/// `runtime/src/candidate_registrations.rs` assembles the real ones, then
-/// remembers which account each key is bound to and refuses a key already
-/// bound to a different one.
+/// `runtime/src/candidate_registrations.rs` assembles the real ones, and keeps
+/// a stand-in for `pallet_session`'s key owners, which only the committee
+/// hand-off writes ([`MockSessionKeyAuthority::hand_off`]).
 pub struct MockSessionKeyAuthority;
 
 impl MockSessionKeyAuthority {
 	fn binding_key(id: [u8; 4], bytes: &[u8]) -> Vec<u8> {
 		(b"mock_session_keys", id, bytes).encode()
+	}
+
+	/// What the committee hand-off does: `pallet_session` holds this key for
+	/// `account` from now on.
+	pub fn hand_off(account: AccountId, id: [u8; 4], bytes: &[u8]) {
+		unhashed::put(&Self::binding_key(id, bytes), &account);
 	}
 }
 
@@ -134,17 +140,6 @@ impl SessionKeyAuthority<AccountId> for MockSessionKeyAuthority {
 			grandpa: verify_ed25519(find_key(keys, GRANDPA)?, message)?,
 			beefy: verify_ecdsa(find_key(keys, BEEFY)?, message)?,
 		})
-	}
-
-	fn bind(account: &AccountId, keys: Self::Keys) -> Result<(), KeyCollision> {
-		for id in MockSessionKeys::key_ids() {
-			let binding = Self::binding_key(id.0, keys.get_raw(*id));
-			match unhashed::get::<AccountId>(&binding) {
-				Some(owner) if owner != *account => return Err(KeyCollision),
-				_ => unhashed::put(&binding, account),
-			}
-		}
-		Ok(())
 	}
 
 	fn key_owner(id: KeyTypeIdBytes, bytes: &[u8]) -> Option<AccountId> {

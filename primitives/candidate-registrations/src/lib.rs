@@ -43,7 +43,7 @@ pub mod traits;
 pub mod types;
 
 pub use message::{CrossChainKeyMessage, RegistrationMessage};
-pub use traits::{CrossChainAccount, KeyCollision, SessionKeyAuthority};
+pub use traits::{CrossChainAccount, SessionKeyAuthority};
 pub use types::*;
 
 /// How many registration events one block may carry.

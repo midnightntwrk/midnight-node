@@ -32,11 +32,8 @@ pub trait CrossChainAccount<AccountId> {
 	fn account_id(cross_chain_pub_key: &CrossChainPublicKeyBytes) -> AccountId;
 }
 
-/// A session key in this registration is already bound to a different account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyCollision;
-
-/// Verifies a registration's session keys and binds them to its account.
+/// Verifies a registration's session keys, and says who `pallet_session`
+/// holds a key for.
 ///
 /// Verification and assembly are one step on purpose. The runtime is the only
 /// place that knows what `SessionKeys` is made of, so it is also the place
@@ -46,11 +43,6 @@ pub struct KeyCollision;
 /// key type to `SessionKeys` without handling it here is a missing-field
 /// compile error rather than a runtime surprise.
 ///
-/// Operators are not asked to submit `pallet_session::set_keys` themselves, so
-/// the runtime does it for them. Doing it at registration — rather than only
-/// once a candidate is selected — is what makes a key conflict a property of
-/// the registration, decided and recorded at admission, instead of a committee
-/// hand-off that fails at rotation.
 pub trait SessionKeyAuthority<AccountId> {
 	/// The runtime's `SessionKeys`.
 	///
@@ -83,18 +75,10 @@ pub trait SessionKeyAuthority<AccountId> {
 		message: &[u8],
 	) -> Result<Self::Keys, RegistrationInvalidReason>;
 
-	/// Binds verified keys to `account`.
+	/// The account `pallet_session` holds a session key for, if any.
 	///
-	/// The implementation is responsible for making `account` exist first. It
-	/// need not roll back on failure — the pallet calls this inside a storage
-	/// layer it discards.
-	fn bind(account: &AccountId, keys: Self::Keys) -> Result<(), KeyCollision>;
-
-	/// The account a session key is currently bound to, if any.
-	///
-	/// [`bind`](Self::bind) can only say that *something* collided. This is how
-	/// the pallet finds out what, and with whom — so an operator who collided
-	/// with their own previous registration is told that, rather than being
-	/// pointed at a squatter who does not exist.
+	/// Only the committee hand-off sets keys there, permissioned candidates'
+	/// included. Admission refuses a key held for another account, because the
+	/// hand-off would refuse it too.
 	fn key_owner(id: KeyTypeIdBytes, bytes: &[u8]) -> Option<AccountId>;
 }

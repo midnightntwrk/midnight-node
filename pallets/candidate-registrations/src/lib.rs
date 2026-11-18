@@ -54,20 +54,46 @@
 //!
 //! ## Session keys
 //!
-//! Operators do not submit `pallet_session::set_keys` themselves; the runtime
-//! does it on their behalf. This pallet calls it at admission, which is what
-//! turns a key conflict into a property of the registration — decided once,
-//! recorded, visible — rather than a committee hand-off that fails at
-//! rotation. The pallet deliberately keeps no cross-chain-key-to-session-key
-//! index of its own: `pallet_session` already is that index.
+//! This pallet never writes `pallet_session`. The committee hand-off is the
+//! only writer of session keys: at each rotation it sets the keys the next
+//! committee was selected with. Registration writing them too would give one
+//! key slot two writers working from different moments — an Update between a
+//! pool's selection and its hand-off would be silently overwritten, and the key
+//! it released could be claimed by another registration, failing the hand-off
+//! for the whole committee.
 //!
-//! `purge_keys` is never called, so a session key is not necessarily released
-//! from the account it was bound to. Two consequences follow:
-//! a key that has been registered once can, possibly, never be registered again by
-//! anyone else, and rotating the cross-chain key — which moves the account the
-//! keys hang on — requires rotating every session key with it. A registration
-//! that rotates only the cross-chain key collides with the pool's *own*
-//! previous registration.
+//! What admission settles instead is uniqueness, in an index of its own,
+//! [`SessionKeyOwners`]: every session key a registration was admitted with,
+//! and the account it belongs to (the one derived from the registration's
+//! `crch`). An entry is never removed. A key is admitted only for the account
+//! the index already names, or for any account if the index names none, so a
+//! key used once belongs to that account for good:
+//!
+//! - no other pool can register it, whoever holds the private key;
+//! - rotating the cross-chain key, which moves the account, requires rotating
+//!   every session key with it. The MIP says only SHOULD (rule 10, Changes);
+//!   this pallet makes it a must, because the old account's keys stay in
+//!   `pallet_session` and the hand-off would refuse them for a new account.
+//!
+//! The index grows by one entry per new key ever admitted. Only SPOs can add
+//! to it, each entry costs a Cardano transaction, and the read bound caps it
+//! per block, so its growth is not a practical concern.
+//!
+//! Admission also refuses a key `pallet_session` holds for another account,
+//! which covers every key the hand-off has set: permissioned candidates'
+//! included.
+//!
+//! ### Accepted: a permissioned candidate can stop committee rotation
+//!
+//! Permissioned candidates' keys reach `pallet_session` only at the hand-off,
+//! and are not in [`SessionKeyOwners`]. If a permissioned candidate is added
+//! with a session key a registered candidate already registered, the hand-off
+//! of every committee containing it fails with `DuplicatedKey`. The hand-off is
+//! all or nothing, so the previous committee keeps producing blocks and
+//! committee rotation stops until governance corrects the permissioned list.
+//! This is accepted behavior: registering a key needs its private key, so only
+//! the key's holder can cause it, and the permissioned list is governance's to
+//! keep free of keys already in use.
 //!
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -96,11 +122,9 @@ pub mod weights;
 #[frame_support::pallet]
 pub mod pallet {
 	use alloc::vec::Vec;
-	use frame_support::sp_runtime::TransactionOutcome;
-	use frame_support::storage::transactional::with_transaction;
 	use midnight_primitives_candidate_registrations::{
 		CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchBytes, CrossChainAccount,
-		KeyCollision, ObservedRegistration, RegistrationDatum, RegistrationEvent,
+		KeyBytes, KeyTypeIdBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent,
 		RegistrationEventKind, RegistrationInvalidReason, RegistrationMessage, RegistrationNode,
 		RegistrationRecord, RegistrationState, SessionKeyAuthority,
 	};
@@ -113,8 +137,8 @@ pub mod pallet {
 
 	use super::*;
 
-	/// The runtime's `SessionKeys`, reached through the authority that both
-	/// assembles and binds them.
+	/// The runtime's `SessionKeys`, reached through the authority that
+	/// assembles them.
 	pub type KeysOf<T> = <<T as Config>::SessionKeyAuthority as SessionKeyAuthority<
 		<T as frame_system::Config>::AccountId,
 	>>::Keys;
@@ -134,8 +158,8 @@ pub mod pallet {
 
 	#[pallet::config]
 	pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> {
-		/// Verifies a registration's session keys and binds them to its
-		/// account.
+		/// Verifies a registration's session keys, and says who
+		/// `pallet_session` holds a key for.
 		///
 		/// The runtime owns both halves because it is the only place that
 		/// knows what `SessionKeys` is made of. The pallet learns the session
@@ -243,6 +267,12 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type PoolOfCrch<T: Config> =
 		StorageMap<_, Blake2_128Concat, CrchBytes, MainchainKeyHash, OptionQuery>;
+
+	/// Every session key a registration was admitted with, and the account it
+	/// belongs to. Never cleared: see the crate docs, Session keys.
+	#[pallet::storage]
+	pub type SessionKeyOwners<T: Config> =
+		StorageMap<_, Blake2_128Concat, (KeyTypeIdBytes, KeyBytes), T::AccountId, OptionQuery>;
 
 	/// Size of [`Registrations`], kept so the map bound can be enforced
 	/// without counting the map.
@@ -440,25 +470,6 @@ pub mod pallet {
 		Halt,
 	}
 
-	/// Admission's own failure type.
-	///
-	/// [`with_transaction`] insists on an error it can build from a
-	/// [`DispatchError`]; admission's verdicts are not dispatch errors, so the
-	/// two are carried side by side and the dispatch arm is unreachable.
-	enum AdmissionError {
-		/// `bind` refused. Which key, and whose it is, is decided after the
-		/// storage layer has been rolled back — see
-		/// [`Pallet::classify_collision`].
-		Collision,
-		Dispatch(DispatchError),
-	}
-
-	impl From<DispatchError> for AdmissionError {
-		fn from(value: DispatchError) -> Self {
-			Self::Dispatch(value)
-		}
-	}
-
 	impl<T: Config> Pallet<T> {
 		fn observation_from_inherent_data(
 			data: &InherentData,
@@ -542,10 +553,8 @@ pub mod pallet {
 		/// arrives through the selection inherent — which is also why a pool
 		/// the stake list does not name is simply not a candidate that epoch,
 		/// without anything here having to change.
-		/// The keys are the ones admission assembled and bound, not a fresh
-		/// reading of the datum's bytes. Rebuilding them here would be a second
-		/// assembly that could disagree with what `pallet_session` holds, and
-		/// the committee hand-off binds whatever this returns.
+		/// The keys are the ones admission assembled and verified, not a fresh
+		/// reading of the datum's bytes.
 		pub fn active_candidates() -> Vec<(MainchainKeyHash, T::AccountId, KeysOf<T>)> {
 			Registrations::<T>::iter()
 				.filter_map(|(pool_id, record)| match record {
@@ -566,16 +575,7 @@ pub mod pallet {
 		pub fn validate_registration(
 			datum: &RegistrationDatum,
 		) -> Option<RegistrationInvalidReason> {
-			let outcome = with_transaction(|| {
-				TransactionOutcome::Rollback(Ok::<_, DispatchError>(Self::check(datum).err()))
-			});
-
-			match outcome {
-				Ok(reason) => reason,
-				// `with_transaction` only returns `Err` for what the closure
-				// returns, and the closure returns `Ok` unconditionally.
-				Err(_) => Some(RegistrationInvalidReason::SessionBindingFailed),
-			}
+			Self::check(datum).err()
 		}
 
 		/// Applies one observed change, as the registration state machine
@@ -721,6 +721,13 @@ pub mod pallet {
 			}
 
 			let outcome = admit();
+			if let Ok((datum, session_keys)) = &outcome {
+				let account = T::CrossChainAccount::account_id(&datum.cross_chain_pub_key);
+				for id in KeysOf::<T>::key_ids() {
+					let key = session_key(id.0, session_keys.get_raw(*id));
+					SessionKeyOwners::<T>::insert(key, &account);
+				}
+			}
 			let event = match &outcome {
 				Ok(_) => Event::<T>::Registered { pool_id, utxo: observed.utxo },
 				Err(reason) => {
@@ -785,58 +792,28 @@ pub mod pallet {
 				&message.cross_chain_key_message().to_signed_bytes(),
 			)?;
 
-			// Phase C — the only step that writes, and the only one that can
-			// see a conflict. `pallet_session` is the index of who holds which
-			// session key; asking it to bind these keys is how that question
-			// gets answered, and a rejection here is the conflict that would
-			// otherwise surface as a failed committee hand-off.
-			Self::bind_session_keys(datum, session_keys.clone())?;
-			Ok(session_keys)
-		}
-
-		fn bind_session_keys(
-			datum: &RegistrationDatum,
-			session_keys: KeysOf<T>,
-		) -> Result<(), RegistrationInvalidReason> {
+			// Phase C — reads only. A key belongs to one account for good, and
+			// the hand-off would refuse a key `pallet_session` holds for
+			// another (crate docs, Session keys).
 			let account = T::CrossChainAccount::account_id(&datum.cross_chain_pub_key);
-
-			let outcome =
-				with_transaction(|| match T::SessionKeyAuthority::bind(&account, session_keys) {
-					Ok(()) => TransactionOutcome::Commit(Ok(())),
-					Err(KeyCollision) => {
-						TransactionOutcome::Rollback(Err(AdmissionError::Collision))
-					},
-				});
-
-			match outcome {
-				Ok(()) => Ok(()),
-				Err(AdmissionError::Collision) => Err(Self::classify_collision(datum, &account)),
-				Err(AdmissionError::Dispatch(e)) => {
-					// Unreachable: the closure never returns a dispatch error.
-					log::error!(
-						target: "candidate-registrations",
-						"Unexpected dispatch error binding session keys: {e:?}",
-					);
-					Err(RegistrationInvalidReason::SessionBindingFailed)
-				},
-			}
-		}
-
-		fn classify_collision(
-			datum: &RegistrationDatum,
-			account: &T::AccountId,
-		) -> RegistrationInvalidReason {
-			for key in datum.keys.iter() {
-				match T::SessionKeyAuthority::key_owner(key.id, key.bytes.as_slice()) {
-					Some(owner) if owner == *account => continue,
-					Some(_) => return RegistrationInvalidReason::SessionKeyReuse,
-					None => continue,
+			for id in KeysOf::<T>::key_ids() {
+				let key = session_key(id.0, session_keys.get_raw(*id));
+				let held_for_another =
+					|owner: Option<T::AccountId>| owner.is_some_and(|owner| owner != account);
+				if held_for_another(SessionKeyOwners::<T>::get(&key))
+					|| held_for_another(T::SessionKeyAuthority::key_owner(key.0, &key.1))
+				{
+					return Err(RegistrationInvalidReason::SessionKeyReuse);
 				}
 			}
 
-			// Nothing in the registration is held elsewhere, so whatever the
-			// session pallet refused for, it was not key reuse.
-			RegistrationInvalidReason::SessionBindingFailed
+			Ok(session_keys)
 		}
+	}
+
+	/// The index key of a session key. The runtime's session keys are 32 or
+	/// 33 bytes, well within the bound.
+	fn session_key(id: KeyTypeIdBytes, bytes: &[u8]) -> (KeyTypeIdBytes, KeyBytes) {
+		(id, KeyBytes::truncate_from(bytes.to_vec()))
 	}
 }

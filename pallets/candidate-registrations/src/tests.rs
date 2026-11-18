@@ -17,7 +17,7 @@ use frame_support::{assert_noop, assert_ok, pallet_prelude::DispatchResultWithPo
 use midnight_primitives_candidate_registrations::{
 	CandidateKey, CandidateKeys, CardanoTxPosition, CrchBytes, CrossChainAccount,
 	CrossChainPublicKeyBytes, CrossChainSignatureBytes, INHERENT_IDENTIFIER, InherentError,
-	ObservedRegistration, RegistrationDatum, RegistrationEvent, RegistrationEventKind,
+	KeyBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent, RegistrationEventKind,
 	RegistrationInvalidReason, RegistrationNode, RegistrationRecord, RegistrationState,
 	RegistrationsObservation, RewardAddressBytes, SessionKeyAuthority,
 };
@@ -282,9 +282,9 @@ fn start_block() {
 	CandidateRegistrations::on_initialize(System::block_number());
 }
 
-/// The account a session key is bound to, as the session index sees it.
+/// The account the pallet's session key index names for a key.
 fn owner_of(id: [u8; 4], bytes: &[u8]) -> Option<AccountId> {
-	<MockSessionKeyAuthority as SessionKeyAuthority<AccountId>>::key_owner(id, bytes)
+	pallet::SessionKeyOwners::<Test>::get((id, KeyBytes::truncate_from(bytes.to_vec())))
 }
 
 fn state_of(pool_id: MainchainKeyHash) -> RegistrationState {
@@ -341,8 +341,8 @@ fn a_fully_proven_registration_is_admitted() {
 		assert_eq!(RegistrationCount::<Test>::get(), 1);
 		assert_eq!(NextCardanoPosition::<Test>::get(), CardanoTxPosition::new(10, 1));
 
-		// The keys are bound to the account the cross-chain key derives, which
-		// is what keeps the committee hand-off from having to bind them later.
+		// The keys are recorded under the account the cross-chain key derives:
+		// the account the committee hand-off will set them for.
 		let aura = operator.aura.public().to_raw_vec();
 		assert_eq!(owner_of(AURA.0, &aura), Some(operator.account_id()));
 
@@ -504,8 +504,8 @@ fn reusing_another_pools_session_key_invalidates_the_registration() {
 			RegistrationState::Invalid(RegistrationInvalidReason::SessionKeyReuse)
 		);
 
-		// The incumbent keeps the contested key, and the squatter's other keys
-		// were rolled back rather than left half-bound.
+		// The incumbent keeps the contested key, and none of the squatter's
+		// keys was recorded.
 		let grandpa = incumbent.grandpa.public().to_raw_vec();
 		assert_eq!(owner_of(GRANDPA.0, &grandpa), Some(incumbent.account_id()));
 		let squatter_aura = squatter.aura.public().to_raw_vec();
@@ -850,7 +850,7 @@ fn validate_registration_answers_without_changing_anything() {
 
 		assert_eq!(pallet::Pallet::<Test>::validate_registration(&datum), None);
 
-		// Nothing was stored, and no key was left bound.
+		// Nothing was stored, and no key was recorded.
 		assert!(Registrations::<Test>::get(operator.pool_id()).is_none());
 		let aura = operator.aura.public().to_raw_vec();
 		assert_eq!(owner_of(AURA.0, &aura), None);
@@ -866,9 +866,9 @@ fn validate_registration_answers_without_changing_anything() {
 
 #[test]
 fn rotating_the_cross_chain_key_requires_rotating_every_session_key() {
-	// `purge_keys` is never called, so the old account still holds the old
-	// keys. A pool that rotates its cross-chain key but keeps a session key
-	// collides with itself.
+	// A session key belongs for good to the account that registered it. A
+	// pool that rotates its cross-chain key moves to a new account, so keeping
+	// a session key collides with itself.
 	new_test_ext().execute_with(|| {
 		let mut operator = Operator::from_seed(90);
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
@@ -893,7 +893,7 @@ fn rotating_the_cross_chain_key_requires_rotating_every_session_key() {
 			RegistrationState::Invalid(RegistrationInvalidReason::SessionKeyReuse)
 		);
 		// The key is still the first account's, and the rejected registration
-		// bound nothing.
+		// recorded nothing.
 		let grandpa = operator.grandpa.public().to_raw_vec();
 		assert_eq!(owner_of(GRANDPA.0, &grandpa), Some(first_account));
 		let aura = operator.aura.public().to_raw_vec();
@@ -1405,11 +1405,10 @@ fn an_empty_key_list_is_a_missing_proof_not_a_crash() {
 }
 
 #[test]
-fn an_admitted_registration_keeps_the_keys_it_bound() {
+fn an_admitted_registration_keeps_the_keys_it_verified() {
 	// The record carries the assembled `SessionKeys`, not just the datum bytes
 	// they came from. Rebuilding them later would be a second assembly that
-	// could disagree with what `pallet_session` holds, and the committee
-	// hand-off binds whatever it is handed.
+	// could disagree with what admission verified.
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(190);
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
@@ -1459,8 +1458,8 @@ fn a_refused_registration_carries_no_session_keys() {
 
 #[test]
 fn a_pool_that_stood_down_still_collides_with_its_own_old_keys() {
-	// Inactivating releases nothing: the keys stay bound to the account the
-	// registration derived. A pool that comes back under a new cross-chain key
+	// Inactivating releases nothing: the index keeps the keys under the
+	// account the registration derived. A pool that comes back under a new cross-chain key
 	// while keeping one of them collides with itself.
 	new_test_ext().execute_with(|| {
 		let mut operator = Operator::from_seed(200);
@@ -1653,5 +1652,80 @@ fn an_admitted_registration_stores_the_pool_terms() {
 		};
 		assert_eq!(reward_address, operator.reward_address());
 		assert_eq!(fixed_cost, 12_345);
+	});
+}
+
+#[test]
+fn admission_never_writes_pallet_session() {
+	// The committee hand-off is the only writer of session keys.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(251);
+		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
+
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
+		let aura = operator.aura.public().to_raw_vec();
+		assert_eq!(
+			<MockSessionKeyAuthority as SessionKeyAuthority<AccountId>>::key_owner(AURA.0, &aura),
+			None
+		);
+	});
+}
+
+#[test]
+fn a_key_pallet_session_holds_for_another_account_is_refused() {
+	// A permissioned candidate's key, set by an earlier hand-off: the next
+	// hand-off would refuse it for this pool, so admission refuses it now.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(252);
+		let grandpa = operator.grandpa.public().to_raw_vec();
+		MockSessionKeyAuthority::hand_off(4242, GRANDPA.0, &grandpa);
+
+		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
+
+		assert_eq!(
+			state_of(operator.pool_id()),
+			RegistrationState::Invalid(RegistrationInvalidReason::SessionKeyReuse)
+		);
+		assert_eq!(owner_of(GRANDPA.0, &grandpa), None);
+	});
+}
+
+#[test]
+fn a_key_pallet_session_holds_for_the_same_account_is_admitted() {
+	// The pool's own keys, already set by a hand-off it was in.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(253);
+		let grandpa = operator.grandpa.public().to_raw_vec();
+		MockSessionKeyAuthority::hand_off(operator.account_id(), GRANDPA.0, &grandpa);
+
+		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
+
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
+	});
+}
+
+#[test]
+fn a_key_rotated_away_from_stays_with_its_account() {
+	// An Update that rotates a key does not release the old one: no other
+	// pool can take it, whatever happens in `pallet_session`.
+	new_test_ext().execute_with(|| {
+		let mut operator = Operator::from_seed(254);
+		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
+		let old_aura = operator.aura.clone();
+		operator.aura = sr25519::Pair::from_seed(&[255u8; 32]);
+		assert_ok!(apply(vec![observed(
+			updated(operator.register()),
+			CardanoTxPosition::new(11, 0)
+		)]));
+
+		let mut other = Operator::from_seed(9);
+		other.aura = old_aura.clone();
+		assert_ok!(apply(vec![observed(other.register(), CardanoTxPosition::new(12, 0))]));
+
+		assert_eq!(
+			state_of(other.pool_id()),
+			RegistrationState::Invalid(RegistrationInvalidReason::SessionKeyReuse)
+		);
+		assert_eq!(owner_of(AURA.0, &old_aura.public().to_raw_vec()), Some(operator.account_id()));
 	});
 }
