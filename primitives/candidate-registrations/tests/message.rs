@@ -21,7 +21,7 @@
 use hex_literal::hex;
 use midnight_primitives_candidate_registrations::{
 	CandidateKey, CandidateKeys, CrossChainPublicKeyBytes, CrossChainSignatureBytes,
-	RegistrationDatum, RegistrationMessage,
+	RegistrationDatum, RegistrationMessage, RewardAddressBytes,
 };
 use sidechain_domain::MainchainKeyHash;
 
@@ -39,6 +39,8 @@ fn datum(keys: Vec<CandidateKey>) -> RegistrationDatum {
 		cross_chain_pub_key: CrossChainPublicKeyBytes([3u8; 33]),
 		cross_chain_signature: CrossChainSignatureBytes([4u8; 64]),
 		keys: CandidateKeys::try_from(keys).unwrap(),
+		reward_address: RewardAddressBytes([0x0f; 32]),
+		fixed_cost: 340_000_000,
 	}
 }
 

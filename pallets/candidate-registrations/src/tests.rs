@@ -19,7 +19,7 @@ use midnight_primitives_candidate_registrations::{
 	CrossChainPublicKeyBytes, CrossChainSignatureBytes, INHERENT_IDENTIFIER, InherentError,
 	ObservedRegistration, RegistrationDatum, RegistrationEvent, RegistrationEventKind,
 	RegistrationInvalidReason, RegistrationNode, RegistrationRecord, RegistrationState,
-	RegistrationsObservation, SessionKeyAuthority,
+	RegistrationsObservation, RewardAddressBytes, SessionKeyAuthority,
 };
 use sidechain_domain::{MainchainKeyHash, StakePoolPublicKey, UtxoId};
 use sp_core::{
@@ -76,6 +76,11 @@ impl Operator {
 		StakePoolPublicKey(self.spo_cold.public().0).hash()
 	}
 
+	/// A reward address of the operator's own, so tests can tell pools apart.
+	fn reward_address(&self) -> RewardAddressBytes {
+		RewardAddressBytes(self.cross_chain.public().0[1..].try_into().unwrap())
+	}
+
 	fn crch(&self) -> CrchBytes {
 		self.cross_chain.public().0.to_vec().try_into().unwrap()
 	}
@@ -117,6 +122,8 @@ impl Operator {
 			cross_chain_pub_key: CrossChainPublicKeyBytes(self.cross_chain.public().0),
 			cross_chain_signature: CrossChainSignatureBytes([0u8; 64]),
 			keys: CandidateKeys::try_from(unproven).unwrap(),
+			reward_address: self.reward_address(),
+			fixed_cost: 340_000_000,
 		};
 
 		let full_message =
@@ -986,6 +993,8 @@ fn unverified_datum(seed: u8) -> RegistrationDatum {
 		cross_chain_pub_key: CrossChainPublicKeyBytes([seed; 33]),
 		cross_chain_signature: CrossChainSignatureBytes([0u8; 64]),
 		keys: CandidateKeys::default(),
+		reward_address: RewardAddressBytes([seed; 32]),
+		fixed_cost: 0,
 	}
 }
 
@@ -1624,5 +1633,25 @@ fn an_update_that_changes_the_crch_halts() {
 		moved.spo_cold = operator.spo_cold;
 		let update = observed(updated(moved.register()), CardanoTxPosition::new(11, 0));
 		assert_halts_after_create(&operator, vec![], update, RegistrationState::Active);
+	});
+}
+
+#[test]
+fn an_admitted_registration_stores_the_pool_terms() {
+	// MIP rule 23: the snapshot carries each operator's reward address and
+	// fixed cost, so the record keeps them.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(250);
+		let mut datum = operator.register();
+		datum.fixed_cost = 12_345;
+		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
+
+		let Some(RegistrationRecord::Active { reward_address, fixed_cost, .. }) =
+			Registrations::<Test>::get(operator.pool_id())
+		else {
+			panic!("not active")
+		};
+		assert_eq!(reward_address, operator.reward_address());
+		assert_eq!(fixed_cost, 12_345);
 	});
 }

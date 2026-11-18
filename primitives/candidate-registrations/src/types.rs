@@ -112,6 +112,25 @@ pub type CandidateKeys = BoundedVec<CandidateKey, ConstU32<MAX_KEYS_PER_REGISTRA
 )]
 pub struct CrossChainPublicKeyBytes(pub [u8; CROSS_CHAIN_PUBLIC_KEY_LEN]);
 
+/// Length of a Midnight reward address.
+pub const REWARD_ADDRESS_LEN: usize = 32;
+
+/// The Midnight address that claims a pool's rewards (MIP rule 9, Nodes, and
+/// rule 23, Snapshot record).
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct RewardAddressBytes(pub [u8; REWARD_ADDRESS_LEN]);
+
 /// secp256k1 signature over the registration message, `r || s`.
 ///
 /// The datum carries no recovery id; the key it was made with is the
@@ -174,6 +193,11 @@ pub struct RegistrationDatum {
 	/// Session keys, each next to its own proof of possession: the node's
 	/// `keys` joined with its `signatures` by key type id.
 	pub keys: CandidateKeys,
+	/// Where Midnight pays the pool's rewards.
+	pub reward_address: RewardAddressBytes,
+	/// STAR per Cardano epoch the pool takes before its margin. The meaning is
+	/// the NIGHT rewards MIP's; this one only carries it.
+	pub fixed_cost: u128,
 }
 
 /// The node a `Create` or an `Update` leaves behind.
@@ -413,6 +437,10 @@ pub enum RegistrationRecord<Keys> {
 		/// The session keys this registration proved possession of, as they
 		/// were assembled and bound at admission.
 		session_keys: Keys,
+		/// Where Midnight pays the pool's rewards.
+		reward_address: RewardAddressBytes,
+		/// STAR per Cardano epoch the pool takes before its margin.
+		fixed_cost: u128,
 		/// Where the registration was observed.
 		observed_at: CardanoTxPosition,
 		/// The output that carried it, and still carries the datum.
@@ -445,12 +473,14 @@ impl<Keys> RegistrationRecord<Keys> {
 	pub fn admitted(
 		observed: &ObservedRegistration,
 		crch: CrchBytes,
-		outcome: Result<(CrossChainPublicKeyBytes, Keys), RegistrationInvalidReason>,
+		outcome: Result<(&RegistrationDatum, Keys), RegistrationInvalidReason>,
 	) -> Self {
 		match outcome {
-			Ok((cross_chain_pub_key, session_keys)) => Self::Active {
-				cross_chain_pub_key,
+			Ok((datum, session_keys)) => Self::Active {
+				cross_chain_pub_key: datum.cross_chain_pub_key,
 				session_keys,
+				reward_address: datum.reward_address,
+				fixed_cost: datum.fixed_cost,
 				observed_at: observed.position,
 				utxo: observed.utxo,
 			},

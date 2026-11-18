@@ -696,9 +696,7 @@ pub mod pallet {
 			// Admission runs only once the map has room, because it is the
 			// expensive part and the only one that writes.
 			let admit = || match node {
-				RegistrationNode::Readable(datum) => {
-					Self::check(datum).map(|keys| (datum.cross_chain_pub_key, keys))
-				},
+				RegistrationNode::Readable(datum) => Self::check(datum).map(|keys| (datum, keys)),
 				RegistrationNode::Malformed { .. } => {
 					Err(RegistrationInvalidReason::MalformedDatum)
 				},
