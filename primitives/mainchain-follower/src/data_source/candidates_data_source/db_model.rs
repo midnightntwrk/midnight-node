@@ -330,20 +330,25 @@ async fn index_exists(pool: &Pool<Postgres>, index_name: &str) -> Result<bool, s
 		.map(|rows| rows.len() == 1)
 }
 
-/// One output at the candidates validator address carrying a Registration
-/// Token, as the registrations query returns it.
+/// One transaction at the NIGHT registration set, as the registrations query
+/// returns it: its first output at the validator address that carries the
+/// set's token, with what is needed to tell what the transaction did.
 #[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
 pub(crate) struct RegistrationDepositRow {
 	pub block_no: BlockNumber,
 	pub tx_index_in_block: TxIndexInBlock,
 	pub utxo_tx_hash: [u8; 32],
 	pub utxo_index: TxIndex,
-	/// `None` for a deposit whose datum cannot be read out of the row at all.
-	/// Anyone can pay to the validator address, so that must not fail the
-	/// query: the deposit stalls observation where it sits, like one whose
-	/// datum reads but does not decode.
+	/// The output's datum. `None` for one that cannot be read out of the row
+	/// at all, which stalls observation where it sits, like one whose datum
+	/// reads but does not decode.
 	#[sqlx(try_from = "DbDatumIfValid")]
 	pub datum: Option<DbDatum>,
+	/// The redeemer of the transaction's withdrawal from the validator's stake
+	/// credential: the `RegistrationAction`. `None` when there is none, or it
+	/// cannot be read.
+	#[sqlx(try_from = "DbDatumIfValid")]
+	pub action: Option<DbDatum>,
 }
 
 impl RegistrationDepositRow {
@@ -358,17 +363,21 @@ impl RegistrationDepositRow {
 /// most `limit` of them.
 ///
 /// Only outputs carrying a token of `registration_policy_id` are returned. The
-/// validator address is permissionless, so the token is what separates a
-/// registration from anything anyone chose to leave there: the minting policy
-/// mints it only for a real stake pool, and this is the cheapest place to ask.
+/// validator address is permissionless, so the token is what separates a node
+/// of the registration set from anything anyone chose to leave there. By design
+/// the validator and the token's minting policy are one script, so
+/// `registration_policy_id` is also the hash of the stake credential every
+/// transaction at the set withdraws from, whose redeemer names what the
+/// transaction did.
 ///
-/// `DISTINCT ON` is what holds one transaction to one deposit, which the
-/// runtime requires of an observation and which the cursor's granularity
-/// assumes. Two rows for one transaction are possible without it: a second
-/// output at the address could also carry a token, or one output could carry
-/// several assets of the same policy. Ordering by `tx_out.index` resolves
-/// either to the transaction's first such output, which is where a
-/// registration is.
+/// `DISTINCT ON` holds one transaction to one row, which the cursor's
+/// granularity assumes: a transaction at the set may leave several nodes there
+/// (the anchors of a `Create` or `Deactivate`, the nodes of `Init`). Ordering by
+/// `tx_out.index` picks its first output there, which the validator fixes as
+/// the node the action is about.
+///
+/// Transactions that failed phase-2 validation are left out: they created no
+/// outputs.
 pub(crate) async fn get_registration_deposits(
 	pool: &Pool<Postgres>,
 	address: &Address,
@@ -382,7 +391,14 @@ pub(crate) async fn get_registration_deposits(
 			tx.block_index     AS tx_index_in_block,
 			tx.hash            AS utxo_tx_hash,
 			tx_out.index       AS utxo_index,
-			datum.value        AS datum
+			datum.value        AS datum,
+			(SELECT redeemer_data.value
+				FROM redeemer
+				INNER JOIN redeemer_data ON redeemer_data.id = redeemer.redeemer_data_id
+				WHERE redeemer.tx_id = tx.id
+					AND redeemer.purpose = 'reward'
+					AND redeemer.script_hash = $2
+				LIMIT 1)       AS action
 		FROM tx_out
 		INNER JOIN tx                  ON tx.id = tx_out.tx_id
 		INNER JOIN block               ON block.id = tx.block_id
@@ -391,6 +407,7 @@ pub(crate) async fn get_registration_deposits(
 		LEFT JOIN datum                ON datum.hash = tx_out.data_hash
 		WHERE tx_out.address = $1
 			AND multi_asset.policy = $2
+			AND tx.valid_contract
 			AND block.block_no >= $3 AND block.block_no <= $5
 			AND (block.block_no > $3 OR tx.block_index >= $4)
 		ORDER BY block.block_no, tx.block_index, tx_out.index

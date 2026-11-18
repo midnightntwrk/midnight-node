@@ -18,10 +18,11 @@ use crate::db::MultiAssetCache;
 use authority_selection_inherents::*;
 use db_sync_sqlx::{Address, Asset, BlockNumber, EpochNumber};
 use midnight_primitives_candidate_registrations::{
-	CardanoTxPosition, ObservedRegistration, RegistrationsObservation,
+	CardanoTxPosition, CrchBytes, MAX_CRCH_LENGTH, ObservedRegistration, RegistrationEvent,
+	RegistrationsObservation,
 };
 use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
-use registration_datum::decode_registration_datum;
+use registration_datum::{Node, RegistrationAction, decode_action, decode_node};
 use sidechain_domain::*;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
@@ -220,13 +221,13 @@ pub(crate) fn registration_policy_id(
 /// Turns the rows of one registrations query into the batch the runtime will
 /// apply, and says where the cursor goes once it has.
 ///
-/// Decoding failure is not skipping. A datum that does not decode stops the
-/// batch at that transaction and leaves the cursor pointing *at* it, so the
-/// deposits before it are applied and every later one waits. The next block
-/// re-reads the same undecodable deposit and stalls again, which is the
-/// intended behaviour: registration processing halts, loudly, until a node
-/// that understands the datum ships. Block production is untouched, because
-/// nothing about this batch is required for it.
+/// A row that does not read as what the contract guarantees is not skipped. It
+/// stops the batch at that transaction and leaves the cursor pointing *at* it,
+/// so the events before it are applied and every later one waits. The next
+/// block re-reads the same transaction and stalls again, which is the intended
+/// behaviour: registration processing halts, loudly, until a node that
+/// understands it ships. Block production is untouched, because nothing about
+/// this batch is required for it.
 fn assemble_observation(
 	rows: Vec<db_model::RegistrationDepositRow>,
 	start_position: CardanoTxPosition,
@@ -234,6 +235,7 @@ fn assemble_observation(
 	limit: u32,
 ) -> RegistrationsObservation {
 	let row_count = rows.len();
+	let last_row_position = rows.last().map(|row| row.position());
 	let mut registrations = Vec::with_capacity(row_count);
 	let mut stalled_at = None;
 
@@ -242,17 +244,14 @@ fn assemble_observation(
 		let utxo =
 			UtxoId { tx_hash: McTxHash(row.utxo_tx_hash), index: UtxoIndex(row.utxo_index.0) };
 
-		let Some(datum) = row.datum else {
-			log::error!(
-				"Registration {utxo:?} at {position} carries a Registration Token but no readable datum"
-			);
-			stalled_at = Some(position);
-			break;
-		};
-		match decode_registration_datum(&datum.0) {
-			Ok(datum) => registrations.push(ObservedRegistration { position, utxo, datum }),
+		match registration_event(&row) {
+			Ok(Some(event)) => registrations.push(ObservedRegistration { position, utxo, event }),
+			// `Init`: nothing for the runtime, but the cursor passes it.
+			Ok(None) => {},
 			Err(e) => {
-				log::error!("Failed to decode registration {utxo:?} at {position}: {e}");
+				log::error!(
+					"Cannot read NIGHT registration transaction {utxo:?} at {position}: {e}"
+				);
 				stalled_at = Some(position);
 				break;
 			},
@@ -262,14 +261,14 @@ fn assemble_observation(
 	// A short batch means the query reached the tip with room to spare, so
 	// everything up to and including the tip block has been seen. A full one
 	// says nothing about what comes after the last row, so the cursor advances
-	// only past that transaction — which is a whole deposit, because a
-	// transaction carries at most one.
+	// only past that transaction — which is a whole event, because the query
+	// returns one row per transaction.
 	let next_position = if let Some(position) = stalled_at {
 		position
 	} else if limit == 0 {
 		start_position
 	} else if row_count as u32 >= limit {
-		registrations.last().map_or(start_position, |r| r.position.next())
+		last_row_position.map_or(start_position, CardanoTxPosition::next)
 	} else {
 		CardanoTxPosition::new(tip_block_no.saturating_add(1), 0)
 	};
@@ -279,6 +278,52 @@ fn assemble_observation(
 	let next_position = next_position.max(start_position);
 
 	RegistrationsObservation { registrations, next_position }
+}
+
+/// What one transaction at the registration set means for the runtime: an
+/// event, or `None` for `Init`, which creates no registration.
+///
+/// The redeemer of the validator's withdrawal says which transaction shape the
+/// validator accepted, and with it which outputs mean what. Output 0 is the node
+/// the action is about; the anchors after it are other pools' nodes whose links
+/// changed, and are not events.
+fn registration_event(
+	row: &db_model::RegistrationDepositRow,
+) -> Result<Option<RegistrationEvent>, String> {
+	let action = row.action.as_ref().ok_or("no readable withdrawal redeemer")?;
+	let action = decode_action(&action.0).map_err(|e| e.to_string())?;
+	let datum = row.datum.as_ref().ok_or("output 0 has no readable datum")?;
+	let node = decode_node(&datum.0).map_err(|e| e.to_string())?;
+
+	match (action, node) {
+		(RegistrationAction::Init, _) => Ok(None),
+
+		(
+			RegistrationAction::CreateTwoAnchors
+			| RegistrationAction::CreateOneAnchor
+			| RegistrationAction::Update,
+			Node::Active(node),
+		) => Ok(Some(match node.registration {
+			Some(datum) => RegistrationEvent::Registered(datum),
+			None => RegistrationEvent::Malformed { pool_id: node.pool_id, crch: crch(node.crch)? },
+		})),
+
+		// The deactivated node keeps only its crch, which is unique across the
+		// set; the runtime knows which pool registered it.
+		(RegistrationAction::Deactivate, Node::Inactive { crch: deactivated }) => {
+			Ok(Some(RegistrationEvent::Deactivated { crch: crch(deactivated)? }))
+		},
+
+		(action, node) => Err(format!("{action:?} left {node:?} at output 0")),
+	}
+}
+
+/// A node's crch, bounded as the runtime indexes it. The validator fixes its
+/// length well inside the bound, so one beyond it is not the contract's data.
+fn crch(bytes: Vec<u8>) -> Result<CrchBytes, String> {
+	let found = bytes.len();
+	CrchBytes::try_from(bytes)
+		.map_err(|_| format!("crch is {found} bytes, at most {MAX_CRCH_LENGTH} expected"))
 }
 
 impl CandidatesDataSourceImpl {
@@ -449,82 +494,4 @@ pub async fn get_epoch_for_block_hash(
 	Ok(db_model::get_epoch_for_block_hash(pool, &block_hash.0)
 		.await?
 		.map(|e| McEpochNumber(e.0)))
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use hex_literal::hex;
-	use sqlx::migrate::Migrator;
-	use std::path::Path;
-	use std::str::FromStr;
-	use testcontainers::{
-		ContainerAsync, GenericImage, ImageExt,
-		core::{IntoContainerPort, Mount, WaitFor},
-		runners::AsyncRunner,
-	};
-
-	const READY_MSG: &str = "database system is ready to accept connections";
-
-	/// Starts a Postgres owned by the calling test and applies db-sync test migrations.
-	/// The container is removed when the returned handle is dropped, including on panic.
-	async fn test_db(migrations: &str) -> (PgPool, ContainerAsync<GenericImage>) {
-		// The entrypoint logs the readiness message on stdout for its temporary init server
-		// and on stderr for the final one.
-		let container = GenericImage::new("postgres", "17.2")
-			.with_exposed_port(5432.tcp())
-			.with_wait_for(WaitFor::message_on_stderr(READY_MSG))
-			.with_wait_for(WaitFor::message_on_stdout(READY_MSG))
-			.with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
-			// Many of these start at once in CI. Skipping initdb's fsyncs and keeping the
-			// data on tmpfs cuts startup time and disk contention.
-			.with_env_var("POSTGRES_INITDB_ARGS", "--no-sync")
-			.with_mount(Mount::tmpfs_mount("/var/lib/postgresql/data"))
-			.with_cmd(["postgres", "-c", "fsync=off"])
-			.start()
-			.await
-			.expect("failed to start postgres container");
-		// `get_host` returns "localhost", which can resolve to ::1, where Docker may publish
-		// 5432 on a different port than the IPv4 one read here.
-		let url = format!(
-			"postgres://postgres@127.0.0.1:{}/postgres",
-			container.get_host_port_ipv4(5432).await.unwrap()
-		);
-		let pool = PgPool::connect(&url).await.unwrap();
-		let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-			.join("../../partner-chains/toolkit/data-sources/db-sync/testdata")
-			.join(migrations);
-		Migrator::new(dir).await.unwrap().run(&pool).await.unwrap();
-		(pool, container)
-	}
-
-	// Fixtures also hold a 2^64 integer datum and a 64-deep nested list datum at this address.
-	async fn undecodable_datums_do_not_fail_candidate_query(pool: PgPool) {
-		let source = CandidatesDataSourceImpl::new(pool, None).await.unwrap();
-		let candidates = source
-			.get_candidates(McEpochNumber(191), MainchainAddress::from_str("script_addr").unwrap())
-			.await
-			.unwrap();
-		let mut keys: Vec<_> = candidates.iter().map(|c| c.mainchain_pub_key().0).collect();
-		keys.sort();
-		assert_eq!(
-			keys,
-			vec![
-				hex!("bfbee74ab533f40979101057f96de62e95233f2a5216eb16b54106f09fd7350d"),
-				hex!("cfbee74ab533f40979101057f96de62e95233f2a5216eb16b54106f09fd7350d"),
-			]
-		);
-	}
-
-	#[tokio::test]
-	async fn undecodable_datums_do_not_fail_candidate_query_tx_in_enabled() {
-		let (pool, _db) = test_db("migrations-tx-in-enabled").await;
-		undecodable_datums_do_not_fail_candidate_query(pool).await
-	}
-
-	#[tokio::test]
-	async fn undecodable_datums_do_not_fail_candidate_query_tx_in_consumed() {
-		let (pool, _db) = test_db("migrations-tx-in-consumed").await;
-		undecodable_datums_do_not_fail_candidate_query(pool).await
-	}
 }

@@ -15,10 +15,11 @@ use frame_support::inherent::{InherentData, ProvideInherent};
 use frame_support::traits::Hooks;
 use frame_support::{assert_noop, assert_ok, pallet_prelude::DispatchResultWithPostInfo};
 use midnight_primitives_candidate_registrations::{
-	CandidateKey, CandidateKeys, CardanoTxPosition, CrossChainAccount, CrossChainPublicKeyBytes,
-	CrossChainSignatureBytes, INHERENT_IDENTIFIER, InherentError, ObservedRegistration,
-	PoolSignatureBytes, RegistrationDatum, RegistrationInvalidReason, RegistrationRecord,
-	RegistrationState, RegistrationStatus, RegistrationsObservation, SessionKeyAuthority,
+	CandidateKey, CandidateKeys, CardanoTxPosition, CrchBytes, CrossChainAccount,
+	CrossChainPublicKeyBytes, CrossChainSignatureBytes, INHERENT_IDENTIFIER, InherentError,
+	ObservedRegistration, RegistrationDatum, RegistrationEvent, RegistrationInvalidReason,
+	RegistrationRecord, RegistrationState, RegistrationStatus, RegistrationsObservation,
+	SessionKeyAuthority,
 };
 use sidechain_domain::{MainchainKeyHash, StakePoolPublicKey, UtxoId};
 use sp_core::{
@@ -75,6 +76,10 @@ impl Operator {
 		StakePoolPublicKey(self.spo_cold.public().0).hash()
 	}
 
+	fn crch(&self) -> CrchBytes {
+		self.cross_chain.public().0.to_vec().try_into().unwrap()
+	}
+
 	fn account_id(&self) -> AccountId {
 		TruncatingAccount::account_id(&CrossChainPublicKeyBytes(self.cross_chain.public().0))
 	}
@@ -108,11 +113,9 @@ impl Operator {
 			.collect();
 
 		let mut datum = RegistrationDatum {
-			status: RegistrationStatus::Active,
-			cold_pub_key: StakePoolPublicKey(self.spo_cold.public().0),
-			pool_signature: PoolSignatureBytes([0u8; 64]),
+			pool_id: self.pool_id(),
 			cross_chain_pub_key: CrossChainPublicKeyBytes(self.cross_chain.public().0),
-			cross_chain_signature: CrossChainSignatureBytes([0u8; 65]),
+			cross_chain_signature: CrossChainSignatureBytes([0u8; 64]),
 			keys: CandidateKeys::try_from(unproven).unwrap(),
 		};
 
@@ -120,8 +123,9 @@ impl Operator {
 			midnight_primitives_candidate_registrations::RegistrationMessage::from_datum(&datum)
 				.to_signed_bytes();
 
-		datum.pool_signature = PoolSignatureBytes(self.spo_cold.sign(&message).0);
-		datum.cross_chain_signature = CrossChainSignatureBytes(self.cross_chain.sign(&message).0);
+		// The datum carries `r || s`; the recovery id is dropped.
+		let signature = self.cross_chain.sign(&message).0;
+		datum.cross_chain_signature = CrossChainSignatureBytes(signature[..64].try_into().unwrap());
 
 		let proven: Vec<CandidateKey> = keys
 			.iter()
@@ -169,21 +173,20 @@ impl KeyMaterial {
 	}
 }
 
-/// A deposit that inactivates a registration.
-///
-/// A6 allows any registration datum with the inactive flag, not only a copy of
-/// the one being replaced; this builds the copy because that is the ordinary
-/// case. `an_inactivation_need_not_resemble_what_it_inactivates` covers the
-/// other one.
-fn inactive_deposit_of(operator: &Operator) -> RegistrationDatum {
-	RegistrationDatum { status: RegistrationStatus::Inactive, ..operator.register() }
+/// A `Deactivate` of the operator's registration: the node it leaves carries
+/// only the registration's crch.
+fn inactive_deposit_of(operator: &Operator) -> RegistrationEvent {
+	RegistrationEvent::Deactivated { crch: operator.crch() }
 }
 
-fn observed(datum: RegistrationDatum, position: CardanoTxPosition) -> ObservedRegistration {
+fn observed(
+	event: impl Into<RegistrationEvent>,
+	position: CardanoTxPosition,
+) -> ObservedRegistration {
 	ObservedRegistration {
 		position,
 		utxo: UtxoId::new([position.block_no as u8; 32], position.tx_index_in_block as u16),
-		datum,
+		event: event.into(),
 	}
 }
 
@@ -442,7 +445,7 @@ fn a_bad_cross_chain_signature_is_rejected() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(9);
 		let mut datum = operator.register();
-		datum.cross_chain_signature = CrossChainSignatureBytes([0u8; 65]);
+		datum.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
 
 		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
 
@@ -511,7 +514,7 @@ fn an_invalid_registration_supersedes_an_inactive_one() {
 		)]));
 
 		let mut broken = operator.register();
-		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 65]);
+		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
 		assert_ok!(apply(vec![observed(broken, CardanoTxPosition::new(12, 0))]));
 
 		assert_eq!(
@@ -562,23 +565,19 @@ fn an_inactive_registration_can_be_reactivated() {
 }
 
 #[test]
-fn an_inactivation_need_not_resemble_what_it_inactivates() {
+fn an_inactivation_leaves_an_inactive_record() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(210);
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
 
-		// Inactivate with wholly different key material.
-		let mut other = Operator::from_seed(211);
-		other.spo_cold = operator.spo_cold;
-		let inactivate = observed(inactive_deposit_of(&other), CardanoTxPosition::new(11, 0));
+		// A deactivation carries nothing but the pool it names.
+		let inactivate = observed(inactive_deposit_of(&operator), CardanoTxPosition::new(11, 0));
 		assert_ok!(apply(vec![inactivate.clone()]));
 
-		// The pool is down, and the account kept is the one its session keys
-		// are bound under — from the registration, not from this deposit.
 		assert_eq!(
 			Registrations::<Test>::get(operator.pool_id()).unwrap(),
 			RegistrationRecord::Inactive {
-				cold_pub_key: StakePoolPublicKey(operator.spo_cold.public().0),
+				crch: operator.crch(),
 				observed_at: CardanoTxPosition::new(11, 0),
 				utxo: inactivate.utxo,
 			}
@@ -661,7 +660,7 @@ fn an_invalid_registration_supersedes_an_active_one() {
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
 
 		let mut broken = operator.register();
-		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 65]);
+		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
 		assert_ok!(apply(vec![observed(broken, CardanoTxPosition::new(11, 0))]));
 
 		assert_eq!(
@@ -677,7 +676,7 @@ fn a_pool_may_repair_an_invalid_registration_in_place() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(23);
 		let mut broken = operator.register();
-		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 65]);
+		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
 		assert_ok!(apply(vec![observed(broken, CardanoTxPosition::new(10, 0))]));
 		assert!(matches!(state_of(operator.pool_id()), RegistrationState::Invalid(_)));
 
@@ -820,7 +819,7 @@ fn validate_registration_answers_without_changing_anything() {
 		assert_eq!(owner_of(AURA.0, &aura), None);
 
 		let mut broken = datum.clone();
-		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 65]);
+		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
 		assert_eq!(
 			pallet::Pallet::<Test>::validate_registration(&broken),
 			Some(RegistrationInvalidReason::InvalidCrossChainSignature)
@@ -944,11 +943,9 @@ fn the_once_per_block_flag_does_not_survive_the_block_boundary() {
 /// tests do not pay for 65 fully signed registrations.
 fn unverified_datum(seed: u8) -> RegistrationDatum {
 	RegistrationDatum {
-		status: RegistrationStatus::Active,
-		cold_pub_key: StakePoolPublicKey([seed; 32]),
-		pool_signature: PoolSignatureBytes([0u8; 64]),
+		pool_id: MainchainKeyHash([seed; 28]),
 		cross_chain_pub_key: CrossChainPublicKeyBytes([seed; 33]),
-		cross_chain_signature: CrossChainSignatureBytes([0u8; 65]),
+		cross_chain_signature: CrossChainSignatureBytes([0u8; 64]),
 		keys: CandidateKeys::default(),
 	}
 }
@@ -1035,7 +1032,10 @@ fn check_inherent_rejects_a_batch_that_is_not_what_was_observed() {
 
 		// One byte different inside a datum.
 		let mut tampered = observed_batch.clone();
-		tampered.registrations[1].datum.cross_chain_pub_key = CrossChainPublicKeyBytes([0xff; 33]);
+		let RegistrationEvent::Registered(datum) = &mut tampered.registrations[1].event else {
+			panic!("a registration")
+		};
+		datum.cross_chain_pub_key = CrossChainPublicKeyBytes([0xff; 33]);
 		assert_eq!(
 			pallet::Pallet::<Test>::check_inherent(&call, &inherent_data(&tampered)),
 			Err(InherentError::Mismatch)
@@ -1391,7 +1391,7 @@ fn a_refused_registration_carries_no_session_keys() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(191);
 		let mut broken = operator.register();
-		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 65]);
+		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
 		assert_ok!(apply(vec![observed(broken, CardanoTxPosition::new(10, 0))]));
 
 		let RegistrationRecord::Invalid { reason, .. } =
@@ -1429,5 +1429,69 @@ fn a_pool_that_stood_down_still_collides_with_its_own_old_keys() {
 			state_of(operator.pool_id()),
 			RegistrationState::Invalid(RegistrationInvalidReason::SessionKeyReuse)
 		);
+	});
+}
+
+#[test]
+fn a_malformed_registration_supersedes_and_is_recorded_invalid() {
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(220);
+		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
+
+		// The validator does not check the session keys, so an update with keys
+		// Midnight cannot read is the operator's newest registration — and an
+		// invalid one, not a reason to stop observing.
+		let malformed =
+			RegistrationEvent::Malformed { pool_id: operator.pool_id(), crch: operator.crch() };
+		assert_ok!(apply(vec![observed(malformed, CardanoTxPosition::new(11, 0))]));
+
+		assert_eq!(
+			state_of(operator.pool_id()),
+			RegistrationState::Invalid(RegistrationInvalidReason::MalformedDatum)
+		);
+		assert_eq!(RegistrationCount::<Test>::get(), 1);
+		assert!(pallet::Pallet::<Test>::active_candidates().is_empty());
+		assert_eq!(NextCardanoPosition::<Test>::get(), CardanoTxPosition::new(11, 1));
+	});
+}
+
+#[test]
+fn a_malformed_registration_is_deactivated_by_its_crch() {
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(221);
+		let malformed =
+			RegistrationEvent::Malformed { pool_id: operator.pool_id(), crch: operator.crch() };
+		assert_ok!(apply(vec![
+			observed(malformed, CardanoTxPosition::new(10, 0)),
+			observed(inactive_deposit_of(&operator), CardanoTxPosition::new(11, 0)),
+		]));
+
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Inactive);
+	});
+}
+
+#[test]
+fn a_crch_the_pool_registered_away_from_no_longer_resolves() {
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(222);
+		// The same pool, registering again under a new cross-chain key.
+		let mut rotated = Operator::from_seed(223);
+		rotated.spo_cold = operator.spo_cold;
+
+		assert_ok!(apply(vec![
+			observed(operator.register(), CardanoTxPosition::new(10, 0)),
+			observed(inactive_deposit_of(&operator), CardanoTxPosition::new(11, 0)),
+			observed(rotated.register(), CardanoTxPosition::new(12, 0)),
+		]));
+		assert_eq!(pallet::PoolOfCrch::<Test>::get(operator.crch()), None);
+		assert_eq!(pallet::PoolOfCrch::<Test>::get(rotated.crch()), Some(operator.pool_id()));
+
+		// A deactivation naming the old crch is of nothing this chain tracks.
+		assert_ok!(apply(vec![observed(
+			inactive_deposit_of(&operator),
+			CardanoTxPosition::new(13, 0)
+		)]));
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
+		assert_eq!(NextCardanoPosition::<Test>::get(), CardanoTxPosition::new(13, 1));
 	});
 }
