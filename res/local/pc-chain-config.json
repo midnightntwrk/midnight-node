@@ -4,7 +4,7 @@
   },
   "cardano_addresses": {
     "committee_candidates_address": "addr_test1wqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqydhgrt",
-    "permissioned_candidates_policy_id": "c85e090e9dc23d47cf7f1ff7d25e589e1c204030b4c7f138eed246d9"
+    "permissioned_candidates_policy_id": "21879471f955dff27c1e9f733e5ec3f2b0bb7a691cc90396846d2b44"
   },
   "cardano": {
     "security_parameter": 5,
