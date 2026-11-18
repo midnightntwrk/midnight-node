@@ -21,9 +21,9 @@
 use hex_literal::hex;
 use midnight_primitives_candidate_registrations::{
 	CandidateKey, CandidateKeys, CrossChainPublicKeyBytes, CrossChainSignatureBytes,
-	PoolSignatureBytes, RegistrationDatum, RegistrationMessage, RegistrationStatus,
+	RegistrationDatum, RegistrationMessage,
 };
-use sidechain_domain::StakePoolPublicKey;
+use sidechain_domain::MainchainKeyHash;
 
 fn key(id: &[u8; 4], byte: u8, proof_byte: u8) -> CandidateKey {
 	CandidateKey {
@@ -35,11 +35,9 @@ fn key(id: &[u8; 4], byte: u8, proof_byte: u8) -> CandidateKey {
 
 fn datum(keys: Vec<CandidateKey>) -> RegistrationDatum {
 	RegistrationDatum {
-		status: RegistrationStatus::Active,
-		cold_pub_key: StakePoolPublicKey([1u8; 32]),
-		pool_signature: PoolSignatureBytes([2u8; 64]),
+		pool_id: MainchainKeyHash([1u8; 28]),
 		cross_chain_pub_key: CrossChainPublicKeyBytes([3u8; 33]),
-		cross_chain_signature: CrossChainSignatureBytes([4u8; 65]),
+		cross_chain_signature: CrossChainSignatureBytes([4u8; 64]),
 		keys: CandidateKeys::try_from(keys).unwrap(),
 	}
 }
@@ -51,11 +49,11 @@ fn message_encoding_is_stable() {
 		key(b"gran", 0xbb, 0xf1),
 	]));
 
-	// cold_pub_key (32 raw bytes)
+	// pool_id (28 raw bytes)
 	// || cross_chain_pub_key (compact len 33 = 0x84, then 33 bytes)
 	// || keys (compact len 2 = 0x08, then id || compact len || bytes, twice)
 	let expected = hex!(
-		"0101010101010101010101010101010101010101010101010101010101010101"
+		"01010101010101010101010101010101010101010101010101010101"
 		"84030303030303030303030303030303030303030303030303030303030303030303"
 		"08"
 		"6175726180aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -104,7 +102,7 @@ fn every_other_part_of_a_key_triple_is_covered() {
 fn message_binds_the_pool_and_the_registrant() {
 	// R2: a proof lifted into another operator's registration must not verify.
 	let mut other_pool = datum(vec![key(b"aura", 0xaa, 0xf0)]);
-	other_pool.cold_pub_key = StakePoolPublicKey([9u8; 32]);
+	other_pool.pool_id = MainchainKeyHash([9u8; 28]);
 
 	let mut other_registrant = datum(vec![key(b"aura", 0xaa, 0xf0)]);
 	other_registrant.cross_chain_pub_key = CrossChainPublicKeyBytes([9u8; 33]);
@@ -117,18 +115,5 @@ fn message_binds_the_pool_and_the_registrant() {
 	assert_ne!(
 		baseline.to_signed_bytes(),
 		RegistrationMessage::from_datum(&other_registrant).to_signed_bytes()
-	);
-}
-
-#[test]
-fn status_is_not_covered_by_the_message() {
-	// The flag is attributed by the Registration policy, not by anything
-	// Midnight re-checks, so it is deliberately outside the signed bytes.
-	let mut inactive = datum(vec![key(b"aura", 0xaa, 0xf0)]);
-	inactive.status = RegistrationStatus::Inactive;
-
-	assert_eq!(
-		RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xaa, 0xf0)])).to_signed_bytes(),
-		RegistrationMessage::from_datum(&inactive).to_signed_bytes(),
 	);
 }

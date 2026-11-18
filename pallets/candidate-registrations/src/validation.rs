@@ -143,21 +143,22 @@ where
 /// Verifies the registrant's signature over the registration message.
 ///
 /// The cross-chain key needs no session-key arm: this signature over the same
-/// message already proves possession of it. It is a plain signature rather
-/// than a proof of possession because the pool's signature — produced by
-/// Cardano tooling over the same bytes — is one too, and both come out of the
-/// same off-chain registration tool.
+/// message already proves possession of it.
 pub fn verify_cross_chain_signature(
 	public_key: &CrossChainPublicKeyBytes,
 	signature: &CrossChainSignatureBytes,
 	message: &[u8],
 ) -> Result<(), RegistrationInvalidReason> {
 	let public = ecdsa::Public::from_raw(public_key.0);
-	let signature = ecdsa::Signature::from_raw(signature.0);
 
-	if <ecdsa::Pair as sp_core::Pair>::verify(&signature, message, &public) {
-		Ok(())
-	} else {
-		Err(RegistrationInvalidReason::InvalidCrossChainSignature)
-	}
+	// The datum carries `r || s` without a recovery id. The key is known, so
+	// the signature is good if either recovery id recovers it.
+	let verifies = (0u8..=1).any(|recovery_id| {
+		let mut raw = [0u8; 65];
+		raw[..64].copy_from_slice(&signature.0);
+		raw[64] = recovery_id;
+		<ecdsa::Pair as sp_core::Pair>::verify(&ecdsa::Signature::from_raw(raw), message, &public)
+	});
+
+	if verifies { Ok(()) } else { Err(RegistrationInvalidReason::InvalidCrossChainSignature) }
 }

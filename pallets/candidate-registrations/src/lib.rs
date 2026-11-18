@@ -17,19 +17,19 @@
 //! that have registered keys on Cardano and are eligible for a committee seat
 //! on the strength of their ADA stake.
 //!
-//! Registrations are event-sourced. The node watches outputs appearing at the
-//! candidates validator address since a stored cursor, keeps only those
-//! carrying a Registration Token, decodes their datums, and hands a bounded
-//! batch to [`Pallet::apply_registrations`] as an inherent. The cursor is a
-//! Cardano transaction position; there is at most one registration output per
-//! transaction, so nothing finer is needed.
+//! Registrations are event-sourced. On Cardano they are the nodes of the NIGHT
+//! registration set, kept by midnight-reserve-contracts' `night_registration`
+//! validator. The node watches the set's transactions since a stored cursor,
+//! reads from each what it did — a pool registered or updated, or deactivated —
+//! and hands a bounded batch of those events to [`Pallet::apply_registrations`]
+//! as an inherent. The cursor is a Cardano transaction position; one
+//! transaction is at most one event, so nothing finer is needed.
 //!
-//! Everything upstream of this pallet is Cardano's: the Registration minting
-//! policy has already checked the datum's shape and the pool's signature over
-//! it, and will only mint for a real SPO. The token on the output is the
-//! evidence, and it is also the cheap filter that makes depositing junk at a
-//! permissionless address pointless. What Cardano cannot check is the session
-//! keys — so proving possession of those is this pallet's job.
+//! What is upstream of this pallet is Cardano's: the validator admits a
+//! registration only with the pool's cold key signing the transaction and a
+//! delegation to that pool, keeps one active registration per pool and one
+//! node per cross-chain key. What Cardano does not check is the cross-chain key
+//! and the session keys — so proving possession of those is this pallet's job.
 //!
 //! ## Three rules decide what the map holds
 //!
@@ -40,9 +40,10 @@
 //! 3. **Superseded is final.** A replaced record is gone. The latest event
 //!    decides about the state.
 //!
-//! An invalid registration is still stored. A Registration Token is reserved
-//! for SPOs, so the map holds at most one record per pool whether or not that
-//! pool registeration is valid. User can read back what was wrong with it.
+//! An invalid registration is still stored. Only a pool's cold key can
+//! register it, so the map holds at most one record per pool whether or not
+//! that pool's registration is valid. The operator can read back what was
+//! wrong with it.
 //!
 //! ## Session keys
 //!
@@ -91,9 +92,10 @@ pub mod pallet {
 	use frame_support::sp_runtime::TransactionOutcome;
 	use frame_support::storage::transactional::with_transaction;
 	use midnight_primitives_candidate_registrations::{
-		CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrossChainAccount, KeyCollision,
-		ObservedRegistration, RegistrationDatum, RegistrationInvalidReason, RegistrationMessage,
-		RegistrationRecord, RegistrationState, RegistrationStatus, SessionKeyAuthority,
+		CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchBytes, CrossChainAccount,
+		CrossChainPublicKeyBytes, KeyCollision, ObservedRegistration, RegistrationDatum,
+		RegistrationEvent, RegistrationInvalidReason, RegistrationMessage, RegistrationRecord,
+		RegistrationState, RegistrationStatus, SessionKeyAuthority,
 	};
 	use sidechain_domain::{MainchainKeyHash, cardano_address::validate_enterprise_script_address};
 	use sp_runtime::traits::OpaqueKeys;
@@ -226,6 +228,17 @@ pub mod pallet {
 		RegistrationRecord<KeysOf<T>>,
 		OptionQuery,
 	>;
+
+	/// Which pool registered each `crch`: how a deactivation, which carries only
+	/// the node's `crch`, finds its pool.
+	///
+	/// One entry per pool, for its latest registration: a registration under a
+	/// new `crch` drops the pool's previous entry, so the index is no larger
+	/// than [`Registrations`]. A deactivated pool keeps its entry, so a second
+	/// deactivation still reaches the `Inactive` record and halts.
+	#[pallet::storage]
+	pub type PoolOfCrch<T: Config> =
+		StorageMap<_, Blake2_128Concat, CrchBytes, MainchainKeyHash, OptionQuery>;
 
 	/// Size of [`Registrations`], kept so the map bound can be enforced
 	/// without counting the map.
@@ -572,44 +585,61 @@ pub mod pallet {
 		/// deposit against an already-inactive pool, which is against assumptions,
 		/// so processing stops.
 		fn apply_one(observed: &ObservedRegistration) -> Applied {
-			let pool_id = observed.datum.pool_id();
-			let current = Registrations::<T>::get(pool_id);
-
-			match (&current, observed.datum.status) {
+			match &observed.event {
 				// Newest attributed registration wins, whatever it replaces:
 				// nothing, a live registration, one this pallet refused, or
 				// one the pool inactivated.
-				(_, RegistrationStatus::Active) => {
-					Self::register(pool_id, observed, current.is_some())
+				RegistrationEvent::Registered(datum) => {
+					Self::register(datum.pool_id, datum.crch(), observed, || {
+						Self::check(datum).map(|keys| (datum.cross_chain_pub_key, keys))
+					})
 				},
 
-				// Inactivating a pool that is already down.
-				(Some(RegistrationRecord::Inactive { .. }), RegistrationStatus::Inactive) => {
-					Self::halt_on_illegal_transition(pool_id, observed, current)
+				// Also the newest registration, just one Midnight cannot read.
+				RegistrationEvent::Malformed { pool_id, crch } => {
+					Self::register(*pool_id, crch.clone(), observed, || {
+						Err(RegistrationInvalidReason::MalformedDatum)
+					})
 				},
 
-				// Inactivating whatever the pool last registered.
-				(Some(_), RegistrationStatus::Inactive) => Self::inactivate(pool_id, observed),
+				RegistrationEvent::Deactivated { crch } => {
+					// A crch this chain never saw a registration of. Covers a
+					// pool that registered before observation started and
+					// deactivated after.
+					let Some(pool_id) = PoolOfCrch::<T>::get(crch) else {
+						log::debug!(
+							target: "candidate-registrations",
+							"Ignoring deactivation at {} of unknown crch 0x{}",
+							observed.position,
+							sp_core::hexdisplay::HexDisplay::from(&crch.as_slice()),
+						);
+						return Applied::Continue;
+					};
 
-				// Inactivating something this chain never saw. Covers scenario when someone
-				// registered before the observability started and inactivated after.
-				(None, RegistrationStatus::Inactive) => {
-					log::debug!(
-						target: "candidate-registrations",
-						"Ignoring inactivation at {} for unknown pool {pool_id}",
-						observed.position,
-					);
-					Applied::Continue
+					match Registrations::<T>::get(pool_id) {
+						// Deactivating a registration that is already down.
+						current @ Some(RegistrationRecord::Inactive { .. }) => {
+							Self::halt_on_illegal_transition(pool_id, observed, current)
+						},
+						// Deactivating whatever the pool last registered.
+						Some(_) => Self::inactivate(pool_id, crch.clone(), observed),
+						// The index never names a pool without a record.
+						None => Self::halt_on_illegal_transition(pool_id, observed, None),
+					}
 				},
 			}
 		}
 
-		/// An inactive deposit. The pallet keeps only the state the latest
-		/// event left behind, and for this event that is `Inactive`.
-		fn inactivate(pool_id: MainchainKeyHash, observed: &ObservedRegistration) -> Applied {
+		/// A deactivation. The pallet keeps only the state the latest event
+		/// left behind, and for this event that is `Inactive`.
+		fn inactivate(
+			pool_id: MainchainKeyHash,
+			crch: CrchBytes,
+			observed: &ObservedRegistration,
+		) -> Applied {
 			Registrations::<T>::insert(
 				pool_id,
-				RegistrationRecord::<KeysOf<T>>::inactivated(observed),
+				RegistrationRecord::<KeysOf<T>>::inactivated(observed, crch),
 			);
 			Self::deposit_event(Event::<T>::Inactivated { pool_id, utxo: observed.utxo });
 			Applied::Continue
@@ -627,22 +657,33 @@ pub mod pallet {
 				 state machine does not allow; Cardano should have made this impossible. \
 				 Halting registration processing.",
 				observed.position,
-				observed.datum.status,
+				observed.event.status(),
 			);
 			Self::deposit_event(Event::<T>::IllegalStateTransition {
 				pool_id,
 				utxo: observed.utxo,
 				from,
-				deposited: observed.datum.status,
+				deposited: observed.event.status(),
 			});
 			Applied::Halt
 		}
 
+		/// Records a registration under `pool_id`, admitted by `admit`.
+		///
+		/// `admit` runs only once the map has room, because admission is the
+		/// expensive part and the only one that writes.
 		fn register(
 			pool_id: MainchainKeyHash,
+			crch: CrchBytes,
 			observed: &ObservedRegistration,
-			replaces_existing: bool,
+			admit: impl FnOnce() -> Result<
+				(CrossChainPublicKeyBytes, KeysOf<T>),
+				RegistrationInvalidReason,
+			>,
 		) -> Applied {
+			let current = Registrations::<T>::get(pool_id);
+			let replaces_existing = current.is_some();
+
 			if !replaces_existing && RegistrationCount::<T>::get() >= T::MaxRegistrations::get() {
 				log::error!(
 					target: "candidate-registrations",
@@ -658,7 +699,7 @@ pub mod pallet {
 				return Applied::Halt;
 			}
 
-			let outcome = Self::check(&observed.datum);
+			let outcome = admit();
 			let event = match &outcome {
 				Ok(_) => Event::<T>::Registered { pool_id, utxo: observed.utxo },
 				Err(reason) => {
@@ -666,7 +707,21 @@ pub mod pallet {
 				},
 			};
 
-			Registrations::<T>::insert(pool_id, RegistrationRecord::admitted(observed, outcome));
+			// The pool's previous crch no longer leads anywhere, unless the
+			// index already hands it to another pool.
+			if let Some(previous) = current.map(|record| record.crch()).filter(|c| *c != crch) {
+				PoolOfCrch::<T>::mutate_exists(&previous, |owner| {
+					if *owner == Some(pool_id) {
+						*owner = None;
+					}
+				});
+			}
+			PoolOfCrch::<T>::insert(&crch, pool_id);
+
+			Registrations::<T>::insert(
+				pool_id,
+				RegistrationRecord::admitted(observed, crch, outcome),
+			);
 			if !replaces_existing {
 				RegistrationCount::<T>::mutate(|count| *count = count.saturating_add(1));
 			}

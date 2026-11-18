@@ -17,7 +17,7 @@ use alloc::vec::Vec;
 use frame_support::{storage::bounded_vec::BoundedVec, traits::ConstU32};
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
-use sidechain_domain::{MainchainKeyHash, StakePoolPublicKey, UtxoId};
+use sidechain_domain::{MainchainKeyHash, UtxoId};
 
 /// A `sp_core::crypto::KeyTypeId` as it travels in a datum: four opaque bytes.
 ///
@@ -42,11 +42,17 @@ pub const MAX_KEYS_PER_REGISTRATION: u32 = 16;
 /// Compressed secp256k1 public key.
 pub const CROSS_CHAIN_PUBLIC_KEY_LEN: usize = 33;
 
-/// Recoverable secp256k1 signature: r || s || recovery id.
-pub const CROSS_CHAIN_SIGNATURE_LEN: usize = 65;
+/// secp256k1 signature without a recovery id: r || s.
+pub const CROSS_CHAIN_SIGNATURE_LEN: usize = 64;
 
-/// Ed25519 signature produced by the pool's cold key.
-pub const POOL_SIGNATURE_LEN: usize = 64;
+/// Longest `crch` the runtime indexes. Midnight reads 33 bytes as a compressed
+/// key; the slack lets a registration whose `crch` Midnight cannot read still be
+/// found when it is deactivated.
+pub const MAX_CRCH_LENGTH: u32 = 64;
+
+/// A node's `crch` as it appears on chain: the key the registration set keeps
+/// unique, and the only thing a deactivated node still carries.
+pub type CrchBytes = BoundedVec<u8, ConstU32<MAX_CRCH_LENGTH>>;
 
 /// Bytes of one public key, as they appeared in the datum.
 pub type KeyBytes = BoundedVec<u8, ConstU32<MAX_KEY_LENGTH>>;
@@ -105,7 +111,10 @@ pub type CandidateKeys = BoundedVec<CandidateKey, ConstU32<MAX_KEYS_PER_REGISTRA
 )]
 pub struct CrossChainPublicKeyBytes(pub [u8; CROSS_CHAIN_PUBLIC_KEY_LEN]);
 
-/// Recoverable secp256k1 signature over the registration message.
+/// secp256k1 signature over the registration message, `r || s`.
+///
+/// The datum carries no recovery id; the key it was made with is the
+/// registration's `crch`, so verification tries both recovery ids against it.
 #[derive(
 	Clone,
 	Copy,
@@ -120,33 +129,7 @@ pub struct CrossChainPublicKeyBytes(pub [u8; CROSS_CHAIN_PUBLIC_KEY_LEN]);
 )]
 pub struct CrossChainSignatureBytes(pub [u8; CROSS_CHAIN_SIGNATURE_LEN]);
 
-/// Ed25519 signature of the pool's cold key over the registration message.
-///
-/// Midnight never checks it: the Registration minting policy already did, and
-/// the token on the UTxO is the evidence. It is carried and stored so an
-/// operator can see what was registered on their behalf.
-#[derive(
-	Clone,
-	Copy,
-	Debug,
-	PartialEq,
-	Eq,
-	Encode,
-	Decode,
-	DecodeWithMemTracking,
-	TypeInfo,
-	MaxEncodedLen,
-)]
-pub struct PoolSignatureBytes(pub [u8; POOL_SIGNATURE_LEN]);
-
-/// Which direction an observed deposit moves the registration state machine.
-///
-/// Both flags arrive the same way — as a deposit. Going inactive is not a
-/// UTxO disappearing: A6 says the transaction spending a registration output
-/// deposits a new registration output, which may carry the Inactive flag, so
-/// the layers close to the indexer never have to track consumption at all.
-/// The deposit that inactivates a registration need not resemble the one it
-/// replaces.
+/// Which direction an observed event moves the registration state machine.
 #[derive(
 	Clone,
 	Copy,
@@ -166,29 +149,86 @@ pub enum RegistrationStatus {
 	Inactive,
 }
 
-/// The decoded datum of one output at the candidates validator address.
+/// What Midnight reads of an active `Registration` node of the NIGHT
+/// registration set (`lib/registration/types.ak` in midnight-reserve-contracts).
+///
+/// The node's other fields — the list links, `owner`, `reward_address`,
+/// `fixed_cost` and `attributes` — are Cardano's bookkeeping and are not
+/// carried.
 #[derive(
 	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
 pub struct RegistrationDatum {
-	/// The pool's cold verification key — the pool's identity.
-	pub cold_pub_key: StakePoolPublicKey,
-	/// That key's signature over the registration message. Checked on Cardano.
-	pub pool_signature: PoolSignatureBytes,
-	/// The key determining the candidate's `AccountId`.
+	/// The pool's id: blake2b-224 of its cold verification key. The
+	/// registering transaction is signed by that key, which the validator checks.
+	pub pool_id: MainchainKeyHash,
+	/// The key determining the candidate's `AccountId`: the node's `crch`.
 	pub cross_chain_pub_key: CrossChainPublicKeyBytes,
-	/// Proof that the registrant holds `cross_chain_pub_key`.
+	/// Proof that the registrant holds `cross_chain_pub_key`: the node's
+	/// `crch_signature`.
 	pub cross_chain_signature: CrossChainSignatureBytes,
-	/// Whether this deposit claims a candidacy or inactivates one.
-	pub status: RegistrationStatus,
-	/// Session keys, each next to its own proof of possession.
+	/// Session keys, each next to its own proof of possession: the node's
+	/// `keys` joined with its `signatures` by key type id.
 	pub keys: CandidateKeys,
 }
 
+/// What one observed NIGHT registration transaction did.
+#[derive(
+	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+)]
+pub enum RegistrationEvent {
+	/// A pool registered, or updated its registration: `Create` and `Update`.
+	Registered(RegistrationDatum),
+	/// A pool registered or updated with a node Midnight cannot read: the
+	/// session keys, their signatures or the cross-chain key are not in the
+	/// shape Midnight expects. The validator does not check those fields, so
+	/// this is the registrant's error and is recorded against their pool, not a
+	/// reason to stop observing.
+	Malformed {
+		/// The pool the node belongs to.
+		pool_id: MainchainKeyHash,
+		/// The node's `crch`, kept so its deactivation can be attributed.
+		crch: CrchBytes,
+	},
+	/// A registration was deactivated: `Deactivate`.
+	///
+	/// The deactivated node keeps only its `crch`, so that is what identifies
+	/// it; the runtime knows which pool registered it.
+	Deactivated {
+		/// The deactivated node's `crch`.
+		crch: CrchBytes,
+	},
+}
+
+impl From<RegistrationDatum> for RegistrationEvent {
+	fn from(datum: RegistrationDatum) -> Self {
+		Self::Registered(datum)
+	}
+}
+
 impl RegistrationDatum {
-	/// The pool id this registration is attributed to: blake2b-224 of the cold key.
-	pub fn pool_id(&self) -> MainchainKeyHash {
-		self.cold_pub_key.hash()
+	/// The registration's `crch`, as the runtime indexes it.
+	pub fn crch(&self) -> CrchBytes {
+		// 33 bytes always fit the 64-byte bound.
+		CrchBytes::truncate_from(self.cross_chain_pub_key.0.to_vec())
+	}
+}
+
+impl RegistrationEvent {
+	/// The node's `crch`.
+	pub fn crch(&self) -> CrchBytes {
+		match self {
+			Self::Registered(datum) => datum.crch(),
+			Self::Malformed { crch, .. } | Self::Deactivated { crch } => crch.clone(),
+		}
+	}
+
+	/// Which direction the event moves the state machine.
+	pub fn status(&self) -> RegistrationStatus {
+		match self {
+			Self::Registered(_) | Self::Malformed { .. } => RegistrationStatus::Active,
+			Self::Deactivated { .. } => RegistrationStatus::Inactive,
+		}
 	}
 }
 
@@ -242,18 +282,18 @@ impl core::fmt::Display for CardanoTxPosition {
 	}
 }
 
-/// One registration deposit, as the node hands it to the runtime.
+/// One registration event, as the node hands it to the runtime.
 #[derive(
 	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
 pub struct ObservedRegistration {
 	/// Where the depositing transaction sits on Cardano.
 	pub position: CardanoTxPosition,
-	/// The deposited output. Kept so an operator can tie a stored record back
-	/// to the UTxO they posted.
+	/// The node output the transaction created, its first output. Kept so an
+	/// operator can tie a stored record back to the UTxO they posted.
 	pub utxo: UtxoId,
-	/// The decoded datum.
-	pub datum: RegistrationDatum,
+	/// What the transaction did.
+	pub event: RegistrationEvent,
 }
 
 /// Why a registration was admitted as invalid.
@@ -273,6 +313,9 @@ pub struct ObservedRegistration {
 	MaxEncodedLen,
 )]
 pub enum RegistrationInvalidReason {
+	/// The node's session keys, their signatures or its cross-chain key are not
+	/// in the shape Midnight reads.
+	MalformedDatum,
 	/// `keys` was not ascending by `id`, or carried a duplicate `id`.
 	NonCanonicalKeys,
 	/// One of the runtime's session key types was absent from `keys`.
@@ -338,8 +381,6 @@ impl RegistrationState {
 pub enum RegistrationRecord<Keys> {
 	/// Admitted. The pool is a valid candidate.
 	Active {
-		/// The pool's cold verification key, whose hash keys this record.
-		cold_pub_key: StakePoolPublicKey,
 		/// The key the candidate's `AccountId` is derived from.
 		cross_chain_pub_key: CrossChainPublicKeyBytes,
 		/// The session keys this registration proved possession of, as they
@@ -352,8 +393,8 @@ pub enum RegistrationRecord<Keys> {
 	},
 	/// Invalid registration trace, kept for the operator to inspect, but not a candidate.
 	Invalid {
-		/// The pool's cold verification key, whose hash keys this record.
-		cold_pub_key: StakePoolPublicKey,
+		/// The registration's `crch`.
+		crch: CrchBytes,
 		/// What was wrong with it. Data is to be read from Cardano.
 		reason: RegistrationInvalidReason,
 		/// Where the registration was observed.
@@ -363,8 +404,8 @@ pub enum RegistrationRecord<Keys> {
 	},
 	/// The pool inactivated its registration on Cardano.
 	Inactive {
-		/// The pool's cold verification key, whose hash keys this record.
-		cold_pub_key: StakePoolPublicKey,
+		/// The deactivated registration's `crch`.
+		crch: CrchBytes,
 		/// Where the inactivation was observed.
 		observed_at: CardanoTxPosition,
 		/// The output that carried the inactivation.
@@ -376,33 +417,25 @@ impl<Keys> RegistrationRecord<Keys> {
 	/// The record an admitted deposit leaves behind, whichever way it went.
 	pub fn admitted(
 		observed: &ObservedRegistration,
-		outcome: Result<Keys, RegistrationInvalidReason>,
+		crch: CrchBytes,
+		outcome: Result<(CrossChainPublicKeyBytes, Keys), RegistrationInvalidReason>,
 	) -> Self {
-		let datum = &observed.datum;
 		match outcome {
-			Ok(session_keys) => Self::Active {
-				cold_pub_key: datum.cold_pub_key.clone(),
-				cross_chain_pub_key: datum.cross_chain_pub_key,
+			Ok((cross_chain_pub_key, session_keys)) => Self::Active {
+				cross_chain_pub_key,
 				session_keys,
 				observed_at: observed.position,
 				utxo: observed.utxo,
 			},
-			Err(reason) => Self::Invalid {
-				cold_pub_key: datum.cold_pub_key.clone(),
-				reason,
-				observed_at: observed.position,
-				utxo: observed.utxo,
+			Err(reason) => {
+				Self::Invalid { crch, reason, observed_at: observed.position, utxo: observed.utxo }
 			},
 		}
 	}
 
 	/// The record an inactivation leaves behind.
-	pub fn inactivated(observed: &ObservedRegistration) -> Self {
-		Self::Inactive {
-			cold_pub_key: observed.datum.cold_pub_key.clone(),
-			observed_at: observed.position,
-			utxo: observed.utxo,
-		}
+	pub fn inactivated(observed: &ObservedRegistration, crch: CrchBytes) -> Self {
+		Self::Inactive { crch, observed_at: observed.position, utxo: observed.utxo }
 	}
 
 	/// Which state this record is in, for events and for callers that only
@@ -418,6 +451,17 @@ impl<Keys> RegistrationRecord<Keys> {
 	/// Whether this record makes its pool eligible for committee selection.
 	pub fn is_active(&self) -> bool {
 		matches!(self, Self::Active { .. })
+	}
+
+	/// The `crch` of the registration behind this record.
+	pub fn crch(&self) -> CrchBytes {
+		match self {
+			// 33 bytes always fit the 64-byte bound.
+			Self::Active { cross_chain_pub_key, .. } => {
+				CrchBytes::truncate_from(cross_chain_pub_key.0.to_vec())
+			},
+			Self::Invalid { crch, .. } | Self::Inactive { crch, .. } => crch.clone(),
+		}
 	}
 
 	/// Where the event behind this record was observed.
@@ -442,8 +486,8 @@ impl<Keys> RegistrationRecord<Keys> {
 /// Everything one block's observation hands to the runtime.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct RegistrationsObservation {
-	/// Deposits since the stored cursor, in Cardano order, both flags, valid or
-	/// not. Bounded by the per-block limit the runtime publishes.
+	/// Events since the stored cursor, in Cardano order, valid or not. Bounded
+	/// by the per-block limit the runtime publishes.
 	pub registrations: Vec<ObservedRegistration>,
 	/// Where the cursor moves once these have been applied.
 	pub next_position: CardanoTxPosition,

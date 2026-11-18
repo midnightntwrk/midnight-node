@@ -11,273 +11,311 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Decoding the datum of an output at the candidates validator address.
+//! Decoding the NIGHT registration set's on-chain data.
 //!
-//! The wire format is:
+//! The shapes are those of `lib/registration/types.ak` in
+//! midnight-reserve-contracts. A node's datum:
 //!
 //! ```text
-//! Constr 0 [ Bytes 32                    -- cold_pub_key
-//!          , Bytes 64                    -- pool_signature
-//!          , Bytes 33                    -- cross_chain_pub_key
-//!          , Bytes 65                    -- cross_chain_signature
-//!          , Int                         -- is_active: 0 is inactive
-//!          , List [ Constr 0 [ Bytes 4, Bytes, Bytes ] ]  -- (id, key, proof)
-//!          ]
+//! Constr 0 [ next_crch, next_pool ]                         -- Head
+//! Constr 1 [ crch, next_crch ]                              -- Reserved
+//! Constr 2 [ active: Bool, crch, next_crch, pool_id, next_pool, owner,
+//!            crch_signature, keys: Map, signatures: Map,
+//!            reward_address, fixed_cost, attributes: Map ]  -- Registration
 //! ```
 //!
-//! `is_active` is an integer rather than a Plutus `Bool`, and only zero means
-//! inactive. Nothing else about the field can be wrong, so a value nobody
-//! anticipated cannot halt registration processing — it registers a pool,
-//! which is the reading an operator who set the field intended.
+//! and the redeemer of the validator's own withdrawal, which every transaction
+//! at the set carries, `Constr n []` for the `n`-th [`RegistrationAction`].
 //!
-//! Decoding is where the untrusted side of the boundary ends, so it is total:
-//! every shape that is not the one above comes back as an error, and nothing
-//! here can panic. A datum that was minted a Registration Token and still does
-//! not decode means the minting policy let through something this node does not
-//! understand, which halts registration processing (the cursor stops) until a
-//! node that understands it ships. That is why decoding must not be lossy or
-//! lenient either: it checks lengths, not just shapes.
+//! What the validator guarantees is decoded strictly, and a mismatch is an
+//! error: it means this node and the contract disagree, and registration
+//! processing stops until that is fixed. That covers the node's constructor,
+//! `active` and a 28-byte `pool_id` on an active node.
 //!
-//! Keys are *not* check is whether they are canonically
-//! ordered, or whether the signatures verify. Those decide a registration's
-//! *validity*, which is the runtime's call and is recorded against the pool;
-//! refusing to decode them here would stall every later registration behind one
-//! operator's bad key list.
+//! What the validator does *not* check — `keys`, `signatures`, and (but for
+//! their lengths) `crch` and `crch_signature` — is the registrant's to get
+//! right. A node whose such fields Midnight cannot read is decoded as
+//! [`ActiveNode::registration`] `= None`, which registers the pool as invalid.
+//! Stopping on it instead would let any one registrant stall registration
+//! processing for everyone.
+//!
+//! The list links, `owner`, `reward_address`, `fixed_cost` and `attributes` are
+//! Cardano's bookkeeping and are not read.
 
-use cardano_serialization_lib::{PlutusData, PlutusList};
+use cardano_serialization_lib::{PlutusData, PlutusList, PlutusMap};
 use midnight_primitives_candidate_registrations::{
 	CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey, CandidateKeys,
-	CrossChainPublicKeyBytes, CrossChainSignatureBytes, MAX_KEY_LENGTH, MAX_KEY_PROOF_LENGTH,
-	MAX_KEYS_PER_REGISTRATION, POOL_SIGNATURE_LEN, PoolSignatureBytes, RegistrationDatum,
-	RegistrationStatus,
+	CrossChainPublicKeyBytes, CrossChainSignatureBytes, KeyTypeIdBytes, MAX_KEY_LENGTH,
+	MAX_KEY_PROOF_LENGTH, MAX_KEYS_PER_REGISTRATION, RegistrationDatum,
 };
-use sidechain_domain::StakePoolPublicKey;
+use sidechain_domain::MainchainKeyHash;
 
-/// Number of fields a registration datum's constructor carries.
-const DATUM_FIELDS: usize = 6;
-/// Number of fields one `(id, key, proof)` triple carries.
-const KEY_FIELDS: usize = 3;
-/// Length of a `KeyTypeId`, e.g. `*b"gran"`.
-const KEY_TYPE_ID_LEN: usize = 4;
+/// Fields of the `Registration` constructor.
+const REGISTRATION_FIELDS: usize = 12;
+/// Length of a pool id: blake2b-224 of the pool's cold key.
+const POOL_ID_LEN: usize = 28;
 
-/// Why an output at the candidates validator address is not a registration this
-/// node understands.
+/// The withdrawal redeemer: which of its transaction shapes the validator
+/// checked the transaction against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationAction {
+	/// Creates the Head and the Reserved nodes. No registration.
+	Init,
+	/// Registers a pool; output 0 is its node, then two anchors.
+	CreateTwoAnchors,
+	/// Registers a pool; output 0 is its node, then one anchor.
+	CreateOneAnchor,
+	/// Updates a pool's registration; output 0 is its node.
+	Update,
+	/// Deactivates a pool's registration; output 0 is its node, now inactive
+	/// and stripped of everything but `crch`, then the pool anchor.
+	Deactivate,
+}
+
+/// A node of the registration set, as far as Midnight reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Node {
+	/// The list heads.
+	Head,
+	/// A permissioned candidate's `crch`, reserved at initialization.
+	Reserved,
+	/// An active `Registration`.
+	Active(ActiveNode),
+	/// A deactivated `Registration`: only its `crch` is left.
+	Inactive {
+		/// The node's `crch`, as it appears on chain.
+		crch: Vec<u8>,
+	},
+}
+
+/// An active `Registration` node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveNode {
+	/// The pool the node belongs to.
+	pub pool_id: MainchainKeyHash,
+	/// The node's `crch`, as it appears on chain.
+	pub crch: Vec<u8>,
+	/// What the runtime admits, or `None` when the registrant's fields are not
+	/// in a shape Midnight reads.
+	pub registration: Option<RegistrationDatum>,
+}
+
+/// Why on-chain data at the NIGHT registration set is not what the contract
+/// guarantees.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum RegistrationDatumDecodeError {
-	/// The datum is not a constructor at all.
-	#[error("registration datum is not a constructor")]
-	NotAConstructor,
-	/// The datum is a constructor, but not the registration one.
-	#[error("registration datum has constructor alternative {0}, expected 0")]
-	WrongConstructor(u64),
-	/// The registration constructor carries the wrong number of fields.
-	#[error("registration datum has {found} fields, expected {DATUM_FIELDS}")]
+pub enum RegistrationDecodeError {
+	/// The data is not a constructor.
+	#[error("{what} is not a constructor")]
+	NotAConstructor {
+		/// What was being decoded.
+		what: &'static str,
+	},
+	/// The constructor alternative is not one the type has.
+	#[error("{what} has constructor alternative {found}")]
+	UnknownConstructor {
+		/// What was being decoded.
+		what: &'static str,
+		/// The alternative found.
+		found: u64,
+	},
+	/// The constructor carries the wrong number of fields.
+	#[error("{what} has {found} fields, expected {expected}")]
 	WrongFieldCount {
-		/// How many fields the datum actually carried.
+		/// What was being decoded.
+		what: &'static str,
+		/// Fields the constructor must have.
+		expected: usize,
+		/// Fields it had.
 		found: usize,
 	},
-	/// The `is_active` field is not an integer.
-	#[error("registration is_active field is not an integer")]
-	StatusNotAnInteger,
+	/// `active` is not a Plutus `Bool`.
+	#[error("registration `active` is not a Bool")]
+	NotABool,
 	/// A field that has to be a byte string is something else.
 	#[error("registration field `{field}` is not a byte string")]
 	NotBytes {
 		/// Name of the offending field.
 		field: &'static str,
 	},
-	/// A byte string field is the wrong length.
-	#[error("registration field `{field}` is {found} bytes, expected {expected}")]
-	WrongLength {
-		/// Name of the offending field.
-		field: &'static str,
-		/// How long the field has to be.
-		expected: usize,
+	/// An active node's `pool_id` is not 28 bytes.
+	#[error("registration pool_id is {found} bytes, expected {POOL_ID_LEN}")]
+	WrongPoolIdLength {
 		/// How long it was.
 		found: usize,
-	},
-	/// A byte string field is longer than the decoder admits.
-	#[error("registration field `{field}` is {found} bytes, at most {max} admitted")]
-	TooLong {
-		/// Name of the offending field.
-		field: &'static str,
-		/// Longest value admitted.
-		max: usize,
-		/// How long it was.
-		found: usize,
-	},
-	/// The keys field is not a list.
-	#[error("registration keys field is not a list")]
-	KeysNotAList,
-	/// The keys list is longer than the decoder admits.
-	#[error("registration carries {found} keys, at most {MAX_KEYS_PER_REGISTRATION} admitted")]
-	TooManyKeys {
-		/// How many keys the datum carried.
-		found: usize,
-	},
-	/// An entry of the keys list is not an `(id, key, proof)` triple.
-	#[error("registration key {index} is not a constructor with {KEY_FIELDS} fields")]
-	BadKeyEntry {
-		/// Position of the offending entry in the keys list.
-		index: usize,
 	},
 }
 
-/// Decodes the datum of an output at the candidates validator address.
-pub fn decode_registration_datum(
-	datum: &PlutusData,
-) -> Result<RegistrationDatum, RegistrationDatumDecodeError> {
-	use RegistrationDatumDecodeError::*;
-
-	let constr = datum.as_constr_plutus_data().ok_or(NotAConstructor)?;
-	let alternative = u64::from(constr.alternative());
-	if alternative != 0 {
-		return Err(WrongConstructor(alternative));
-	}
-
-	let fields = to_vec(&constr.data());
-	if fields.len() != DATUM_FIELDS {
-		return Err(WrongFieldCount { found: fields.len() });
-	}
-
-	Ok(RegistrationDatum {
-		cold_pub_key: StakePoolPublicKey(fixed_bytes(&fields[0], "cold_pub_key")?),
-		pool_signature: PoolSignatureBytes(fixed_bytes::<POOL_SIGNATURE_LEN>(
-			&fields[1],
-			"pool_signature",
-		)?),
-		cross_chain_pub_key: CrossChainPublicKeyBytes(fixed_bytes::<CROSS_CHAIN_PUBLIC_KEY_LEN>(
-			&fields[2],
-			"cross_chain_pub_key",
-		)?),
-		cross_chain_signature: CrossChainSignatureBytes(fixed_bytes::<CROSS_CHAIN_SIGNATURE_LEN>(
-			&fields[3],
-			"cross_chain_signature",
-		)?),
-		status: decode_status(&fields[4])?,
-		keys: decode_keys(&fields[5])?,
+/// Decodes the redeemer of the validator's withdrawal.
+pub fn decode_action(data: &PlutusData) -> Result<RegistrationAction, RegistrationDecodeError> {
+	let (alternative, fields) = constructor(data, "registration action")?;
+	expect_fields("registration action", &fields, 0)?;
+	Ok(match alternative {
+		0 => RegistrationAction::Init,
+		1 => RegistrationAction::CreateTwoAnchors,
+		2 => RegistrationAction::CreateOneAnchor,
+		3 => RegistrationAction::Update,
+		4 => RegistrationAction::Deactivate,
+		found => {
+			return Err(RegistrationDecodeError::UnknownConstructor {
+				what: "registration action",
+				found,
+			});
+		},
 	})
+}
+
+/// Decodes a node's datum.
+pub fn decode_node(data: &PlutusData) -> Result<Node, RegistrationDecodeError> {
+	let (alternative, fields) = constructor(data, "registration node")?;
+	match alternative {
+		0 => {
+			expect_fields("Head node", &fields, 2)?;
+			Ok(Node::Head)
+		},
+		1 => {
+			expect_fields("Reserved node", &fields, 2)?;
+			Ok(Node::Reserved)
+		},
+		2 => decode_registration(&fields),
+		found => {
+			Err(RegistrationDecodeError::UnknownConstructor { what: "registration node", found })
+		},
+	}
+}
+
+fn decode_registration(fields: &[PlutusData]) -> Result<Node, RegistrationDecodeError> {
+	expect_fields("Registration node", fields, REGISTRATION_FIELDS)?;
+
+	let crch = bytes(&fields[1], "crch")?;
+	if !decode_bool(&fields[0])? {
+		return Ok(Node::Inactive { crch });
+	}
+
+	let pool_id = bytes(&fields[3], "pool_id")?;
+	let found = pool_id.len();
+	let pool_id = MainchainKeyHash(
+		pool_id
+			.try_into()
+			.map_err(|_| RegistrationDecodeError::WrongPoolIdLength { found })?,
+	);
+
+	let registration = registrant_fields(
+		pool_id,
+		&crch,
+		&bytes(&fields[6], "crch_signature")?,
+		&fields[7],
+		&fields[8],
+	);
+
+	Ok(Node::Active(ActiveNode { pool_id, crch, registration }))
+}
+
+/// The fields the validator leaves to the registrant, or `None` when they are
+/// not in a shape Midnight reads.
+fn registrant_fields(
+	pool_id: MainchainKeyHash,
+	crch: &[u8],
+	crch_signature: &[u8],
+	keys: &PlutusData,
+	signatures: &PlutusData,
+) -> Option<RegistrationDatum> {
+	let cross_chain_pub_key: [u8; CROSS_CHAIN_PUBLIC_KEY_LEN] = crch.try_into().ok()?;
+	let cross_chain_signature: [u8; CROSS_CHAIN_SIGNATURE_LEN] = crch_signature.try_into().ok()?;
+
+	Some(RegistrationDatum {
+		pool_id,
+		cross_chain_pub_key: CrossChainPublicKeyBytes(cross_chain_pub_key),
+		cross_chain_signature: CrossChainSignatureBytes(cross_chain_signature),
+		keys: candidate_keys(&keys.as_map()?, &signatures.as_map()?)?,
+	})
+}
+
+/// Joins `keys` and `signatures` by key type id, in the order of `keys`.
+///
+/// A key without a signature gets an empty proof, and a duplicated id yields
+/// one entry per value: both are the runtime's to refuse, with a reason the
+/// operator can read back, rather than this decoder's.
+fn candidate_keys(keys: &PlutusMap, signatures: &PlutusMap) -> Option<CandidateKeys> {
+	let mut candidate_keys = Vec::new();
+	for id_data in plutus_list(&keys.keys()) {
+		let id: KeyTypeIdBytes = id_data.as_bytes()?.try_into().ok()?;
+		let proof = match signatures.get(&id_data) {
+			Some(values) => values.get(0)?.as_bytes()?,
+			None => Vec::new(),
+		};
+		let values = keys.get(&id_data)?;
+		for index in 0..values.len() {
+			candidate_keys.push(CandidateKey {
+				id,
+				bytes: bounded(values.get(index)?.as_bytes()?, MAX_KEY_LENGTH)?,
+				proof: bounded(proof.clone(), MAX_KEY_PROOF_LENGTH)?,
+			});
+			if candidate_keys.len() > MAX_KEYS_PER_REGISTRATION as usize {
+				return None;
+			}
+		}
+	}
+	candidate_keys.try_into().ok()
+}
+
+fn bounded<T: TryFrom<Vec<u8>>>(bytes: Vec<u8>, max: u32) -> Option<T> {
+	if bytes.len() > max as usize {
+		return None;
+	}
+	bytes.try_into().ok()
+}
+
+fn decode_bool(data: &PlutusData) -> Result<bool, RegistrationDecodeError> {
+	let constr = data.as_constr_plutus_data().ok_or(RegistrationDecodeError::NotABool)?;
+	if constr.data().len() != 0 {
+		return Err(RegistrationDecodeError::NotABool);
+	}
+	match u64::from(constr.alternative()) {
+		0 => Ok(false),
+		1 => Ok(true),
+		_ => Err(RegistrationDecodeError::NotABool),
+	}
+}
+
+fn constructor(
+	data: &PlutusData,
+	what: &'static str,
+) -> Result<(u64, Vec<PlutusData>), RegistrationDecodeError> {
+	let constr = data
+		.as_constr_plutus_data()
+		.ok_or(RegistrationDecodeError::NotAConstructor { what })?;
+	Ok((u64::from(constr.alternative()), plutus_list(&constr.data())))
+}
+
+fn expect_fields(
+	what: &'static str,
+	fields: &[PlutusData],
+	expected: usize,
+) -> Result<(), RegistrationDecodeError> {
+	if fields.len() == expected {
+		Ok(())
+	} else {
+		Err(RegistrationDecodeError::WrongFieldCount { what, expected, found: fields.len() })
+	}
+}
+
+fn bytes(data: &PlutusData, field: &'static str) -> Result<Vec<u8>, RegistrationDecodeError> {
+	data.as_bytes().ok_or(RegistrationDecodeError::NotBytes { field })
 }
 
 /// `PlutusList::get` panics out of range, so every list is read as a `Vec` first.
-fn to_vec(list: &PlutusList) -> Vec<PlutusData> {
+fn plutus_list(list: &PlutusList) -> Vec<PlutusData> {
 	list.into_iter().cloned().collect()
 }
 
-fn decode_status(field: &PlutusData) -> Result<RegistrationStatus, RegistrationDatumDecodeError> {
-	let is_active = field.as_integer().ok_or(RegistrationDatumDecodeError::StatusNotAnInteger)?;
-	Ok(if is_active.is_zero() { RegistrationStatus::Inactive } else { RegistrationStatus::Active })
-}
-
-fn fixed_bytes<const N: usize>(
-	field: &PlutusData,
-	name: &'static str,
-) -> Result<[u8; N], RegistrationDatumDecodeError> {
-	let bytes = field.as_bytes().ok_or(RegistrationDatumDecodeError::NotBytes { field: name })?;
-	let found = bytes.len();
-	<[u8; N]>::try_from(bytes).map_err(|_| RegistrationDatumDecodeError::WrongLength {
-		field: name,
-		expected: N,
-		found,
-	})
-}
-
-fn bounded_bytes<T: TryFrom<Vec<u8>>>(
-	field: &PlutusData,
-	name: &'static str,
-	max: usize,
-) -> Result<T, RegistrationDatumDecodeError> {
-	let bytes = field.as_bytes().ok_or(RegistrationDatumDecodeError::NotBytes { field: name })?;
-	let found = bytes.len();
-	T::try_from(bytes).map_err(|_| RegistrationDatumDecodeError::TooLong {
-		field: name,
-		max,
-		found,
-	})
-}
-
-fn decode_keys(field: &PlutusData) -> Result<CandidateKeys, RegistrationDatumDecodeError> {
-	let entries = to_vec(&field.as_list().ok_or(RegistrationDatumDecodeError::KeysNotAList)?);
-	let found = entries.len();
-	if found > MAX_KEYS_PER_REGISTRATION as usize {
-		return Err(RegistrationDatumDecodeError::TooManyKeys { found });
-	}
-
-	let keys = entries
-		.iter()
-		.enumerate()
-		.map(|(index, entry)| decode_key(entry, index))
-		.collect::<Result<Vec<_>, _>>()?;
-
-	// The length was checked above, so the bound cannot be exceeded here.
-	CandidateKeys::try_from(keys).map_err(|_| RegistrationDatumDecodeError::TooManyKeys { found })
-}
-
-fn decode_key(
-	entry: &PlutusData,
-	index: usize,
-) -> Result<CandidateKey, RegistrationDatumDecodeError> {
-	let bad_entry = || RegistrationDatumDecodeError::BadKeyEntry { index };
-	let constr = entry.as_constr_plutus_data().ok_or_else(bad_entry)?;
-	if u64::from(constr.alternative()) != 0 {
-		return Err(bad_entry());
-	}
-	let fields = to_vec(&constr.data());
-	if fields.len() != KEY_FIELDS {
-		return Err(bad_entry());
-	}
-
-	Ok(CandidateKey {
-		id: fixed_bytes::<KEY_TYPE_ID_LEN>(&fields[0], "key id")?,
-		bytes: bounded_bytes(&fields[1], "key bytes", MAX_KEY_LENGTH as usize)?,
-		proof: bounded_bytes(&fields[2], "key proof", MAX_KEY_PROOF_LENGTH as usize)?,
-	})
-}
-
+/// Encoders for the shapes above, for tests across this data source. Decoding
+/// is the only direction production needs; these state the wire format once.
 #[cfg(test)]
-mod tests {
+pub(crate) mod encode {
 	use super::*;
-	use cardano_serialization_lib::{BigInt, BigNum, ConstrPlutusData};
-	use midnight_primitives_candidate_registrations::KeyTypeIdBytes;
+	use cardano_serialization_lib::{BigInt, BigNum, ConstrPlutusData, PlutusMapValues};
 
-	/// Builds the datum a well-formed registration deposit carries. Decoding is
-	/// the only direction this crate needs, so the encoder exists to state the
-	/// wire format once, for tests to decode back.
-	fn encode(datum: &RegistrationDatum) -> PlutusData {
-		let mut keys = PlutusList::new();
-		for key in datum.keys.iter() {
-			keys.add(&constr(
-				0,
-				&[
-					PlutusData::new_bytes(key.id.to_vec()),
-					PlutusData::new_bytes(key.bytes.to_vec()),
-					PlutusData::new_bytes(key.proof.to_vec()),
-				],
-			));
-		}
-
-		let is_active = match datum.status {
-			RegistrationStatus::Active => 1,
-			RegistrationStatus::Inactive => 0,
-		};
-
-		constr(
-			0,
-			&[
-				PlutusData::new_bytes(datum.cold_pub_key.0.to_vec()),
-				PlutusData::new_bytes(datum.pool_signature.0.to_vec()),
-				PlutusData::new_bytes(datum.cross_chain_pub_key.0.to_vec()),
-				PlutusData::new_bytes(datum.cross_chain_signature.0.to_vec()),
-				integer(is_active),
-				PlutusData::new_list(&keys),
-			],
-		)
-	}
-
-	fn integer(value: u64) -> PlutusData {
-		PlutusData::new_integer(&BigInt::from_str(&value.to_string()).unwrap())
-	}
-
-	fn constr(alternative: u64, fields: &[PlutusData]) -> PlutusData {
+	pub(crate) fn constr(alternative: u64, fields: &[PlutusData]) -> PlutusData {
 		let mut list = PlutusList::new();
 		for field in fields {
 			list.add(field);
@@ -288,6 +326,87 @@ mod tests {
 		))
 	}
 
+	pub(crate) fn byte_string(bytes: &[u8]) -> PlutusData {
+		PlutusData::new_bytes(bytes.to_vec())
+	}
+
+	pub(crate) fn map(entries: &[(&[u8], &[u8])]) -> PlutusData {
+		let mut map = PlutusMap::new();
+		for (key, value) in entries {
+			let key = byte_string(key);
+			let mut values = map.get(&key).unwrap_or_else(PlutusMapValues::new);
+			values.add(&byte_string(value));
+			map.insert(&key, &values);
+		}
+		PlutusData::new_map(&map)
+	}
+
+	pub(crate) fn action(action: RegistrationAction) -> PlutusData {
+		constr(action as u64, &[])
+	}
+
+	/// The fields of a `Registration` node, so a test can replace one.
+	pub(crate) fn registration_fields(datum: &RegistrationDatum) -> Vec<PlutusData> {
+		let keys: Vec<(&[u8], &[u8])> =
+			datum.keys.iter().map(|k| (&k.id[..], k.bytes.as_slice())).collect();
+		let signatures: Vec<(&[u8], &[u8])> =
+			datum.keys.iter().map(|k| (&k.id[..], k.proof.as_slice())).collect();
+		vec![
+			constr(1, &[]),
+			byte_string(&datum.cross_chain_pub_key.0),
+			byte_string(b""),
+			byte_string(&datum.pool_id.0),
+			byte_string(b""),
+			constr(0, &[byte_string(&[0x0e; 28])]),
+			byte_string(&datum.cross_chain_signature.0),
+			map(&keys),
+			map(&signatures),
+			byte_string(&[0x0f; 32]),
+			PlutusData::new_integer(&BigInt::from_str("340000000").unwrap()),
+			map(&[]),
+		]
+	}
+
+	/// An active `Registration` node carrying `datum`.
+	pub(crate) fn active(datum: &RegistrationDatum) -> PlutusData {
+		constr(2, &registration_fields(datum))
+	}
+
+	/// The node `Deactivate` leaves behind.
+	pub(crate) fn inactive(crch: &[u8]) -> PlutusData {
+		constr(
+			2,
+			&[
+				constr(0, &[]),
+				byte_string(crch),
+				byte_string(b""),
+				byte_string(b""),
+				byte_string(b""),
+				constr(0, &[byte_string(b"")]),
+				byte_string(b""),
+				map(&[]),
+				map(&[]),
+				byte_string(b""),
+				PlutusData::new_integer(&BigInt::from_str("0").unwrap()),
+				map(&[]),
+			],
+		)
+	}
+
+	pub(crate) fn head() -> PlutusData {
+		constr(0, &[byte_string(b""), byte_string(b"")])
+	}
+
+	pub(crate) fn reserved(crch: &[u8]) -> PlutusData {
+		constr(1, &[byte_string(crch), byte_string(b"")])
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::encode::*;
+	use super::*;
+
 	fn key(id: KeyTypeIdBytes, byte: u8) -> CandidateKey {
 		CandidateKey {
 			id,
@@ -296,193 +415,140 @@ mod tests {
 		}
 	}
 
-	fn registration(status: RegistrationStatus, keys: Vec<CandidateKey>) -> RegistrationDatum {
+	fn registration(keys: Vec<CandidateKey>) -> RegistrationDatum {
 		RegistrationDatum {
-			cold_pub_key: StakePoolPublicKey([1; 32]),
-			pool_signature: PoolSignatureBytes([2; POOL_SIGNATURE_LEN]),
+			pool_id: MainchainKeyHash([1; 28]),
 			cross_chain_pub_key: CrossChainPublicKeyBytes([3; CROSS_CHAIN_PUBLIC_KEY_LEN]),
 			cross_chain_signature: CrossChainSignatureBytes([4; CROSS_CHAIN_SIGNATURE_LEN]),
-			status,
 			keys: keys.try_into().unwrap(),
 		}
 	}
 
-	/// Replaces one field of an otherwise well-formed registration datum.
+	/// An active node for `registration(keys)` with one field replaced.
 	fn with_field(index: usize, field: PlutusData) -> PlutusData {
-		let encoded = encode(&registration(RegistrationStatus::Active, vec![key(*b"gran", 7)]));
-		let mut fields = to_vec(&encoded.as_constr_plutus_data().unwrap().data());
+		let mut fields = registration_fields(&registration(vec![key(*b"gran", 7)]));
 		fields[index] = field;
-		constr(0, &fields)
+		constr(2, &fields)
+	}
+
+	fn decoded_registration(data: &PlutusData) -> Option<RegistrationDatum> {
+		match decode_node(data).unwrap() {
+			Node::Active(node) => node.registration,
+			other => panic!("not an active node: {other:?}"),
+		}
 	}
 
 	#[test]
 	fn decodes_an_active_registration() {
-		let datum = registration(
-			RegistrationStatus::Active,
-			vec![key(*b"aura", 7), key(*b"gran", 8), key(*b"beef", 9)],
-		);
-		assert_eq!(decode_registration_datum(&encode(&datum)), Ok(datum));
-	}
-
-	#[test]
-	fn decodes_an_inactive_registration() {
-		// An inactivation need not resemble the registration it replaces, down
-		// to carrying no keys at all.
-		let datum = registration(RegistrationStatus::Inactive, vec![]);
-		assert_eq!(decode_registration_datum(&encode(&datum)), Ok(datum));
-	}
-
-	#[test]
-	fn decodes_keys_the_runtime_will_refuse() {
-		// Out of order, and a duplicate id. Both make the registration invalid,
-		// which is the runtime's verdict to record against the pool — decoding
-		// must not turn it into a stall that holds up every later deposit.
-		let datum = registration(
-			RegistrationStatus::Active,
-			vec![key(*b"gran", 1), key(*b"aura", 2), key(*b"aura", 3)],
-		);
-		assert_eq!(decode_registration_datum(&encode(&datum)), Ok(datum));
-	}
-
-	#[test]
-	fn rejects_a_datum_that_is_not_a_constructor() {
+		let datum = registration(vec![key(*b"aura", 7), key(*b"gran", 8), key(*b"beef", 9)]);
 		assert_eq!(
-			decode_registration_datum(&PlutusData::new_bytes(vec![0; 32])),
-			Err(RegistrationDatumDecodeError::NotAConstructor)
+			decode_node(&active(&datum)),
+			Ok(Node::Active(ActiveNode {
+				pool_id: datum.pool_id,
+				crch: datum.cross_chain_pub_key.0.to_vec(),
+				registration: Some(datum),
+			}))
 		);
 	}
 
 	#[test]
-	fn rejects_another_constructor() {
-		assert_eq!(
-			decode_registration_datum(&constr(1, &[])),
-			Err(RegistrationDatumDecodeError::WrongConstructor(1))
-		);
+	fn decodes_the_node_deactivate_leaves() {
+		assert_eq!(decode_node(&inactive(&[3; 33])), Ok(Node::Inactive { crch: vec![3; 33] }));
 	}
 
 	#[test]
-	fn rejects_a_truncated_datum() {
-		assert_eq!(
-			decode_registration_datum(&constr(0, &[PlutusData::new_bytes(vec![0; 32])])),
-			Err(RegistrationDatumDecodeError::WrongFieldCount { found: 1 })
-		);
+	fn decodes_the_head_and_reserved_nodes() {
+		assert_eq!(decode_node(&head()), Ok(Node::Head));
+		assert_eq!(decode_node(&reserved(&[3; 33])), Ok(Node::Reserved));
 	}
 
 	#[test]
-	fn only_zero_is_inactive() {
-		// The field cannot carry a value that halts processing: anything that
-		// is not zero registers the pool, which is what an operator who set
-		// the field meant by it.
-		for (is_active, expected) in [
-			(0, RegistrationStatus::Inactive),
-			(1, RegistrationStatus::Active),
-			(7, RegistrationStatus::Active),
+	fn decodes_every_action() {
+		for action in [
+			RegistrationAction::Init,
+			RegistrationAction::CreateTwoAnchors,
+			RegistrationAction::CreateOneAnchor,
+			RegistrationAction::Update,
+			RegistrationAction::Deactivate,
 		] {
-			let decoded = decode_registration_datum(&with_field(4, integer(is_active))).unwrap();
-			assert_eq!(decoded.status, expected, "is_active = {is_active}");
+			assert_eq!(decode_action(&encode::action(action)), Ok(action));
 		}
-	}
-
-	#[test]
-	fn rejects_a_status_that_is_not_an_integer() {
 		assert_eq!(
-			decode_registration_datum(&with_field(4, PlutusData::new_bytes(vec![1]))),
-			Err(RegistrationDatumDecodeError::StatusNotAnInteger)
-		);
-	}
-
-	#[test]
-	fn rejects_a_field_that_is_not_bytes() {
-		assert_eq!(
-			decode_registration_datum(&with_field(0, constr(0, &[]))),
-			Err(RegistrationDatumDecodeError::NotBytes { field: "cold_pub_key" })
-		);
-	}
-
-	#[test]
-	fn rejects_keys_that_are_not_a_list() {
-		assert_eq!(
-			decode_registration_datum(&with_field(5, PlutusData::new_bytes(vec![0; 4]))),
-			Err(RegistrationDatumDecodeError::KeysNotAList)
-		);
-	}
-
-	#[test]
-	fn rejects_a_fixed_width_field_of_the_wrong_length() {
-		// Every fixed-width field is checked, not just shaped: a key one byte
-		// short is a different key, and signatures are verified against what
-		// was posted.
-		for (index, field, expected) in [
-			(0, "cold_pub_key", 32),
-			(1, "pool_signature", POOL_SIGNATURE_LEN),
-			(2, "cross_chain_pub_key", CROSS_CHAIN_PUBLIC_KEY_LEN),
-			(3, "cross_chain_signature", CROSS_CHAIN_SIGNATURE_LEN),
-		] {
-			let short = PlutusData::new_bytes(vec![0; expected - 1]);
-			assert_eq!(
-				decode_registration_datum(&with_field(index, short)),
-				Err(RegistrationDatumDecodeError::WrongLength {
-					field,
-					expected,
-					found: expected - 1
-				})
-			);
-		}
-	}
-
-	#[test]
-	fn rejects_a_key_longer_than_the_bound() {
-		let oversized = constr(
-			0,
-			&[
-				PlutusData::new_bytes(b"gran".to_vec()),
-				PlutusData::new_bytes(vec![0; MAX_KEY_LENGTH as usize + 1]),
-				PlutusData::new_bytes(vec![0; 64]),
-			],
-		);
-		let mut keys = PlutusList::new();
-		keys.add(&oversized);
-
-		assert_eq!(
-			decode_registration_datum(&with_field(5, PlutusData::new_list(&keys))),
-			Err(RegistrationDatumDecodeError::TooLong {
-				field: "key bytes",
-				max: MAX_KEY_LENGTH as usize,
-				found: MAX_KEY_LENGTH as usize + 1,
+			decode_action(&constr(5, &[])),
+			Err(RegistrationDecodeError::UnknownConstructor {
+				what: "registration action",
+				found: 5
 			})
 		);
 	}
 
 	#[test]
-	fn rejects_more_keys_than_the_bound() {
-		let found = MAX_KEYS_PER_REGISTRATION as usize + 1;
-		let mut keys = PlutusList::new();
-		for _ in 0..found {
-			keys.add(&constr(
-				0,
-				&[
-					PlutusData::new_bytes(b"gran".to_vec()),
-					PlutusData::new_bytes(vec![0; 32]),
-					PlutusData::new_bytes(vec![0; 64]),
-				],
-			));
-		}
+	fn decodes_keys_the_runtime_will_refuse() {
+		// Out of order, and a key without a signature. Both make the
+		// registration invalid, which is the runtime's verdict to record
+		// against the pool — decoding must not turn it into a stall.
+		let mut fields = registration_fields(&registration(vec![]));
+		fields[7] = map(&[(b"gran", &[1; 32]), (b"aura", &[2; 32])]);
+		fields[8] = map(&[(b"gran", &[1; 64])]);
 
-		assert_eq!(
-			decode_registration_datum(&with_field(5, PlutusData::new_list(&keys))),
-			Err(RegistrationDatumDecodeError::TooManyKeys { found })
-		);
+		let keys = decoded_registration(&constr(2, &fields)).unwrap().keys;
+		assert_eq!(keys.iter().map(|k| k.id).collect::<Vec<_>>(), vec![*b"gran", *b"aura"]);
+		assert!(keys[1].proof.is_empty());
 	}
 
 	#[test]
-	fn rejects_a_key_that_is_not_a_triple() {
-		let mut keys = PlutusList::new();
-		keys.add(&PlutusData::new_bytes(vec![0; 32]));
-		keys.add(&constr(0, &[PlutusData::new_bytes(b"gran".to_vec())]));
+	fn unreadable_registrant_fields_make_a_registration_malformed_not_an_error() {
+		// The validator checks none of these, so they are the registrant's to
+		// get wrong, and getting them wrong must not stall anyone else.
+		let malformed = [
+			(1, byte_string(&[3; 32])),          // crch of the wrong length
+			(6, byte_string(&[4; 65])),          // crch_signature of the wrong length
+			(7, byte_string(b"not a map")),      // keys
+			(8, constr(0, &[])),                 // signatures
+			(7, map(&[(b"toolong", &[0; 32])])), // a key type id that is not 4 bytes
+			(7, map(&[(b"gran", &[0; MAX_KEY_LENGTH as usize + 1])])),
+		];
+		for (index, field) in malformed {
+			assert_eq!(decoded_registration(&with_field(index, field)), None, "field {index}");
+		}
+	}
 
+	#[test]
+	fn more_keys_than_the_bound_are_malformed() {
+		let ids: Vec<[u8; 4]> = (0..=MAX_KEYS_PER_REGISTRATION).map(|i| i.to_be_bytes()).collect();
+		let keys: Vec<(&[u8], &[u8])> = ids.iter().map(|id| (&id[..], &[0u8; 32][..])).collect();
+
+		assert_eq!(decoded_registration(&with_field(7, map(&keys))), None);
+	}
+
+	#[test]
+	fn what_the_contract_guarantees_is_an_error() {
 		assert_eq!(
-			decode_registration_datum(&with_field(5, PlutusData::new_list(&keys))),
-			Err(RegistrationDatumDecodeError::BadKeyEntry { index: 0 })
+			decode_node(&byte_string(&[0; 32])),
+			Err(RegistrationDecodeError::NotAConstructor { what: "registration node" })
+		);
+		assert_eq!(
+			decode_node(&constr(3, &[])),
+			Err(RegistrationDecodeError::UnknownConstructor {
+				what: "registration node",
+				found: 3
+			})
+		);
+		assert_eq!(
+			decode_node(&constr(2, &[byte_string(&[0; 32])])),
+			Err(RegistrationDecodeError::WrongFieldCount {
+				what: "Registration node",
+				expected: REGISTRATION_FIELDS,
+				found: 1
+			})
+		);
+		assert_eq!(
+			decode_node(&with_field(0, byte_string(&[1]))),
+			Err(RegistrationDecodeError::NotABool)
+		);
+		assert_eq!(
+			decode_node(&with_field(3, byte_string(&[1; 32]))),
+			Err(RegistrationDecodeError::WrongPoolIdLength { found: 32 })
 		);
 	}
 }

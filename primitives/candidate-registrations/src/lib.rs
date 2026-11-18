@@ -17,13 +17,14 @@
 //! Ariadne's candidate pool: Cardano SPOs that register keys on Cardano and
 //! earn a chance at a committee seat from their ADA stake.
 //!
-//! A registration is an output at the candidates validator address carrying a
-//! Registration Token. The node observes deposits of such outputs since a
-//! stored cursor, decodes their datums into [`RegistrationDatum`], and hands a
-//! bounded batch to `pallet-candidate-registrations`, which decides each one's
+//! A registration is an active node of the NIGHT registration set on Cardano,
+//! kept by midnight-reserve-contracts' `night_registration` validator. The
+//! node observes the set's transactions since a stored cursor, reads each as a
+//! [`RegistrationEvent`], and hands a bounded batch to
+//! `pallet-candidate-registrations`, which decides each registration's
 //! validity and maintains the registration set.
 //!
-//! What lives here is only what both sides must agree on: the datum, the
+//! What lives here is only what both sides must agree on: the event, the
 //! message its signatures cover, the cursor, and the inherent carrying them.
 
 #![cfg_attr(not(feature = "std"), no_std)]

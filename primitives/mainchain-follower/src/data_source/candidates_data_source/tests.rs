@@ -17,14 +17,14 @@
 //! these need a running Docker.
 //!
 //! The fixtures in `testdata/candidate-registrations` are what the queries are
-//! stated against: six Cardano blocks holding one registration deposit each,
-//! interleaved with the near misses that must not be read as registrations.
+//! stated against: Cardano blocks holding the NIGHT registration set's
+//! transactions, interleaved with the near misses that must not be read as
+//! events.
 
 use super::*;
 use midnight_primitives_candidate_registrations::{
 	CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey, CrossChainPublicKeyBytes,
-	CrossChainSignatureBytes, POOL_SIGNATURE_LEN, PoolSignatureBytes, RegistrationDatum,
-	RegistrationStatus,
+	CrossChainSignatureBytes, RegistrationDatum,
 };
 use sqlx::PgPool;
 
@@ -70,46 +70,46 @@ fn key(id: [u8; 4], byte: u8) -> CandidateKey {
 	}
 }
 
-fn datum(
-	status: RegistrationStatus,
-	cold_key_byte: u8,
-	keys: Vec<CandidateKey>,
-) -> RegistrationDatum {
+/// The registration a fixture node carries: pool `pool_byte` with cross-chain
+/// key (`crch`) `crch_byte`, and every other byte as the fixtures write it.
+fn datum(pool_byte: u8, crch_byte: u8, keys: Vec<CandidateKey>) -> RegistrationDatum {
 	RegistrationDatum {
-		cold_pub_key: StakePoolPublicKey([cold_key_byte; 32]),
-		pool_signature: PoolSignatureBytes([0x22; POOL_SIGNATURE_LEN]),
-		cross_chain_pub_key: CrossChainPublicKeyBytes([0x33; CROSS_CHAIN_PUBLIC_KEY_LEN]),
+		pool_id: MainchainKeyHash([pool_byte; 28]),
+		cross_chain_pub_key: CrossChainPublicKeyBytes([crch_byte; CROSS_CHAIN_PUBLIC_KEY_LEN]),
 		cross_chain_signature: CrossChainSignatureBytes([0x44; CROSS_CHAIN_SIGNATURE_LEN]),
-		status,
 		keys: keys.try_into().unwrap(),
 	}
 }
 
+/// `Create`, whose anchor — the Head, at output 1 — is not an event.
 fn pool_a_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(100, 0),
 		utxo: utxo(0xe8, 0),
-		datum: datum(
-			RegistrationStatus::Active,
+		event: RegistrationEvent::Registered(datum(
 			0x0a,
+			0x3a,
 			vec![key(*b"aura", 0x71), key(*b"gran", 0x72)],
-		),
+		)),
 	}
 }
 
+/// `Deactivate` of pool B's registration, named by its crch; output 1, pool
+/// D's node as the pool anchor, is not an event.
 fn pool_b_inactivates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(101, 3),
 		utxo: utxo(0xeb, 0),
-		datum: datum(RegistrationStatus::Inactive, 0x0b, vec![]),
+		event: RegistrationEvent::Deactivated { crch: vec![0x3b; 33].try_into().unwrap() },
 	}
 }
 
+/// `Update`.
 fn pool_c_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(103, 2),
 		utxo: utxo(0xed, 0),
-		datum: datum(RegistrationStatus::Active, 0x0c, vec![key(*b"gran", 0x73)]),
+		event: RegistrationEvent::Registered(datum(0x0c, 0x3c, vec![key(*b"gran", 0x73)])),
 	}
 }
 
@@ -496,4 +496,149 @@ fn the_policy_id_is_the_validator_script_hash() {
 		super::registration_policy_id(OTHER_VALIDATOR_ADDRESS).unwrap(),
 		PolicyId([0xb2; 28])
 	);
+}
+
+/// What `assemble_observation` makes of rows, without a database: the cases a
+/// well-behaved fixture would have to fake the contract to produce.
+mod interpretation {
+	use super::*;
+	use crate::db::DbDatum;
+	use cardano_serialization_lib::PlutusData;
+	use db_model::RegistrationDepositRow;
+	use db_sync_sqlx::{TxIndex, TxIndexInBlock};
+	use registration_datum::{RegistrationAction, encode};
+
+	fn row(
+		tx_index_in_block: u32,
+		action: Option<RegistrationAction>,
+		output: PlutusData,
+	) -> RegistrationDepositRow {
+		RegistrationDepositRow {
+			block_no: BlockNumber(100),
+			tx_index_in_block: TxIndexInBlock(tx_index_in_block),
+			utxo_tx_hash: [tx_index_in_block as u8; 32],
+			utxo_index: TxIndex(0),
+			datum: Some(DbDatum(output)),
+			action: action.map(|action| DbDatum(encode::action(action))),
+		}
+	}
+
+	fn assemble(rows: Vec<RegistrationDepositRow>, limit: u32) -> RegistrationsObservation {
+		assemble_observation(rows, position(100, 0), 100, limit)
+	}
+
+	fn pool(byte: u8) -> RegistrationDatum {
+		datum(byte, byte | 0x30, vec![key(*b"gran", byte)])
+	}
+
+	#[test]
+	fn init_is_not_an_event_but_the_cursor_passes_it() {
+		let observed = assemble(
+			vec![
+				row(0, Some(RegistrationAction::Init), encode::head()),
+				row(1, Some(RegistrationAction::CreateOneAnchor), encode::active(&pool(1))),
+			],
+			NO_LIMIT,
+		);
+
+		assert_eq!(
+			observed.registrations.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
+			vec![RegistrationEvent::Registered(pool(1))]
+		);
+		assert_eq!(observed.next_position, position(101, 0));
+	}
+
+	#[test]
+	fn a_full_batch_ending_in_init_advances_past_it() {
+		// The limit counts transactions, and the cursor follows the last one
+		// read, even when it produced no event.
+		let observed = assemble(
+			vec![
+				row(0, Some(RegistrationAction::CreateOneAnchor), encode::active(&pool(1))),
+				row(1, Some(RegistrationAction::Init), encode::head()),
+			],
+			2,
+		);
+
+		assert_eq!(observed.registrations.len(), 1);
+		assert_eq!(observed.next_position, position(100, 2));
+	}
+
+	#[test]
+	fn unreadable_keys_register_the_pool_as_malformed() {
+		let mut fields = encode::registration_fields(&pool(1));
+		fields[7] = encode::byte_string(b"not a map");
+
+		let observed = assemble(
+			vec![row(0, Some(RegistrationAction::Update), encode::constr(2, &fields))],
+			NO_LIMIT,
+		);
+
+		assert_eq!(
+			observed.registrations[0].event,
+			RegistrationEvent::Malformed {
+				pool_id: MainchainKeyHash([1; 28]),
+				crch: pool(1).crch()
+			}
+		);
+	}
+
+	#[test]
+	fn a_transaction_without_the_withdrawal_redeemer_stalls() {
+		let observed = assemble(vec![row(0, None, encode::active(&pool(1)))], NO_LIMIT);
+
+		assert_eq!(observed.registrations, vec![]);
+		assert_eq!(observed.next_position, position(100, 0));
+	}
+
+	#[test]
+	fn a_deactivation_is_named_by_the_crch_its_node_keeps() {
+		let deactivated = pool(2);
+		let observed = assemble(
+			vec![row(
+				0,
+				Some(RegistrationAction::Deactivate),
+				encode::inactive(&deactivated.cross_chain_pub_key.0),
+			)],
+			NO_LIMIT,
+		);
+
+		assert_eq!(
+			observed.registrations[0].event,
+			RegistrationEvent::Deactivated { crch: deactivated.crch() }
+		);
+	}
+
+	#[test]
+	fn a_malformed_registration_keeps_its_crch_for_deactivation() {
+		// The validator only fixes crch's length, and Midnight expects another
+		// one: the registration is malformed, but still deactivatable.
+		let mut fields = encode::registration_fields(&pool(1));
+		fields[1] = encode::byte_string(&[7; 32]);
+
+		let observed = assemble(
+			vec![row(0, Some(RegistrationAction::CreateOneAnchor), encode::constr(2, &fields))],
+			NO_LIMIT,
+		);
+
+		assert_eq!(
+			observed.registrations[0].event,
+			RegistrationEvent::Malformed {
+				pool_id: MainchainKeyHash([1; 28]),
+				crch: vec![7; 32].try_into().unwrap()
+			}
+		);
+	}
+
+	#[test]
+	fn an_action_with_the_wrong_node_at_output_0_stalls() {
+		for (action, output) in [
+			(RegistrationAction::CreateOneAnchor, encode::head()),
+			(RegistrationAction::Update, encode::reserved(&[3; 33])),
+			(RegistrationAction::Deactivate, encode::active(&pool(1))),
+		] {
+			let observed = assemble(vec![row(0, Some(action), output)], NO_LIMIT);
+			assert_eq!(observed.next_position, position(100, 0), "{action:?}");
+		}
+	}
 }

@@ -15,14 +15,15 @@
 
 use alloc::vec::Vec;
 use parity_scale_codec::Encode;
-use sidechain_domain::StakePoolPublicKey;
+use sidechain_domain::MainchainKeyHash;
 
 use crate::types::{KeyTypeIdBytes, RegistrationDatum};
 
 /// The canonical registration message.
 ///
-/// Every signature and proof in a registration — the pool's, the registrant's,
-/// and one per session key — is over these bytes.
+/// Every signature and proof in a registration — the registrant's and one per
+/// session key — is over these bytes. The pool's cold key does not sign them:
+/// it signs the Cardano transaction, which the validator checks.
 ///
 /// The message carries key *pairs*, not the `(key, proof)` triples of the
 /// datum: `proof` is projected out. That is what keeps the construction
@@ -30,8 +31,8 @@ use crate::types::{KeyTypeIdBytes, RegistrationDatum};
 /// exists. Everything else in a triple is covered.
 #[derive(Clone, Debug, PartialEq, Eq, Encode)]
 pub struct RegistrationMessage {
-	/// The pool's cold verification key.
-	pub cold_pub_key: StakePoolPublicKey,
+	/// The pool's id: blake2b-224 of its cold verification key.
+	pub pool_id: MainchainKeyHash,
 	/// The registrant's compressed secp256k1 key.
 	pub cross_chain_pub_key: Vec<u8>,
 	/// The registered keys, ascending by id, with proofs dropped.
@@ -52,7 +53,7 @@ impl RegistrationMessage {
 		keys.sort_by_key(|(id, _)| *id);
 
 		Self {
-			cold_pub_key: datum.cold_pub_key.clone(),
+			pool_id: datum.pool_id,
 			cross_chain_pub_key: datum.cross_chain_pub_key.0.to_vec(),
 			keys,
 		}
