@@ -232,10 +232,22 @@ fn registrant_fields(
 
 /// Joins `keys` and `signatures` by key type id, in the order of `keys`.
 ///
-/// A key without a signature gets an empty proof, and a duplicated id yields
-/// one entry per value: both are the runtime's to refuse, with a reason the
-/// operator can read back, rather than this decoder's.
+/// A key without a signature gets an empty proof, and a duplicated id in
+/// `keys` yields one entry per value: both are the runtime's to refuse, with a
+/// reason the operator can read back, rather than this decoder's.
+///
+/// A repeated id in `signatures` makes the node malformed (MIP rule 20,
+/// Registration validity), whether or not `keys` names that id: a key with two
+/// signatures has no one proof to carry.
 fn candidate_keys(keys: &PlutusMap, signatures: &PlutusMap) -> Option<CandidateKeys> {
+	let signature_ids = plutus_list(&signatures.keys());
+	if signature_ids
+		.iter()
+		.any(|id| signatures.get(id).is_none_or(|values| values.len() != 1))
+	{
+		return None;
+	}
+
 	let mut candidate_keys = Vec::new();
 	for id_data in plutus_list(&keys.keys()) {
 		let id: KeyTypeIdBytes = id_data.as_bytes()?.try_into().ok()?;
@@ -511,6 +523,37 @@ mod tests {
 		for (index, field) in malformed {
 			assert_eq!(decoded_registration(&with_field(index, field)), None, "field {index}");
 		}
+	}
+
+	#[test]
+	fn a_repeated_signature_id_is_malformed() {
+		// MIP rule 20: `signatures` repeats no id — also one `keys` does not name.
+		for signatures in [
+			map(&[(b"gran", &[1; 64]), (b"gran", &[2; 64])]),
+			map(&[(b"gran", &[1; 64]), (b"zzzz", &[2; 64]), (b"zzzz", &[3; 64])]),
+		] {
+			assert_eq!(decoded_registration(&with_field(8, signatures)), None);
+		}
+	}
+
+	#[test]
+	fn a_repeated_signature_id_survives_the_db_sync_json() {
+		// db-sync stores the datum as JSON; its conversion back to Plutus data
+		// must keep both entries for the check above to see them.
+		let mut fields = registration_fields(&registration(vec![key(*b"gran", 7)]));
+		fields[8] = map(&[(b"gran", &[7; 64]), (b"gran", &[8; 64])]);
+		let json = cardano_serialization_lib::decode_plutus_datum_to_json_value(
+			&constr(2, &fields),
+			cardano_serialization_lib::PlutusDatumSchema::DetailedSchema,
+		)
+		.unwrap();
+		let datum = cardano_serialization_lib::encode_json_value_to_plutus_datum(
+			json,
+			cardano_serialization_lib::PlutusDatumSchema::DetailedSchema,
+		)
+		.unwrap();
+
+		assert_eq!(decoded_registration(&datum), None);
 	}
 
 	#[test]
