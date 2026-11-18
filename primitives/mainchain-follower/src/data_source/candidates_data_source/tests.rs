@@ -24,7 +24,7 @@
 use super::*;
 use midnight_primitives_candidate_registrations::{
 	CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey, CrossChainPublicKeyBytes,
-	CrossChainSignatureBytes, RegistrationDatum,
+	CrossChainSignatureBytes, RegistrationDatum, RegistrationNode,
 };
 use sqlx::PgPool;
 
@@ -86,11 +86,11 @@ fn pool_a_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(100, 0),
 		utxo: utxo(0xe8, 0),
-		event: RegistrationEvent::Registered(datum(
+		event: RegistrationEvent::Created(RegistrationNode::Readable(datum(
 			0x0a,
 			0x3a,
 			vec![key(*b"aura", 0x71), key(*b"gran", 0x72)],
-		)),
+		))),
 	}
 }
 
@@ -109,7 +109,11 @@ fn pool_c_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(103, 2),
 		utxo: utxo(0xed, 0),
-		event: RegistrationEvent::Registered(datum(0x0c, 0x3c, vec![key(*b"gran", 0x73)])),
+		event: RegistrationEvent::Updated(RegistrationNode::Readable(datum(
+			0x0c,
+			0x3c,
+			vec![key(*b"gran", 0x73)],
+		))),
 	}
 }
 
@@ -543,7 +547,7 @@ mod interpretation {
 
 		assert_eq!(
 			observed.registrations.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
-			vec![RegistrationEvent::Registered(pool(1))]
+			vec![RegistrationEvent::Created(RegistrationNode::Readable(pool(1)))]
 		);
 		assert_eq!(observed.next_position, position(101, 0));
 	}
@@ -576,10 +580,10 @@ mod interpretation {
 
 		assert_eq!(
 			observed.registrations[0].event,
-			RegistrationEvent::Malformed {
+			RegistrationEvent::Updated(RegistrationNode::Malformed {
 				pool_id: MainchainKeyHash([1; 28]),
 				crch: pool(1).crch()
-			}
+			})
 		);
 	}
 
@@ -623,10 +627,10 @@ mod interpretation {
 
 		assert_eq!(
 			observed.registrations[0].event,
-			RegistrationEvent::Malformed {
+			RegistrationEvent::Created(RegistrationNode::Malformed {
 				pool_id: MainchainKeyHash([1; 28]),
 				crch: vec![7; 32].try_into().unwrap()
-			}
+			})
 		);
 	}
 

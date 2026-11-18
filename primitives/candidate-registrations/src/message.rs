@@ -19,11 +19,11 @@ use sidechain_domain::MainchainKeyHash;
 
 use crate::types::{KeyTypeIdBytes, RegistrationDatum};
 
-/// The canonical registration message.
+/// The message the session keys' proofs of possession cover.
 ///
-/// Every signature and proof in a registration — the registrant's and one per
-/// session key — is over these bytes. The pool's cold key does not sign them:
-/// it signs the Cardano transaction, which the validator checks.
+/// It binds each key to this node's pool and `crch` (rule 21, Signature), so a
+/// proof from one node proves nothing for another. The pool's cold key does
+/// not sign it: it signs the Cardano transaction, which the validator checks.
 ///
 /// The message carries key *pairs*, not the `(key, proof)` triples of the
 /// datum: `proof` is projected out. That is what keeps the construction
@@ -60,6 +60,36 @@ impl RegistrationMessage {
 	}
 
 	/// The bytes that are signed and proved over.
+	pub fn to_signed_bytes(&self) -> Vec<u8> {
+		self.encode()
+	}
+
+	/// Its projection without the keys, which `crch_signature` covers.
+	pub fn cross_chain_key_message(&self) -> CrossChainKeyMessage {
+		CrossChainKeyMessage {
+			pool_id: self.pool_id,
+			cross_chain_pub_key: self.cross_chain_pub_key.clone(),
+		}
+	}
+}
+
+/// The message `crch_signature` covers: [`RegistrationMessage`] without the
+/// keys.
+///
+/// Rule 21, Signature, has `crch_signature` cover only fields the node never
+/// changes, because an `Update` may change the keys but not `crch_signature`
+/// (rule 10, Changes). A signature over the keys would stop verifying at the
+/// first key rotation, and could never be renewed.
+#[derive(Clone, Debug, PartialEq, Eq, Encode)]
+pub struct CrossChainKeyMessage {
+	/// The pool's id: blake2b-224 of its cold verification key.
+	pub pool_id: MainchainKeyHash,
+	/// The registrant's compressed secp256k1 key.
+	pub cross_chain_pub_key: Vec<u8>,
+}
+
+impl CrossChainKeyMessage {
+	/// The bytes `crch_signature` signs.
 	pub fn to_signed_bytes(&self) -> Vec<u8> {
 		self.encode()
 	}

@@ -129,7 +129,7 @@ pub struct CrossChainPublicKeyBytes(pub [u8; CROSS_CHAIN_PUBLIC_KEY_LEN]);
 )]
 pub struct CrossChainSignatureBytes(pub [u8; CROSS_CHAIN_SIGNATURE_LEN]);
 
-/// Which direction an observed event moves the registration state machine.
+/// Which of the registration set's changes (rule 10, Changes) an event is.
 #[derive(
 	Clone,
 	Copy,
@@ -142,11 +142,14 @@ pub struct CrossChainSignatureBytes(pub [u8; CROSS_CHAIN_SIGNATURE_LEN]);
 	TypeInfo,
 	MaxEncodedLen,
 )]
-pub enum RegistrationStatus {
-	/// The pool is claiming the keys in this datum.
-	Active,
-	/// The pool is inactivating the registration it last posted.
-	Inactive,
+pub enum RegistrationEventKind {
+	/// A new node: the pool's first registration, or its first since it
+	/// deactivated one.
+	Create,
+	/// A change to the pool's active node.
+	Update,
+	/// The pool's active node, deactivated for good.
+	Deactivate,
 }
 
 /// What Midnight reads of an active `Registration` node of the NIGHT
@@ -172,25 +175,55 @@ pub struct RegistrationDatum {
 	pub keys: CandidateKeys,
 }
 
-/// What one observed NIGHT registration transaction did.
+/// The node a `Create` or an `Update` leaves behind.
 #[derive(
 	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
-pub enum RegistrationEvent {
-	/// A pool registered, or updated its registration: `Create` and `Update`.
-	Registered(RegistrationDatum),
-	/// A pool registered or updated with a node Midnight cannot read: the
-	/// session keys, their signatures or the cross-chain key are not in the
-	/// shape Midnight expects. The validator does not check those fields, so
-	/// this is the registrant's error and is recorded against their pool, not a
-	/// reason to stop observing.
+pub enum RegistrationNode {
+	/// A node Midnight reads.
+	Readable(RegistrationDatum),
+	/// A node Midnight cannot read: the session keys, their signatures or the
+	/// cross-chain key are not in the shape Midnight expects. The validator
+	/// does not check those fields, so this is the registrant's error and is
+	/// recorded against their pool, not a reason to stop observing.
 	Malformed {
 		/// The pool the node belongs to.
 		pool_id: MainchainKeyHash,
 		/// The node's `crch`, kept so its deactivation can be attributed.
 		crch: CrchBytes,
 	},
-	/// A registration was deactivated: `Deactivate`.
+}
+
+impl RegistrationNode {
+	/// The pool the node belongs to.
+	pub fn pool_id(&self) -> MainchainKeyHash {
+		match self {
+			Self::Readable(datum) => datum.pool_id,
+			Self::Malformed { pool_id, .. } => *pool_id,
+		}
+	}
+
+	/// The node's `crch`.
+	pub fn crch(&self) -> CrchBytes {
+		match self {
+			Self::Readable(datum) => datum.crch(),
+			Self::Malformed { crch, .. } => crch.clone(),
+		}
+	}
+}
+
+/// What one observed NIGHT registration transaction did: one of the changes of
+/// rule 10, Changes.
+#[derive(
+	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+)]
+pub enum RegistrationEvent {
+	/// `Create`: a new active node.
+	Created(RegistrationNode),
+	/// `Update`: new keys or terms on the pool's active node. The contract
+	/// keeps `crch`, `crch_signature` and `pool_id` as they were.
+	Updated(RegistrationNode),
+	/// `Deactivate`: the pool's active node, deactivated for good.
 	///
 	/// The deactivated node keeps only its `crch`, so that is what identifies
 	/// it; the runtime knows which pool registered it.
@@ -198,12 +231,6 @@ pub enum RegistrationEvent {
 		/// The deactivated node's `crch`.
 		crch: CrchBytes,
 	},
-}
-
-impl From<RegistrationDatum> for RegistrationEvent {
-	fn from(datum: RegistrationDatum) -> Self {
-		Self::Registered(datum)
-	}
 }
 
 impl RegistrationDatum {
@@ -218,16 +245,17 @@ impl RegistrationEvent {
 	/// The node's `crch`.
 	pub fn crch(&self) -> CrchBytes {
 		match self {
-			Self::Registered(datum) => datum.crch(),
-			Self::Malformed { crch, .. } | Self::Deactivated { crch } => crch.clone(),
+			Self::Created(node) | Self::Updated(node) => node.crch(),
+			Self::Deactivated { crch } => crch.clone(),
 		}
 	}
 
-	/// Which direction the event moves the state machine.
-	pub fn status(&self) -> RegistrationStatus {
+	/// Which change the event is.
+	pub fn kind(&self) -> RegistrationEventKind {
 		match self {
-			Self::Registered(_) | Self::Malformed { .. } => RegistrationStatus::Active,
-			Self::Deactivated { .. } => RegistrationStatus::Inactive,
+			Self::Created(_) => RegistrationEventKind::Create,
+			Self::Updated(_) => RegistrationEventKind::Update,
+			Self::Deactivated { .. } => RegistrationEventKind::Deactivate,
 		}
 	}
 }
