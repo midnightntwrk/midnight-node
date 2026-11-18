@@ -11,77 +11,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The one message every signature and proof in a registration covers.
+//! The messages a registration's signatures cover (MIP rule 21, Signature).
+//!
+//! `crch_signature` covers [`CrossChainKeyMessage`], and each session key's
+//! proof of possession covers its own [`SessionKeyMessage`]. Both are rebuilt
+//! by the runtime from the node it reads, never taken from the datum.
 
 use alloc::vec::Vec;
 use parity_scale_codec::Encode;
 use sidechain_domain::MainchainKeyHash;
+use sp_core::H256;
 
-use crate::types::{KeyTypeIdBytes, RegistrationDatum};
+use crate::types::{CrossChainPublicKeyBytes, KeyTypeIdBytes, RegistrationDatum};
 
-/// The message the session keys' proofs of possession cover.
+/// The message `crch_signature` covers: the network, the pool and the
+/// cross-chain key.
 ///
-/// It binds each key to this node's pool and `crch` (rule 21, Signature), so a
-/// proof from one node proves nothing for another. The pool's cold key does
-/// not sign it: it signs the Cardano transaction, which the validator checks.
-///
-/// The message carries key *pairs*, not the `(key, proof)` triples of the
-/// datum: `proof` is projected out. That is what keeps the construction
-/// non-circular, because the message is fully determined before any proof
-/// exists. Everything else in a triple is covered.
-#[derive(Clone, Debug, PartialEq, Eq, Encode)]
-pub struct RegistrationMessage {
-	/// The pool's id: blake2b-224 of its cold verification key.
-	pub pool_id: MainchainKeyHash,
-	/// The registrant's compressed secp256k1 key.
-	pub cross_chain_pub_key: Vec<u8>,
-	/// The registered keys, ascending by id, with proofs dropped.
-	pub keys: Vec<(KeyTypeIdBytes, Vec<u8>)>,
-}
-
-impl RegistrationMessage {
-	/// Rebuilds the message a datum's signatures are supposed to cover.
-	///
-	/// `keys` is re-sorted here rather than taken as the datum ordered it, so a
-	/// verifier never depends on the datum being well-formed. The canonical
-	/// ordering check is a separate, earlier admission step: a datum that is
-	/// out of order is rejected on its own merits, not by producing a message
-	/// its signatures happen not to match.
-	pub fn from_datum(datum: &RegistrationDatum) -> Self {
-		let mut keys: Vec<(KeyTypeIdBytes, Vec<u8>)> =
-			datum.keys.iter().map(|key| (key.id, key.bytes.to_vec())).collect();
-		keys.sort_by_key(|(id, _)| *id);
-
-		Self {
-			pool_id: datum.pool_id,
-			cross_chain_pub_key: datum.cross_chain_pub_key.0.to_vec(),
-			keys,
-		}
-	}
-
-	/// The bytes that are signed and proved over.
-	pub fn to_signed_bytes(&self) -> Vec<u8> {
-		self.encode()
-	}
-
-	/// Its projection without the keys, which `crch_signature` covers.
-	pub fn cross_chain_key_message(&self) -> CrossChainKeyMessage {
-		CrossChainKeyMessage {
-			pool_id: self.pool_id,
-			cross_chain_pub_key: self.cross_chain_pub_key.clone(),
-		}
-	}
-}
-
-/// The message `crch_signature` covers: [`RegistrationMessage`] without the
-/// keys.
-///
-/// Rule 21, Signature, has `crch_signature` cover only fields the node never
-/// changes, because an `Update` may change the keys but not `crch_signature`
-/// (rule 10, Changes). A signature over the keys would stop verifying at the
-/// first key rotation, and could never be renewed.
+/// Rule 21 has `crch_signature` cover only fields the node never changes,
+/// because an `Update` may change the keys but not `crch_signature` (rule 10,
+/// Changes), and name the network, so a registration copied to another
+/// Midnight network does not verify there. The genesis block hash names it,
+/// with no circularity: genesis does not depend on any registration on
+/// Cardano, so the hash is known before anyone signs.
 #[derive(Clone, Debug, PartialEq, Eq, Encode)]
 pub struct CrossChainKeyMessage {
+	/// The hash of the Midnight chain's genesis block.
+	pub genesis_hash: H256,
 	/// The pool's id: blake2b-224 of its cold verification key.
 	pub pool_id: MainchainKeyHash,
 	/// The registrant's compressed secp256k1 key.
@@ -89,7 +44,53 @@ pub struct CrossChainKeyMessage {
 }
 
 impl CrossChainKeyMessage {
+	/// The message a datum's `crch_signature` is supposed to cover on the
+	/// network of `genesis_hash`.
+	pub fn from_datum(datum: &RegistrationDatum, genesis_hash: H256) -> Self {
+		Self {
+			genesis_hash,
+			pool_id: datum.pool_id,
+			cross_chain_pub_key: datum.cross_chain_pub_key.0.to_vec(),
+		}
+	}
+
 	/// The bytes `crch_signature` signs.
+	pub fn to_signed_bytes(&self) -> Vec<u8> {
+		self.encode()
+	}
+}
+
+/// The message one session key's proof of possession covers: the node's
+/// `crch` and the key's id.
+///
+/// Each key has its own message (rule 21), so a pool that replaces one key
+/// replaces that key's proof and the others stay valid. The `crch` binds the
+/// key to this node: the set holds one node per `crch`, and `crch_signature`
+/// binds the `crch` to the pool and the network, so a key and its proof copied
+/// into another node fail there. The id keeps one key's proof from standing
+/// for it under another id.
+///
+/// The key itself is not in the message: the proof is verified against it.
+/// The proof is a `sp_core` proof of possession, a signature by the key over
+/// `b"POP_" || to_signed_bytes()`; the prefix keeps it apart from any other
+/// signature by the same key.
+#[derive(Clone, Debug, PartialEq, Eq, Encode)]
+pub struct SessionKeyMessage {
+	/// The node's `crch`: the 33-byte compressed cross-chain key, unprefixed.
+	pub cross_chain_pub_key: CrossChainPublicKeyBytes,
+	/// The key's 4-byte id, as `keys` names it.
+	pub key_id: KeyTypeIdBytes,
+}
+
+impl SessionKeyMessage {
+	/// The message the key of `key_id` proves possession over, in the node
+	/// of `cross_chain_pub_key`.
+	pub fn new(cross_chain_pub_key: CrossChainPublicKeyBytes, key_id: KeyTypeIdBytes) -> Self {
+		Self { cross_chain_pub_key, key_id }
+	}
+
+	/// The bytes handed to the proof of possession, which prefixes them with
+	/// `b"POP_"` before signing: 33 bytes of `crch`, then 4 of `key_id`.
 	pub fn to_signed_bytes(&self) -> Vec<u8> {
 		self.encode()
 	}

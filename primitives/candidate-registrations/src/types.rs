@@ -46,14 +46,36 @@ pub const CROSS_CHAIN_PUBLIC_KEY_LEN: usize = 33;
 /// secp256k1 signature without a recovery id: r || s.
 pub const CROSS_CHAIN_SIGNATURE_LEN: usize = 64;
 
-/// Longest `crch` the runtime indexes. Midnight reads 33 bytes as a compressed
-/// key; the slack lets a registration whose `crch` Midnight cannot read still be
-/// found when it is deactivated.
-pub const MAX_CRCH_LENGTH: u32 = 64;
+/// The blake2b-256 hash of a node's `crch`: how the runtime identifies the
+/// key the registration set keeps unique.
+///
+/// The contract leaves `crch` any length that fits a node (MIP rule 9, Nodes),
+/// so the runtime keeps its hash, which has one size whatever the key. A
+/// registration whose `crch` Midnight cannot read is still found when it is
+/// deactivated, by the hash of the bytes its deactivated node keeps.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	PartialOrd,
+	Ord,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct CrchHash(pub [u8; 32]);
 
-/// A node's `crch` as it appears on chain: the key the registration set keeps
-/// unique, and the only thing a deactivated node still carries.
-pub type CrchBytes = BoundedVec<u8, ConstU32<MAX_CRCH_LENGTH>>;
+impl CrchHash {
+	/// The hash of a `crch` as the node's datum holds it.
+	pub fn of(crch: &[u8]) -> Self {
+		use sp_runtime::traits::{BlakeTwo256, Hash};
+		Self(BlakeTwo256::hash(crch).0)
+	}
+}
 
 /// Bytes of one public key, as they appeared in the datum.
 pub type KeyBytes = BoundedVec<u8, ConstU32<MAX_KEY_LENGTH>>;
@@ -84,7 +106,8 @@ pub struct CandidateKey {
 	pub id: KeyTypeIdBytes,
 	/// The public key.
 	pub bytes: KeyBytes,
-	/// Proof of possession of `bytes` over the registration message.
+	/// Proof of possession of `bytes` over its own
+	/// [`SessionKeyMessage`](crate::SessionKeyMessage).
 	pub proof: KeyProofBytes,
 }
 
@@ -131,7 +154,7 @@ pub const REWARD_ADDRESS_LEN: usize = 32;
 )]
 pub struct RewardAddressBytes(pub [u8; REWARD_ADDRESS_LEN]);
 
-/// secp256k1 signature over the registration message, `r || s`.
+/// secp256k1 signature over the [`CrossChainKeyMessage`](crate::CrossChainKeyMessage), `r || s`.
 ///
 /// The datum carries no recovery id; the key it was made with is the
 /// registration's `crch`, so verification tries both recovery ids against it.
@@ -211,8 +234,9 @@ pub enum RegistrationNode {
 	Malformed {
 		/// The pool the node belongs to.
 		pool_id: MainchainKeyHash,
-		/// The node's `crch`, kept so its deactivation can be attributed.
-		crch: CrchBytes,
+		/// The hash of the node's `crch`, kept so its deactivation can be
+		/// attributed.
+		crch_hash: CrchHash,
 	},
 }
 
@@ -225,11 +249,11 @@ impl RegistrationNode {
 		}
 	}
 
-	/// The node's `crch`.
-	pub fn crch(&self) -> CrchBytes {
+	/// The hash of the node's `crch`.
+	pub fn crch_hash(&self) -> CrchHash {
 		match self {
-			Self::Readable(datum) => datum.crch(),
-			Self::Malformed { crch, .. } => crch.clone(),
+			Self::Readable(datum) => datum.crch_hash(),
+			Self::Malformed { crch_hash, .. } => *crch_hash,
 		}
 	}
 }
@@ -253,25 +277,24 @@ pub enum RegistrationEvent {
 	/// The deactivated node keeps only its `crch`, so that is what identifies
 	/// it; the runtime knows which pool registered it.
 	Deactivated {
-		/// The deactivated node's `crch`.
-		crch: CrchBytes,
+		/// The hash of the deactivated node's `crch`.
+		crch_hash: CrchHash,
 	},
 }
 
 impl RegistrationDatum {
-	/// The registration's `crch`, as the runtime indexes it.
-	pub fn crch(&self) -> CrchBytes {
-		// 33 bytes always fit the 64-byte bound.
-		CrchBytes::truncate_from(self.cross_chain_pub_key.0.to_vec())
+	/// The hash of the registration's `crch`, as the runtime indexes it.
+	pub fn crch_hash(&self) -> CrchHash {
+		CrchHash::of(&self.cross_chain_pub_key.0)
 	}
 }
 
 impl RegistrationEvent {
-	/// The node's `crch`.
-	pub fn crch(&self) -> CrchBytes {
+	/// The hash of the node's `crch`.
+	pub fn crch_hash(&self) -> CrchHash {
 		match self {
-			Self::Registered(node) => node.crch(),
-			Self::Deactivated { crch } => crch.clone(),
+			Self::Registered(node) => node.crch_hash(),
+			Self::Deactivated { crch_hash } => *crch_hash,
 		}
 	}
 
@@ -446,8 +469,8 @@ pub enum RegistrationRecord<Keys> {
 	},
 	/// Invalid registration trace, kept for the operator to inspect, but not a candidate.
 	Invalid {
-		/// The registration's `crch`.
-		crch: CrchBytes,
+		/// The hash of the registration's `crch`.
+		crch_hash: CrchHash,
 		/// What was wrong with it. Data is to be read from Cardano.
 		reason: RegistrationInvalidReason,
 		/// Where the registration was observed.
@@ -457,8 +480,8 @@ pub enum RegistrationRecord<Keys> {
 	},
 	/// The pool inactivated its registration on Cardano.
 	Inactive {
-		/// The deactivated registration's `crch`.
-		crch: CrchBytes,
+		/// The hash of the deactivated registration's `crch`.
+		crch_hash: CrchHash,
 		/// Where the inactivation was observed.
 		observed_at: CardanoTxPosition,
 		/// The output that carried the inactivation.
@@ -470,7 +493,7 @@ impl<Keys> RegistrationRecord<Keys> {
 	/// The record an admitted deposit leaves behind, whichever way it went.
 	pub fn admitted(
 		observed: &ObservedRegistration,
-		crch: CrchBytes,
+		crch_hash: CrchHash,
 		outcome: Result<(&RegistrationDatum, Keys), RegistrationInvalidReason>,
 	) -> Self {
 		match outcome {
@@ -482,15 +505,18 @@ impl<Keys> RegistrationRecord<Keys> {
 				observed_at: observed.position,
 				utxo: observed.utxo,
 			},
-			Err(reason) => {
-				Self::Invalid { crch, reason, observed_at: observed.position, utxo: observed.utxo }
+			Err(reason) => Self::Invalid {
+				crch_hash,
+				reason,
+				observed_at: observed.position,
+				utxo: observed.utxo,
 			},
 		}
 	}
 
 	/// The record an inactivation leaves behind.
-	pub fn inactivated(observed: &ObservedRegistration, crch: CrchBytes) -> Self {
-		Self::Inactive { crch, observed_at: observed.position, utxo: observed.utxo }
+	pub fn inactivated(observed: &ObservedRegistration, crch_hash: CrchHash) -> Self {
+		Self::Inactive { crch_hash, observed_at: observed.position, utxo: observed.utxo }
 	}
 
 	/// Which state this record is in, for events and for callers that only
@@ -508,14 +534,11 @@ impl<Keys> RegistrationRecord<Keys> {
 		matches!(self, Self::Active { .. })
 	}
 
-	/// The `crch` of the registration behind this record.
-	pub fn crch(&self) -> CrchBytes {
+	/// The hash of the `crch` of the registration behind this record.
+	pub fn crch_hash(&self) -> CrchHash {
 		match self {
-			// 33 bytes always fit the 64-byte bound.
-			Self::Active { cross_chain_pub_key, .. } => {
-				CrchBytes::truncate_from(cross_chain_pub_key.0.to_vec())
-			},
-			Self::Invalid { crch, .. } | Self::Inactive { crch, .. } => crch.clone(),
+			Self::Active { cross_chain_pub_key, .. } => CrchHash::of(&cross_chain_pub_key.0),
+			Self::Invalid { crch_hash, .. } | Self::Inactive { crch_hash, .. } => *crch_hash,
 		}
 	}
 

@@ -15,11 +15,12 @@ use frame_support::inherent::{InherentData, ProvideInherent};
 use frame_support::traits::Hooks;
 use frame_support::{assert_noop, assert_ok, pallet_prelude::DispatchResultWithPostInfo};
 use midnight_primitives_candidate_registrations::{
-	CandidateKey, CandidateKeys, CardanoTxPosition, CrchBytes, CrossChainAccount,
-	CrossChainPublicKeyBytes, CrossChainSignatureBytes, INHERENT_IDENTIFIER, InherentError,
-	KeyBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent, RegistrationEventKind,
-	RegistrationInvalidReason, RegistrationNode, RegistrationRecord, RegistrationState,
-	RegistrationsObservation, RewardAddressBytes, SessionKeyAuthority,
+	CandidateKey, CandidateKeys, CardanoTxPosition, CrchHash, CrossChainAccount,
+	CrossChainKeyMessage, CrossChainPublicKeyBytes, CrossChainSignatureBytes, INHERENT_IDENTIFIER,
+	InherentError, KeyBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent,
+	RegistrationEventKind, RegistrationInvalidReason, RegistrationNode, RegistrationRecord,
+	RegistrationState, RegistrationsObservation, RewardAddressBytes, SessionKeyAuthority,
+	SessionKeyMessage,
 };
 use sidechain_domain::{MainchainKeyHash, StakePoolPublicKey, UtxoId};
 use sp_core::{
@@ -81,8 +82,8 @@ impl Operator {
 		RewardAddressBytes(self.cross_chain.public().0[1..].try_into().unwrap())
 	}
 
-	fn crch(&self) -> CrchBytes {
-		self.cross_chain.public().0.to_vec().try_into().unwrap()
+	fn crch_hash(&self) -> CrchHash {
+		CrchHash::of(&self.cross_chain.public().0)
 	}
 
 	fn account_id(&self) -> AccountId {
@@ -90,8 +91,8 @@ impl Operator {
 	}
 
 	/// A registration signed end to end, exactly as the off-chain tool builds
-	/// one: lay out the keys, derive the message from them, then fill in every
-	/// proof over that message.
+	/// one: `crch_signature` over the pool and the network, and each key's
+	/// proof over its own message in this node.
 	fn register(&self) -> RegistrationDatum {
 		self.register_with_keys(self.candidate_keys())
 	}
@@ -106,45 +107,43 @@ impl Operator {
 	}
 
 	fn register_with_keys(&self, keys: Vec<(KeyMaterial, [u8; 4])>) -> RegistrationDatum {
-		// Proofs are projected out of the message, so placeholders here do not
-		// affect the bytes everything is signed over.
-		let unproven: Vec<CandidateKey> = keys
-			.iter()
-			.map(|(material, id)| CandidateKey {
-				id: *id,
-				bytes: material.public_bytes().try_into().unwrap(),
-				proof: vec![0u8; 64].try_into().unwrap(),
-			})
-			.collect();
+		self.register_on(GENESIS_HASH, keys)
+	}
 
-		let mut datum = RegistrationDatum {
-			pool_id: self.pool_id(),
-			cross_chain_pub_key: CrossChainPublicKeyBytes(self.cross_chain.public().0),
-			cross_chain_signature: CrossChainSignatureBytes([0u8; 64]),
-			keys: CandidateKeys::try_from(unproven).unwrap(),
-			reward_address: self.reward_address(),
-			fixed_cost: 340_000_000,
-		};
-
-		let full_message =
-			midnight_primitives_candidate_registrations::RegistrationMessage::from_datum(&datum);
-		let message = full_message.to_signed_bytes();
-		let cross_chain_key_message = full_message.cross_chain_key_message().to_signed_bytes();
-
-		// `crch_signature` covers the message without the keys, as `r || s`:
-		// the recovery id is dropped.
-		let signature = self.cross_chain.sign(&cross_chain_key_message).0;
-		datum.cross_chain_signature = CrossChainSignatureBytes(signature[..64].try_into().unwrap());
-
+	/// A registration whose `crch_signature` names the network of `genesis_hash`.
+	fn register_on(
+		&self,
+		genesis_hash: sp_core::H256,
+		keys: Vec<(KeyMaterial, [u8; 4])>,
+	) -> RegistrationDatum {
+		let cross_chain_pub_key = CrossChainPublicKeyBytes(self.cross_chain.public().0);
 		let proven: Vec<CandidateKey> = keys
 			.iter()
 			.map(|(material, id)| CandidateKey {
 				id: *id,
 				bytes: material.public_bytes().try_into().unwrap(),
-				proof: material.proof_of_possession(&message).try_into().unwrap(),
+				proof: material
+					.proof_of_possession(
+						&SessionKeyMessage::new(cross_chain_pub_key, *id).to_signed_bytes(),
+					)
+					.try_into()
+					.unwrap(),
 			})
 			.collect();
-		datum.keys = CandidateKeys::try_from(proven).unwrap();
+
+		let mut datum = RegistrationDatum {
+			pool_id: self.pool_id(),
+			cross_chain_pub_key,
+			cross_chain_signature: CrossChainSignatureBytes([0u8; 64]),
+			keys: CandidateKeys::try_from(proven).unwrap(),
+			reward_address: self.reward_address(),
+			fixed_cost: 340_000_000,
+		};
+
+		// `crch_signature` as `r || s`: the recovery id is dropped.
+		let message = CrossChainKeyMessage::from_datum(&datum, genesis_hash).to_signed_bytes();
+		let signature = self.cross_chain.sign(&message).0;
+		datum.cross_chain_signature = CrossChainSignatureBytes(signature[..64].try_into().unwrap());
 
 		datum
 	}
@@ -185,7 +184,7 @@ impl KeyMaterial {
 /// A `Deactivate` of the operator's registration: the node it leaves carries
 /// only the registration's crch.
 fn inactive_deposit_of(operator: &Operator) -> RegistrationEvent {
-	RegistrationEvent::Deactivated { crch: operator.crch() }
+	RegistrationEvent::Deactivated { crch_hash: operator.crch_hash() }
 }
 
 /// What a test hands to [`observed`]: a datum stands for its active node.
@@ -448,8 +447,8 @@ fn a_proof_that_does_not_cover_the_key_is_rejected() {
 
 #[test]
 fn a_proof_lifted_from_another_registration_is_rejected() {
-	// R2: the message names the pool and the registrant, so a proof is only
-	// good for the registration that carries it.
+	// R2: each key's message names the node's crch, so a proof is only good
+	// in the node that carries it.
 	new_test_ext().execute_with(|| {
 		let victim = Operator::from_seed(7);
 		let thief = Operator::from_seed(8);
@@ -604,7 +603,7 @@ fn an_inactivation_leaves_an_inactive_record() {
 		assert_eq!(
 			Registrations::<Test>::get(operator.pool_id()).unwrap(),
 			RegistrationRecord::Inactive {
-				crch: operator.crch(),
+				crch_hash: operator.crch_hash(),
 				observed_at: CardanoTxPosition::new(11, 0),
 				utxo: inactivate.utxo,
 			}
@@ -1352,9 +1351,9 @@ fn a_key_of_the_wrong_length_for_its_slot_is_an_invalid_proof() {
 
 #[test]
 fn a_proof_of_the_wrong_length_for_its_slot_is_an_invalid_proof() {
-	// Proofs are projected out of the message, so these can be swapped in
-	// after signing without disturbing anything else — which is also why the
-	// failure is attributable to exactly one slot.
+	// Each key has its own proof, so one can be swapped in after signing
+	// without disturbing anything else — which is also why the failure is
+	// attributable to exactly one slot.
 	for (slot, id) in KEY_SLOTS {
 		for len in [0usize, 1, 63, 64, 65, 96] {
 			new_test_ext().execute_with(|| {
@@ -1426,6 +1425,30 @@ fn an_admitted_registration_keeps_the_keys_it_verified() {
 }
 
 #[test]
+fn a_registration_signed_for_another_network_is_invalid() {
+	// Rule 21: `crch_signature` names the network, so a registration copied
+	// from another Midnight network, keys and all, does not verify here.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(192);
+		let elsewhere =
+			operator.register_on(sp_core::H256::repeat_byte(0x01), operator.candidate_keys());
+		assert_ok!(apply(vec![observed(elsewhere, CardanoTxPosition::new(10, 0))]));
+
+		assert_eq!(
+			state_of(operator.pool_id()),
+			RegistrationState::Invalid(RegistrationInvalidReason::InvalidCrossChainSignature)
+		);
+	});
+}
+
+#[test]
+fn the_network_is_named_by_the_genesis_hash() {
+	new_test_ext().execute_with(|| {
+		assert_eq!(pallet::Pallet::<Test>::genesis_hash(), GENESIS_HASH);
+	});
+}
+
+#[test]
 fn a_refused_registration_carries_no_session_keys() {
 	// `Some` exactly when the verdict is Active: there is no half-assembled
 	// key set for a registration that never got past verification.
@@ -1484,7 +1507,7 @@ fn a_malformed_registration_supersedes_and_is_recorded_invalid() {
 		// invalid one, not a reason to stop observing.
 		let malformed = RegistrationEvent::Registered(RegistrationNode::Malformed {
 			pool_id: operator.pool_id(),
-			crch: operator.crch(),
+			crch_hash: operator.crch_hash(),
 		});
 		assert_ok!(apply(vec![observed(malformed, CardanoTxPosition::new(11, 0))]));
 
@@ -1504,7 +1527,7 @@ fn a_malformed_registration_is_deactivated_by_its_crch() {
 		let operator = Operator::from_seed(221);
 		let malformed = RegistrationEvent::Registered(RegistrationNode::Malformed {
 			pool_id: operator.pool_id(),
-			crch: operator.crch(),
+			crch_hash: operator.crch_hash(),
 		});
 		assert_ok!(apply(vec![
 			observed(malformed, CardanoTxPosition::new(10, 0)),
@@ -1528,8 +1551,8 @@ fn a_crch_the_pool_registered_away_from_no_longer_resolves() {
 			observed(inactive_deposit_of(&operator), CardanoTxPosition::new(11, 0)),
 			observed(rotated.register(), CardanoTxPosition::new(12, 0)),
 		]));
-		assert_eq!(pallet::PoolOfCrch::<Test>::get(operator.crch()), None);
-		assert_eq!(pallet::PoolOfCrch::<Test>::get(rotated.crch()), Some(operator.pool_id()));
+		assert_eq!(pallet::PoolOfCrch::<Test>::get(operator.crch_hash()), None);
+		assert_eq!(pallet::PoolOfCrch::<Test>::get(rotated.crch_hash()), Some(operator.pool_id()));
 
 		// A deactivation naming the old crch is of nothing this chain tracks.
 		assert_ok!(apply(vec![observed(
@@ -1560,6 +1583,57 @@ fn rotating_session_keys_keeps_the_original_crch_signature_valid() {
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
 		let aura = operator.aura.public().to_raw_vec();
 		assert_eq!(owner_of(AURA.0, &aura), Some(operator.account_id()));
+	});
+}
+
+#[test]
+fn replacing_one_key_leaves_the_other_keys_proofs_valid() {
+	// Rule 21: each key has its own signature, so an Update that replaces one
+	// key replaces only that key's proof; the others are the Create's.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(243);
+		let created = operator.register();
+		assert_ok!(apply(vec![observed(created.clone(), CardanoTxPosition::new(10, 0))]));
+
+		let new_aura = sr25519::Pair::from_seed(&[244u8; 32]);
+		let mut keys = created.keys.to_vec();
+		assert_eq!(keys[0].id, AURA.0);
+		keys[0].bytes = new_aura.public().to_raw_vec().try_into().unwrap();
+		keys[0].proof = KeyMaterial::Sr25519(new_aura.clone())
+			.proof_of_possession(
+				&SessionKeyMessage::new(created.cross_chain_pub_key, AURA.0).to_signed_bytes(),
+			)
+			.try_into()
+			.unwrap();
+		let mut updated = created.clone();
+		updated.keys = CandidateKeys::try_from(keys).unwrap();
+		assert_ok!(apply(vec![observed(updated, CardanoTxPosition::new(11, 0))]));
+
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
+		let aura = new_aura.public().to_raw_vec();
+		assert_eq!(owner_of(AURA.0, &aura), Some(operator.account_id()));
+	});
+}
+
+#[test]
+fn a_proof_does_not_stand_for_its_key_under_another_id() {
+	// Rule 21: the key's id is in its message. One sr25519 key in two slots
+	// needs a proof for each; the proof made for one id fails under the other.
+	new_test_ext().execute_with(|| {
+		let mut operator = Operator::from_seed(245);
+		operator.babe = operator.aura.clone();
+		let mut datum = operator.register();
+		let mut keys = datum.keys.to_vec();
+		assert_eq!((keys[0].id, keys[1].id), (AURA.0, BABE.0));
+		keys[1].proof = keys[0].proof.clone();
+		datum.keys = CandidateKeys::try_from(keys).unwrap();
+
+		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
+
+		assert_eq!(
+			state_of(operator.pool_id()),
+			RegistrationState::Invalid(RegistrationInvalidReason::InvalidKeyProof(BABE.0))
+		);
 	});
 }
 
@@ -1669,9 +1743,12 @@ fn the_newest_node_state_replaces_the_registration_whatever_produced_it() {
 		assert_ok!(apply(vec![observed(moved.register(), CardanoTxPosition::new(11, 0))]));
 
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
-		assert_eq!(Registrations::<Test>::get(operator.pool_id()).unwrap().crch(), moved.crch());
-		assert_eq!(pallet::PoolOfCrch::<Test>::get(operator.crch()), None);
-		assert_eq!(pallet::PoolOfCrch::<Test>::get(moved.crch()), Some(operator.pool_id()));
+		assert_eq!(
+			Registrations::<Test>::get(operator.pool_id()).unwrap().crch_hash(),
+			moved.crch_hash()
+		);
+		assert_eq!(pallet::PoolOfCrch::<Test>::get(operator.crch_hash()), None);
+		assert_eq!(pallet::PoolOfCrch::<Test>::get(moved.crch_hash()), Some(operator.pool_id()));
 		assert_eq!(RegistrationCount::<Test>::get(), 1);
 	});
 }

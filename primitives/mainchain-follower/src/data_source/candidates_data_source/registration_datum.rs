@@ -34,9 +34,9 @@
 //! `active`, and on an active node a 28-byte `pool_id`, a 32-byte
 //! `reward_address` and a non-negative `fixed_cost`.
 //!
-//! What the validator does *not* check — `keys`, `signatures`, and (but for
-//! their lengths) `crch` and `crch_signature` — is the registrant's to get
-//! right. A node whose such fields Midnight cannot read is decoded as
+//! What the validator does *not* check — `keys`, `signatures`, `crch` and
+//! `crch_signature`, which it bounds only by the size of the whole datum
+//! (MIP rule 9, `NODE_DATUM_MAX`) — is the registrant's to get right. A node whose such fields Midnight cannot read is decoded as
 //! [`ActiveNode::registration`] `= None`, which registers the pool as invalid.
 //! Stopping on it instead would let any one registrant stall registration
 //! processing for everyone.

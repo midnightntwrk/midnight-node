@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Golden tests over the registration message encoding.
+//! Golden tests over the registration message encodings.
 //!
 //! These bytes are what the off-chain registration tool signs and what the
 //! runtime rebuilds to verify. Nothing else holds the two sides together, so a
@@ -20,113 +20,35 @@
 
 use hex_literal::hex;
 use midnight_primitives_candidate_registrations::{
-	CandidateKey, CandidateKeys, CrossChainPublicKeyBytes, CrossChainSignatureBytes,
-	RegistrationDatum, RegistrationMessage, RewardAddressBytes,
+	CandidateKeys, CrossChainKeyMessage, CrossChainPublicKeyBytes, CrossChainSignatureBytes,
+	RegistrationDatum, RewardAddressBytes, SessionKeyMessage,
 };
 use sidechain_domain::MainchainKeyHash;
+use sp_core::{H256, proof_of_possession::statement_of_ownership};
 
-fn key(id: &[u8; 4], byte: u8, proof_byte: u8) -> CandidateKey {
-	CandidateKey {
-		id: *id,
-		bytes: vec![byte; 32].try_into().unwrap(),
-		proof: vec![proof_byte; 64].try_into().unwrap(),
-	}
-}
+const GENESIS_HASH: H256 = H256::repeat_byte(0x9e);
+const CRCH: CrossChainPublicKeyBytes = CrossChainPublicKeyBytes([3u8; 33]);
 
-fn datum(keys: Vec<CandidateKey>) -> RegistrationDatum {
+fn datum() -> RegistrationDatum {
 	RegistrationDatum {
 		pool_id: MainchainKeyHash([1u8; 28]),
-		cross_chain_pub_key: CrossChainPublicKeyBytes([3u8; 33]),
+		cross_chain_pub_key: CRCH,
 		cross_chain_signature: CrossChainSignatureBytes([4u8; 64]),
-		keys: CandidateKeys::try_from(keys).unwrap(),
+		keys: CandidateKeys::default(),
 		reward_address: RewardAddressBytes([0x0f; 32]),
 		fixed_cost: 340_000_000,
 	}
 }
 
 #[test]
-fn message_encoding_is_stable() {
-	let message = RegistrationMessage::from_datum(&datum(vec![
-		key(b"aura", 0xaa, 0xf0),
-		key(b"gran", 0xbb, 0xf1),
-	]));
-
-	// pool_id (28 raw bytes)
-	// || cross_chain_pub_key (compact len 33 = 0x84, then 33 bytes)
-	// || keys (compact len 2 = 0x08, then id || compact len || bytes, twice)
-	let expected = hex!(
-		"01010101010101010101010101010101010101010101010101010101"
-		"84030303030303030303030303030303030303030303030303030303030303030303"
-		"08"
-		"6175726180aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		"6772616e80bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	);
-
-	assert_eq!(message.to_signed_bytes(), expected.to_vec());
-}
-
-#[test]
-fn proofs_are_projected_out_of_the_message() {
-	// The message is fully determined before any proof exists; that is what
-	// keeps a key's proof from having to cover itself.
-	let with_one_proof = datum(vec![key(b"aura", 0xaa, 0xf0)]);
-	let with_another = datum(vec![key(b"aura", 0xaa, 0x0f)]);
-
-	assert_eq!(
-		RegistrationMessage::from_datum(&with_one_proof).to_signed_bytes(),
-		RegistrationMessage::from_datum(&with_another).to_signed_bytes(),
-	);
-}
-
-#[test]
-fn message_is_rebuilt_from_canonical_order() {
-	let ordered = datum(vec![key(b"aura", 0xaa, 0xf0), key(b"gran", 0xbb, 0xf1)]);
-	let shuffled = datum(vec![key(b"gran", 0xbb, 0xf1), key(b"aura", 0xaa, 0xf0)]);
-
-	assert_eq!(
-		RegistrationMessage::from_datum(&ordered).to_signed_bytes(),
-		RegistrationMessage::from_datum(&shuffled).to_signed_bytes(),
-	);
-}
-
-#[test]
-fn every_other_part_of_a_key_triple_is_covered() {
-	let baseline = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xaa, 0xf0)]));
-
-	let other_bytes = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xab, 0xf0)]));
-	assert_ne!(baseline.to_signed_bytes(), other_bytes.to_signed_bytes());
-
-	let other_id = RegistrationMessage::from_datum(&datum(vec![key(b"babe", 0xaa, 0xf0)]));
-	assert_ne!(baseline.to_signed_bytes(), other_id.to_signed_bytes());
-}
-
-#[test]
-fn message_binds_the_pool_and_the_registrant() {
-	// R2: a proof lifted into another operator's registration must not verify.
-	let mut other_pool = datum(vec![key(b"aura", 0xaa, 0xf0)]);
-	other_pool.pool_id = MainchainKeyHash([9u8; 28]);
-
-	let mut other_registrant = datum(vec![key(b"aura", 0xaa, 0xf0)]);
-	other_registrant.cross_chain_pub_key = CrossChainPublicKeyBytes([9u8; 33]);
-
-	let baseline = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xaa, 0xf0)]));
-	assert_ne!(
-		baseline.to_signed_bytes(),
-		RegistrationMessage::from_datum(&other_pool).to_signed_bytes()
-	);
-	assert_ne!(
-		baseline.to_signed_bytes(),
-		RegistrationMessage::from_datum(&other_registrant).to_signed_bytes()
-	);
-}
-
-#[test]
 fn cross_chain_key_message_encoding_is_stable() {
-	let message = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xaa, 0xf0)]))
-		.cross_chain_key_message();
+	let message = CrossChainKeyMessage::from_datum(&datum(), GENESIS_HASH);
 
-	// pool_id (28 raw bytes) || cross_chain_pub_key (compact len 33 = 0x84, then 33 bytes)
+	// genesis_hash (32 raw bytes)
+	// || pool_id (28 raw bytes)
+	// || cross_chain_pub_key (compact len 33 = 0x84, then 33 bytes)
 	let expected = hex!(
+		"9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
 		"01010101010101010101010101010101010101010101010101010101"
 		"84030303030303030303030303030303030303030303030303030303030303030303"
 	);
@@ -135,36 +57,74 @@ fn cross_chain_key_message_encoding_is_stable() {
 }
 
 #[test]
-fn the_cross_chain_key_message_does_not_cover_the_keys() {
-	// Rule 21: `crch_signature` covers only fields an Update cannot change, so
-	// rotating a key must leave it valid.
-	let before = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xaa, 0xf0)]));
-	let rotated = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xab, 0xf1)]));
+fn the_cross_chain_key_message_binds_the_network_the_pool_and_the_registrant() {
+	let baseline = CrossChainKeyMessage::from_datum(&datum(), GENESIS_HASH).to_signed_bytes();
 
-	assert_ne!(before.to_signed_bytes(), rotated.to_signed_bytes());
-	assert_eq!(
-		before.cross_chain_key_message().to_signed_bytes(),
-		rotated.cross_chain_key_message().to_signed_bytes()
-	);
-}
-
-#[test]
-fn the_cross_chain_key_message_binds_the_pool_and_the_registrant() {
-	let baseline = RegistrationMessage::from_datum(&datum(vec![]))
-		.cross_chain_key_message()
-		.to_signed_bytes();
-
-	let mut other_pool = datum(vec![]);
+	let other_network =
+		CrossChainKeyMessage::from_datum(&datum(), H256::repeat_byte(0x01)).to_signed_bytes();
+	let mut other_pool = datum();
 	other_pool.pool_id = MainchainKeyHash([9u8; 28]);
-	let mut other_registrant = datum(vec![]);
+	let mut other_registrant = datum();
 	other_registrant.cross_chain_pub_key = CrossChainPublicKeyBytes([9u8; 33]);
 
+	assert_ne!(baseline, other_network);
 	for other in [other_pool, other_registrant] {
 		assert_ne!(
 			baseline,
-			RegistrationMessage::from_datum(&other)
-				.cross_chain_key_message()
-				.to_signed_bytes()
+			CrossChainKeyMessage::from_datum(&other, GENESIS_HASH).to_signed_bytes()
 		);
 	}
+}
+
+#[test]
+fn the_cross_chain_key_message_does_not_cover_the_keys_or_the_terms() {
+	// Rule 21: `crch_signature` covers only fields an Update cannot change.
+	let mut updated = datum();
+	updated.reward_address = RewardAddressBytes([0xf0; 32]);
+	updated.fixed_cost = 1;
+
+	assert_eq!(
+		CrossChainKeyMessage::from_datum(&datum(), GENESIS_HASH),
+		CrossChainKeyMessage::from_datum(&updated, GENESIS_HASH)
+	);
+}
+
+#[test]
+fn session_key_message_encoding_is_stable() {
+	let message = SessionKeyMessage::new(CRCH, *b"aura");
+
+	// crch (33 raw bytes) || key_id (4 raw bytes)
+	let expected = hex!(
+		"030303030303030303030303030303030303030303030303030303030303030303"
+		"61757261"
+	);
+
+	assert_eq!(message.to_signed_bytes(), expected.to_vec());
+}
+
+#[test]
+fn a_session_key_signs_its_message_behind_the_pop_prefix() {
+	// What a key's proof of possession is a signature over: `sp_core`'s
+	// statement of ownership, `b"POP_"` then the message.
+	let statement =
+		statement_of_ownership(&SessionKeyMessage::new(CRCH, *b"gran").to_signed_bytes());
+
+	let expected = hex!(
+		"504f505f"
+		"030303030303030303030303030303030303030303030303030303030303030303"
+		"6772616e"
+	);
+
+	assert_eq!(statement, expected.to_vec());
+}
+
+#[test]
+fn the_session_key_message_binds_the_node_and_the_key_id() {
+	let baseline = SessionKeyMessage::new(CRCH, *b"aura").to_signed_bytes();
+
+	assert_ne!(
+		baseline,
+		SessionKeyMessage::new(CrossChainPublicKeyBytes([9u8; 33]), *b"aura").to_signed_bytes()
+	);
+	assert_ne!(baseline, SessionKeyMessage::new(CRCH, *b"babe").to_signed_bytes());
 }

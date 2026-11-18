@@ -61,15 +61,15 @@ impl SessionKeyAuthority<AccountId> for RuntimeSessionKeyAuthority {
 
 	fn verify_and_assemble(
 		keys: &CandidateKeys,
-		message: &[u8],
+		cross_chain_pub_key: &CrossChainPublicKeyBytes,
 	) -> Result<Self::Keys, RegistrationInvalidReason> {
 		// One expression per field: the proof that is checked is the key that
 		// is stored. Adding a field to `SessionKeys` fails to compile here.
 		Ok(SessionKeys {
-			aura: verify_sr25519(find_key(keys, AURA)?, message)?.into(),
-			grandpa: verify_ed25519(find_key(keys, GRANDPA)?, message)?.into(),
-			babe: verify_sr25519(find_key(keys, BABE)?, message)?.into(),
-			beefy: verify_ecdsa(find_key(keys, BEEFY)?, message)?.into(),
+			aura: verify_sr25519(find_key(keys, AURA)?, cross_chain_pub_key)?.into(),
+			grandpa: verify_ed25519(find_key(keys, GRANDPA)?, cross_chain_pub_key)?.into(),
+			babe: verify_sr25519(find_key(keys, BABE)?, cross_chain_pub_key)?.into(),
+			beefy: verify_ecdsa(find_key(keys, BEEFY)?, cross_chain_pub_key)?.into(),
 		})
 	}
 

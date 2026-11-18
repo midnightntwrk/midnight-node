@@ -123,9 +123,9 @@ pub mod weights;
 pub mod pallet {
 	use alloc::vec::Vec;
 	use midnight_primitives_candidate_registrations::{
-		CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchBytes, CrossChainAccount,
-		KeyBytes, KeyTypeIdBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent,
-		RegistrationEventKind, RegistrationInvalidReason, RegistrationMessage, RegistrationNode,
+		CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchHash, CrossChainAccount,
+		CrossChainKeyMessage, KeyBytes, KeyTypeIdBytes, ObservedRegistration, RegistrationDatum,
+		RegistrationEvent, RegistrationEventKind, RegistrationInvalidReason, RegistrationNode,
 		RegistrationRecord, RegistrationState, SessionKeyAuthority,
 	};
 	use sidechain_domain::{MainchainKeyHash, cardano_address::validate_enterprise_script_address};
@@ -157,7 +157,9 @@ pub mod pallet {
 	pub struct Pallet<T>(_);
 
 	#[pallet::config]
-	pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> {
+	pub trait Config:
+		frame_system::Config<RuntimeEvent: From<Event<Self>>, Hash = sp_core::H256>
+	{
 		/// Verifies a registration's session keys, and says who
 		/// `pallet_session` holds a key for.
 		///
@@ -257,8 +259,8 @@ pub mod pallet {
 		OptionQuery,
 	>;
 
-	/// Which pool registered each `crch`: how a deactivation, which carries only
-	/// the node's `crch`, finds its pool.
+	/// Which pool registered each `crch`, by its hash: how a deactivation,
+	/// which carries only the node's `crch`, finds its pool.
 	///
 	/// One entry per pool, for its latest registration: a registration under a
 	/// new `crch` drops the pool's previous entry, so the index is no larger
@@ -266,7 +268,7 @@ pub mod pallet {
 	/// deactivation still reaches the `Inactive` record and halts.
 	#[pallet::storage]
 	pub type PoolOfCrch<T: Config> =
-		StorageMap<_, Blake2_128Concat, CrchBytes, MainchainKeyHash, OptionQuery>;
+		StorageMap<_, Blake2_128Concat, CrchHash, MainchainKeyHash, OptionQuery>;
 
 	/// Every session key a registration was admitted with, and the account it
 	/// belongs to. Never cleared: see the crate docs, Session keys.
@@ -593,16 +595,16 @@ pub mod pallet {
 			match &observed.event {
 				RegistrationEvent::Registered(node) => Self::register(node, observed),
 
-				RegistrationEvent::Deactivated { crch } => {
+				RegistrationEvent::Deactivated { crch_hash } => {
 					// A crch this chain never saw a registration of. Covers a
 					// pool that registered before observation started and
 					// deactivated after.
-					let Some(pool_id) = PoolOfCrch::<T>::get(crch) else {
+					let Some(pool_id) = PoolOfCrch::<T>::get(crch_hash) else {
 						log::debug!(
 							target: "candidate-registrations",
-							"Ignoring deactivation at {} of unknown crch 0x{}",
+							"Ignoring deactivation at {} of unknown crch hash 0x{}",
 							observed.position,
-							sp_core::hexdisplay::HexDisplay::from(&crch.as_slice()),
+							sp_core::hexdisplay::HexDisplay::from(&crch_hash.0),
 						);
 						return Applied::Continue;
 					};
@@ -613,7 +615,7 @@ pub mod pallet {
 							Self::halt_on_illegal_transition(pool_id, observed, current)
 						},
 						// Deactivating whatever the pool last registered.
-						Some(_) => Self::inactivate(pool_id, crch.clone(), observed),
+						Some(_) => Self::inactivate(pool_id, *crch_hash, observed),
 						// The index never names a pool without a record.
 						None => Self::halt_on_illegal_transition(pool_id, observed, None),
 					}
@@ -625,12 +627,12 @@ pub mod pallet {
 		/// left behind, and for this event that is `Inactive`.
 		fn inactivate(
 			pool_id: MainchainKeyHash,
-			crch: CrchBytes,
+			crch_hash: CrchHash,
 			observed: &ObservedRegistration,
 		) -> Applied {
 			Registrations::<T>::insert(
 				pool_id,
-				RegistrationRecord::<KeysOf<T>>::inactivated(observed, crch),
+				RegistrationRecord::<KeysOf<T>>::inactivated(observed, crch_hash),
 			);
 			Self::deposit_event(Event::<T>::Inactivated { pool_id, utxo: observed.utxo });
 			Applied::Continue
@@ -662,7 +664,7 @@ pub mod pallet {
 		/// Records an active node as its pool's registration.
 		fn register(node: &RegistrationNode, observed: &ObservedRegistration) -> Applied {
 			let pool_id = node.pool_id();
-			let crch = node.crch();
+			let crch_hash = node.crch_hash();
 			// Admission runs only once the map has room, because it is the
 			// expensive part and the only one that writes.
 			let admit = || match node {
@@ -707,18 +709,20 @@ pub mod pallet {
 
 			// The pool's previous crch no longer leads anywhere, unless the
 			// index already hands it to another pool.
-			if let Some(previous) = current.map(|record| record.crch()).filter(|c| *c != crch) {
-				PoolOfCrch::<T>::mutate_exists(&previous, |owner| {
+			if let Some(previous) =
+				current.map(|record| record.crch_hash()).filter(|c| *c != crch_hash)
+			{
+				PoolOfCrch::<T>::mutate_exists(previous, |owner| {
 					if *owner == Some(pool_id) {
 						*owner = None;
 					}
 				});
 			}
-			PoolOfCrch::<T>::insert(&crch, pool_id);
+			PoolOfCrch::<T>::insert(crch_hash, pool_id);
 
 			Registrations::<T>::insert(
 				pool_id,
-				RegistrationRecord::admitted(observed, crch, outcome),
+				RegistrationRecord::admitted(observed, crch_hash, outcome),
 			);
 			if !replaces_existing {
 				RegistrationCount::<T>::mutate(|count| *count = count.saturating_add(1));
@@ -736,8 +740,8 @@ pub mod pallet {
 
 			// A key of a type this runtime does not define is ignored, not
 			// rejected (MIP rule 13, Datum validation), so a registration can
-			// carry a key a later runtime will require. It is not verified,
-			// only covered by the other keys' proofs through the message.
+			// carry a key a later runtime will require. It is carried, not
+			// verified: each key's proof covers only its own message.
 			//
 			// A registration is admitted once, when it is applied, and never
 			// re-read. One admitted by a runtime that does not yet define a key
@@ -747,19 +751,18 @@ pub mod pallet {
 			validation::check_session_keys_present(&datum.keys, KeysOf::<T>::key_ids())?;
 
 			// Phase B — one proof of possession per key, plus one ECDSA
-			// verification, over messages rebuilt here from canonical form
-			// rather than taken as the datum laid them out. The keys' proofs
-			// cover the keys; `crch_signature` covers only what an Update
-			// cannot change (rule 21, Signature).
-			let message = RegistrationMessage::from_datum(datum);
+			// verification, over messages rebuilt here from the node (rule 21,
+			// Signature). Each key's proof covers the node's crch and the
+			// key's id; `crch_signature` covers only what an Update cannot
+			// change, and the network.
 			let session_keys = T::SessionKeyAuthority::verify_and_assemble(
 				&datum.keys,
-				&message.to_signed_bytes(),
+				&datum.cross_chain_pub_key,
 			)?;
 			validation::verify_cross_chain_signature(
 				&datum.cross_chain_pub_key,
 				&datum.cross_chain_signature,
-				&message.cross_chain_key_message().to_signed_bytes(),
+				&CrossChainKeyMessage::from_datum(datum, Self::genesis_hash()).to_signed_bytes(),
 			)?;
 
 			// Phase C — reads only. A key belongs to one account for good, and
@@ -778,6 +781,20 @@ pub mod pallet {
 			}
 
 			Ok(session_keys)
+		}
+	}
+
+	impl<T: Config> Pallet<T> {
+		/// The hash of this chain's genesis block, which names the network in
+		/// the message `crch_signature` covers (rule 21, Signature).
+		///
+		/// `frame_system` records it when block 1 is initialized and keeps it
+		/// for good. Registrations are applied from block 1 on; in the genesis
+		/// state itself it is `frame_system`'s placeholder, so
+		/// [`Self::validate_registration`] at the genesis block rejects every
+		/// `crch_signature`.
+		pub fn genesis_hash() -> sp_core::H256 {
+			frame_system::Pallet::<T>::block_hash(BlockNumberFor::<T>::zero())
 		}
 	}
 

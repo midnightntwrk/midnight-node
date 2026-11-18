@@ -25,7 +25,7 @@
 
 use midnight_primitives_candidate_registrations::{
 	CandidateKey, CandidateKeys, CrossChainPublicKeyBytes, CrossChainSignatureBytes,
-	RegistrationInvalidReason,
+	RegistrationInvalidReason, SessionKeyMessage,
 };
 use sp_core::{
 	ByteArray, crypto::KeyTypeId, ecdsa, ed25519, proof_of_possession::ProofOfPossessionVerifier,
@@ -76,30 +76,32 @@ pub fn find_key(
 /// Verifies an sr25519 key's proof of possession and returns the key.
 pub fn verify_sr25519(
 	key: &CandidateKey,
-	message: &[u8],
+	cross_chain_pub_key: &CrossChainPublicKeyBytes,
 ) -> Result<sr25519::Public, RegistrationInvalidReason> {
-	verify_proof_of_possession::<sr25519::Pair>(key, message)
+	verify_proof_of_possession::<sr25519::Pair>(key, cross_chain_pub_key)
 }
 
 /// Verifies an ed25519 key's proof of possession and returns the key.
 pub fn verify_ed25519(
 	key: &CandidateKey,
-	message: &[u8],
+	cross_chain_pub_key: &CrossChainPublicKeyBytes,
 ) -> Result<ed25519::Public, RegistrationInvalidReason> {
-	verify_proof_of_possession::<ed25519::Pair>(key, message)
+	verify_proof_of_possession::<ed25519::Pair>(key, cross_chain_pub_key)
 }
 
 /// Verifies an ECDSA key's proof of possession and returns the key.
 pub fn verify_ecdsa(
 	key: &CandidateKey,
-	message: &[u8],
+	cross_chain_pub_key: &CrossChainPublicKeyBytes,
 ) -> Result<ecdsa::Public, RegistrationInvalidReason> {
-	verify_proof_of_possession::<ecdsa::Pair>(key, message)
+	verify_proof_of_possession::<ecdsa::Pair>(key, cross_chain_pub_key)
 }
 
+/// Verifies a key's proof of possession over its own message in the node of
+/// `cross_chain_pub_key` (rule 21, Signature).
 fn verify_proof_of_possession<P>(
 	key: &CandidateKey,
-	message: &[u8],
+	cross_chain_pub_key: &CrossChainPublicKeyBytes,
 ) -> Result<P::Public, RegistrationInvalidReason>
 where
 	P: ProofOfPossessionVerifier,
@@ -113,17 +115,19 @@ where
 	let proof = P::ProofOfPossession::from_slice(key.proof.as_slice())
 		.map_err(|_| RegistrationInvalidReason::InvalidKeyProof(key.id))?;
 
-	if P::verify_proof_of_possession(message, &proof, &public) {
+	let message = SessionKeyMessage::new(*cross_chain_pub_key, key.id).to_signed_bytes();
+	if P::verify_proof_of_possession(&message, &proof, &public) {
 		Ok(public)
 	} else {
 		Err(RegistrationInvalidReason::InvalidKeyProof(key.id))
 	}
 }
 
-/// Verifies the registrant's signature over the registration message.
+/// Verifies the registrant's `crch_signature` over its
+/// [`CrossChainKeyMessage`](midnight_primitives_candidate_registrations::CrossChainKeyMessage).
 ///
-/// The cross-chain key needs no session-key arm: this signature over the same
-/// message already proves possession of it.
+/// The cross-chain key needs no session-key arm: this signature already
+/// proves possession of it.
 pub fn verify_cross_chain_signature(
 	public_key: &CrossChainPublicKeyBytes,
 	signature: &CrossChainSignatureBytes,
