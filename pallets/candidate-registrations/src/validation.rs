@@ -51,9 +51,6 @@ pub fn check_canonical_keys(keys: &CandidateKeys) -> Result<(), RegistrationInva
 }
 
 /// Phase A. Free: every session key type is present.
-///
-/// Run before the unknown-key-type check so an operator who forgot a key is
-/// told that, rather than being told about an unrelated extra one.
 pub fn check_session_keys_present(
 	keys: &CandidateKeys,
 	session_key_types: &[KeyTypeId],
@@ -61,23 +58,6 @@ pub fn check_session_keys_present(
 	for session_key_type in session_key_types {
 		if !keys.iter().any(|key| key.id == session_key_type.0) {
 			return Err(RegistrationInvalidReason::MissingKeyProof(session_key_type.0));
-		}
-	}
-	Ok(())
-}
-
-/// Phase A. Free: the datum carries nothing but session keys.
-///
-/// A key the runtime has no use for is also one it cannot verify, so carrying
-/// it is rejected rather than ignored — otherwise a registration could be
-/// padded with unchecked material that later means something.
-pub fn check_no_unknown_key_types(
-	keys: &CandidateKeys,
-	session_key_types: &[KeyTypeId],
-) -> Result<(), RegistrationInvalidReason> {
-	for key in keys.iter() {
-		if !session_key_types.iter().any(|known| known.0 == key.id) {
-			return Err(RegistrationInvalidReason::UnknownKeyType(key.id));
 		}
 	}
 	Ok(())
