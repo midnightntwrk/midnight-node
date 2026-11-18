@@ -403,22 +403,26 @@ fn a_missing_required_key_proof_is_named() {
 }
 
 #[test]
-fn a_key_type_the_runtime_cannot_verify_is_named() {
+fn a_key_type_the_runtime_does_not_define_is_ignored() {
+	// MIP rule 13: a name Midnight does not define is ignored, so a
+	// registration can already carry a key a later runtime will require.
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(5);
 		let mut keys = operator.candidate_keys();
-		// `zzzz` sorts last, so the list stays canonical.
-		keys.push((KeyMaterial::Sr25519(operator.aura.clone()), *b"zzzz"));
+		// `zzzz` sorts last, so the list stays canonical. Its proof is not
+		// checked: the runtime has no verifier for a type it does not define.
+		keys.push((KeyMaterial::Raw(vec![0x5a; 40]), *b"zzzz"));
 
 		assert_ok!(apply(vec![observed(
 			operator.register_with_keys(keys),
 			CardanoTxPosition::new(10, 0)
 		)]));
 
-		assert_eq!(
-			state_of(operator.pool_id()),
-			RegistrationState::Invalid(RegistrationInvalidReason::UnknownKeyType(*b"zzzz"))
-		);
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
+		// Only the keys the runtime defines were bound.
+		let aura = operator.aura.public().to_raw_vec();
+		assert_eq!(owner_of(AURA.0, &aura), Some(operator.account_id()));
+		assert_eq!(owner_of(*b"zzzz", &[0x5a; 40]), None);
 	});
 }
 

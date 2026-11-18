@@ -759,9 +759,17 @@ pub mod pallet {
 			// Phase A — free. No crypto, no state read, no state change.
 			validation::check_canonical_keys(&datum.keys)?;
 
-			let session_key_types = KeysOf::<T>::key_ids();
-			validation::check_session_keys_present(&datum.keys, session_key_types)?;
-			validation::check_no_unknown_key_types(&datum.keys, session_key_types)?;
+			// A key of a type this runtime does not define is ignored, not
+			// rejected (MIP rule 13, Datum validation), so a registration can
+			// carry a key a later runtime will require. It is not verified,
+			// only covered by the other keys' proofs through the message.
+			//
+			// A registration is admitted once, when it is applied, and never
+			// re-read. One admitted by a runtime that does not yet define a key
+			// type has ignored that key for good: once a runtime that requires
+			// it is in force, the pool must post an Update to be admitted with
+			// it.
+			validation::check_session_keys_present(&datum.keys, KeysOf::<T>::key_ids())?;
 
 			// Phase B — one proof of possession per key, plus one ECDSA
 			// verification, over messages rebuilt here from canonical form

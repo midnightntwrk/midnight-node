@@ -35,8 +35,9 @@ pub const MAX_KEY_LENGTH: u32 = 64;
 /// ed25519, 65 for a recoverable ECDSA signature.
 pub const MAX_KEY_PROOF_LENGTH: u32 = 96;
 
-/// Most keys one registration may carry. A registration proves one key per key
-/// type the runtime knows about, so this only has to stay ahead of `SessionKeys`.
+/// Most keys one registration may carry: one per key type the runtime defines,
+/// plus room for types a later runtime will define, which are carried but
+/// ignored until then (MIP rule 13). A node with more is malformed.
 pub const MAX_KEYS_PER_REGISTRATION: u32 = 16;
 
 /// Compressed secp256k1 public key.
@@ -348,8 +349,6 @@ pub enum RegistrationInvalidReason {
 	NonCanonicalKeys,
 	/// One of the runtime's session key types was absent from `keys`.
 	MissingKeyProof(KeyTypeIdBytes),
-	/// `keys` carried a key type the runtime cannot verify.
-	UnknownKeyType(KeyTypeIdBytes),
 	/// A key's proof of possession did not verify against it.
 	InvalidKeyProof(KeyTypeIdBytes),
 	/// `cross_chain_signature` did not verify against `cross_chain_pub_key`.
