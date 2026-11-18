@@ -46,7 +46,8 @@ use cardano_serialization_lib::{PlutusData, PlutusList, PlutusMap};
 use midnight_primitives_candidate_registrations::{
 	CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey, CandidateKeys,
 	CrossChainPublicKeyBytes, CrossChainSignatureBytes, KeyTypeIdBytes, MAX_KEY_LENGTH,
-	MAX_KEY_PROOF_LENGTH, MAX_KEYS_PER_REGISTRATION, RegistrationDatum,
+	MAX_KEY_PROOF_LENGTH, MAX_KEYS_PER_REGISTRATION, REWARD_ADDRESS_LEN, RegistrationDatum,
+	RewardAddressBytes,
 };
 use sidechain_domain::MainchainKeyHash;
 
@@ -80,7 +81,7 @@ pub enum Node {
 	/// A permissioned candidate's `crch`, reserved at initialization.
 	Reserved,
 	/// An active `Registration`.
-	Active(ActiveNode),
+	Active(Box<ActiveNode>),
 	/// A deactivated `Registration`: only its `crch` is left.
 	Inactive {
 		/// The node's `crch`, as it appears on chain.
@@ -143,6 +144,18 @@ pub enum RegistrationDecodeError {
 		/// How long it was.
 		found: usize,
 	},
+	/// An active node's `reward_address` is not 32 bytes.
+	#[error("registration reward_address is {found} bytes, expected {REWARD_ADDRESS_LEN}")]
+	WrongRewardAddressLength {
+		/// How long it was.
+		found: usize,
+	},
+	/// An active node's `fixed_cost` is not an integer.
+	#[error("registration fixed_cost is not an integer")]
+	FixedCostNotAnInteger,
+	/// An active node's `fixed_cost` is negative.
+	#[error("registration fixed_cost {0} is negative")]
+	NegativeFixedCost(String),
 }
 
 /// Decodes the redeemer of the validator's withdrawal.
@@ -199,35 +212,58 @@ fn decode_registration(fields: &[PlutusData]) -> Result<Node, RegistrationDecode
 			.map_err(|_| RegistrationDecodeError::WrongPoolIdLength { found })?,
 	);
 
-	let registration = registrant_fields(
-		pool_id,
-		&crch,
-		&bytes(&fields[6], "crch_signature")?,
-		&fields[7],
-		&fields[8],
+	let reward_address = bytes(&fields[9], "reward_address")?;
+	let found = reward_address.len();
+	let reward_address = RewardAddressBytes(
+		reward_address
+			.try_into()
+			.map_err(|_| RegistrationDecodeError::WrongRewardAddressLength { found })?,
 	);
 
-	Ok(Node::Active(ActiveNode { pool_id, crch, registration }))
+	// The validator refuses a negative fixed cost, so one here is the
+	// contract's to explain. It does not cap it: rule 9's 2^128 − 1 is the
+	// MIP's, so one above it is the registrant's to get wrong.
+	let fixed_cost = fields[10]
+		.as_integer()
+		.ok_or(RegistrationDecodeError::FixedCostNotAnInteger)?
+		.to_str();
+	if fixed_cost.starts_with('-') {
+		return Err(RegistrationDecodeError::NegativeFixedCost(fixed_cost));
+	}
+	let fixed_cost = fixed_cost.parse::<u128>().ok();
+
+	let registration =
+		registrant_fields(&crch, &bytes(&fields[6], "crch_signature")?, &fields[7], &fields[8])
+			.and_then(|(cross_chain_pub_key, cross_chain_signature, keys)| {
+				Some(RegistrationDatum {
+					pool_id,
+					cross_chain_pub_key,
+					cross_chain_signature,
+					keys,
+					reward_address,
+					fixed_cost: fixed_cost?,
+				})
+			});
+
+	Ok(Node::Active(Box::new(ActiveNode { pool_id, crch, registration })))
 }
 
 /// The fields the validator leaves to the registrant, or `None` when they are
 /// not in a shape Midnight reads.
 fn registrant_fields(
-	pool_id: MainchainKeyHash,
 	crch: &[u8],
 	crch_signature: &[u8],
 	keys: &PlutusData,
 	signatures: &PlutusData,
-) -> Option<RegistrationDatum> {
+) -> Option<(CrossChainPublicKeyBytes, CrossChainSignatureBytes, CandidateKeys)> {
 	let cross_chain_pub_key: [u8; CROSS_CHAIN_PUBLIC_KEY_LEN] = crch.try_into().ok()?;
 	let cross_chain_signature: [u8; CROSS_CHAIN_SIGNATURE_LEN] = crch_signature.try_into().ok()?;
 
-	Some(RegistrationDatum {
-		pool_id,
-		cross_chain_pub_key: CrossChainPublicKeyBytes(cross_chain_pub_key),
-		cross_chain_signature: CrossChainSignatureBytes(cross_chain_signature),
-		keys: candidate_keys(&keys.as_map()?, &signatures.as_map()?)?,
-	})
+	Some((
+		CrossChainPublicKeyBytes(cross_chain_pub_key),
+		CrossChainSignatureBytes(cross_chain_signature),
+		candidate_keys(&keys.as_map()?, &signatures.as_map()?)?,
+	))
 }
 
 /// Joins `keys` and `signatures` by key type id, in the order of `keys`.
@@ -373,8 +409,8 @@ pub(crate) mod encode {
 			byte_string(&datum.cross_chain_signature.0),
 			map(&keys),
 			map(&signatures),
-			byte_string(&[0x0f; 32]),
-			PlutusData::new_integer(&BigInt::from_str("340000000").unwrap()),
+			byte_string(&datum.reward_address.0),
+			PlutusData::new_integer(&BigInt::from_str(&datum.fixed_cost.to_string()).unwrap()),
 			map(&[]),
 		]
 	}
@@ -433,6 +469,8 @@ mod tests {
 			cross_chain_pub_key: CrossChainPublicKeyBytes([3; CROSS_CHAIN_PUBLIC_KEY_LEN]),
 			cross_chain_signature: CrossChainSignatureBytes([4; CROSS_CHAIN_SIGNATURE_LEN]),
 			keys: keys.try_into().unwrap(),
+			reward_address: RewardAddressBytes([0x0f; 32]),
+			fixed_cost: 340_000_000,
 		}
 	}
 
@@ -455,11 +493,11 @@ mod tests {
 		let datum = registration(vec![key(*b"aura", 7), key(*b"gran", 8), key(*b"beef", 9)]);
 		assert_eq!(
 			decode_node(&active(&datum)),
-			Ok(Node::Active(ActiveNode {
+			Ok(Node::Active(Box::new(ActiveNode {
 				pool_id: datum.pool_id,
 				crch: datum.cross_chain_pub_key.0.to_vec(),
 				registration: Some(datum),
-			}))
+			})))
 		);
 	}
 
@@ -562,6 +600,46 @@ mod tests {
 		let keys: Vec<(&[u8], &[u8])> = ids.iter().map(|id| (&id[..], &[0u8; 32][..])).collect();
 
 		assert_eq!(decoded_registration(&with_field(7, map(&keys))), None);
+	}
+
+	fn integer(value: &str) -> PlutusData {
+		PlutusData::new_integer(&cardano_serialization_lib::BigInt::from_str(value).unwrap())
+	}
+
+	#[test]
+	fn decodes_the_pool_terms() {
+		let mut datum = registration(vec![key(*b"gran", 7)]);
+		datum.reward_address = RewardAddressBytes([0x2b; 32]);
+		datum.fixed_cost = u128::MAX;
+		assert_eq!(decoded_registration(&active(&datum)), Some(datum));
+	}
+
+	#[test]
+	fn a_fixed_cost_above_u128_is_malformed() {
+		// MIP rule 9 caps fixed_cost at 2^128 − 1, but the validator does not
+		// check that cap, so a larger one is the registrant's to get wrong.
+		let above = format!("{}0", u128::MAX); // ten times the cap
+		assert_eq!(decoded_registration(&with_field(10, integer(&above))), None);
+	}
+
+	#[test]
+	fn what_the_contract_guarantees_of_the_pool_terms_is_an_error() {
+		// The validator checks the reward address's length and a non-negative
+		// fixed cost (rule 9, Nodes).
+		for (length, found) in [(31, 31), (33, 33)] {
+			assert_eq!(
+				decode_node(&with_field(9, byte_string(&vec![0; length]))),
+				Err(RegistrationDecodeError::WrongRewardAddressLength { found })
+			);
+		}
+		assert_eq!(
+			decode_node(&with_field(10, integer("-1"))),
+			Err(RegistrationDecodeError::NegativeFixedCost("-1".into()))
+		);
+		assert_eq!(
+			decode_node(&with_field(10, byte_string(b"1"))),
+			Err(RegistrationDecodeError::FixedCostNotAnInteger)
+		);
 	}
 
 	#[test]

@@ -24,7 +24,7 @@
 use super::*;
 use midnight_primitives_candidate_registrations::{
 	CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey, CrossChainPublicKeyBytes,
-	CrossChainSignatureBytes, RegistrationDatum, RegistrationNode,
+	CrossChainSignatureBytes, RegistrationDatum, RegistrationNode, RewardAddressBytes,
 };
 use sqlx::PgPool;
 
@@ -78,6 +78,8 @@ fn datum(pool_byte: u8, crch_byte: u8, keys: Vec<CandidateKey>) -> RegistrationD
 		cross_chain_pub_key: CrossChainPublicKeyBytes([crch_byte; CROSS_CHAIN_PUBLIC_KEY_LEN]),
 		cross_chain_signature: CrossChainSignatureBytes([0x44; CROSS_CHAIN_SIGNATURE_LEN]),
 		keys: keys.try_into().unwrap(),
+		reward_address: RewardAddressBytes([0x0f; 32]),
+		fixed_cost: 340_000_000,
 	}
 }
 

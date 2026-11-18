@@ -325,7 +325,7 @@ fn registration_event(
 }
 
 /// The node a Create or an Update left, as the runtime admits it.
-fn registration_node(node: ActiveNode) -> Result<RegistrationNode, String> {
+fn registration_node(node: Box<ActiveNode>) -> Result<RegistrationNode, String> {
 	Ok(match node.registration {
 		Some(datum) => RegistrationNode::Readable(datum),
 		None => RegistrationNode::Malformed { pool_id: node.pool_id, crch: crch(node.crch)? },
