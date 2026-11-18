@@ -5,13 +5,12 @@
 -- datums that do not decode.
 --
 -- By design the validator and the token's minting policy are one script, so
--- addr_test1wzs6…gwml (script hash a1…a1) is where tokens of policy a1…a1 are,
--- and every transaction there withdraws from stake credential a1…a1 with its
--- RegistrationAction as the redeemer. addr_test1wzet…unz (b2…b2) is another
--- validator of the same kind.
+-- addr_test1wzs6…gwml (script hash a1…a1) is where tokens of policy a1…a1 are.
+-- addr_test1wzet…unz (b2…b2) is another validator of the same kind.
 --
 -- A transaction's position is (block_no, tx.block_index); its output 0 is the
--- node the action is about, and later outputs at the address are anchors.
+-- node the transaction is about, and later outputs at the address are anchors.
+-- Only that node's datum is read.
 
 INSERT INTO multi_asset ( id , policy , name , fingerprint )
 VALUES
@@ -81,26 +80,3 @@ VALUES
     ( 3008 , 1 , 2008 , 1 ),
     ( 3009 , 1 , 2009 , 1 );
 
--- The withdrawal every transaction at a set makes, its redeemer the action.
--- 1002 has none: the token at another address is not a set's transaction.
-INSERT INTO redeemer_data ( id , hash , tx_id , value )
-VALUES
-    ( 5000 , decode('0000000000000000000000000000000000000000000000000000000000000000','hex') , 1000 , '{"constructor":2,"fields":[]}' ),
-    ( 5001 , decode('0101010101010101010101010101010101010101010101010101010101010101','hex') , 1009 , '{"constructor":2,"fields":[]}' ),
-    ( 5002 , decode('0202020202020202020202020202020202020202020202020202020202020202','hex') , 1003 , '{"constructor":4,"fields":[]}' ),
-    ( 5003 , decode('0303030303030303030303030303030303030303030303030303030303030303','hex') , 1004 , '{"constructor":2,"fields":[]}' ),
-    ( 5004 , decode('0404040404040404040404040404040404040404040404040404040404040404','hex') , 1005 , '{"constructor":3,"fields":[]}' ),
-    ( 5005 , decode('0505050505050505050505050505050505050505050505050505050505050505','hex') , 1006 , '{"constructor":2,"fields":[]}' ),
-    ( 5006 , decode('0606060606060606060606060606060606060606060606060606060606060606','hex') , 1007 , '{"constructor":2,"fields":[]}' ),
-    ( 5007 , decode('0707070707070707070707070707070707070707070707070707070707070707','hex') , 1008 , '{"constructor":2,"fields":[]}' );
-
-INSERT INTO redeemer ( id , tx_id , unit_mem , unit_steps , fee , purpose , index , script_hash , redeemer_data_id )
-VALUES
-    ( 6000 , 1000 , 0 , 0 , 0 , 'reward' , 0 , decode('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1','hex') , 5000 ),
-    ( 6001 , 1009 , 0 , 0 , 0 , 'reward' , 0 , decode('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1','hex') , 5001 ),
-    ( 6002 , 1003 , 0 , 0 , 0 , 'reward' , 0 , decode('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1','hex') , 5002 ),
-    ( 6003 , 1004 , 0 , 0 , 0 , 'reward' , 0 , decode('b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2','hex') , 5003 ),
-    ( 6004 , 1005 , 0 , 0 , 0 , 'reward' , 0 , decode('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1','hex') , 5004 ),
-    ( 6005 , 1006 , 0 , 0 , 0 , 'reward' , 0 , decode('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1','hex') , 5005 ),
-    ( 6006 , 1007 , 0 , 0 , 0 , 'reward' , 0 , decode('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1','hex') , 5006 ),
-    ( 6007 , 1008 , 0 , 0 , 0 , 'reward' , 0 , decode('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1','hex') , 5007 );

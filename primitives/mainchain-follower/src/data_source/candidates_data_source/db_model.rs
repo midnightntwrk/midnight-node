@@ -205,7 +205,7 @@ async fn index_exists(pool: &Pool<Postgres>, index_name: &str) -> Result<bool, s
 
 /// One transaction at the NIGHT registration set, as the registrations query
 /// returns it: its first output at the validator address that carries the
-/// set's token, with what is needed to tell what the transaction did.
+/// set's token.
 #[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
 pub(crate) struct RegistrationDepositRow {
 	pub block_no: BlockNumber,
@@ -217,11 +217,6 @@ pub(crate) struct RegistrationDepositRow {
 	/// reads but does not decode.
 	#[sqlx(try_from = "DbDatumIfValid")]
 	pub datum: Option<DbDatum>,
-	/// The redeemer of the transaction's withdrawal from the validator's stake
-	/// credential: the `RegistrationAction`. `None` when there is none, or it
-	/// cannot be read.
-	#[sqlx(try_from = "DbDatumIfValid")]
-	pub action: Option<DbDatum>,
 }
 
 impl RegistrationDepositRow {
@@ -237,17 +232,13 @@ impl RegistrationDepositRow {
 ///
 /// Only outputs carrying a token of `registration_policy_id` are returned. The
 /// validator address is permissionless, so the token is what separates a node
-/// of the registration set from anything anyone chose to leave there. By design
-/// the validator and the token's minting policy are one script, so
-/// `registration_policy_id` is also the hash of the stake credential every
-/// transaction at the set withdraws from, whose redeemer names what the
-/// transaction did.
+/// of the registration set from anything anyone chose to leave there.
 ///
 /// `DISTINCT ON` holds one transaction to one row, which the cursor's
 /// granularity assumes: a transaction at the set may leave several nodes there
 /// (the anchors of a `Create` or `Deactivate`, the nodes of `Init`). Ordering by
 /// `tx_out.index` picks its first output there, which the validator fixes as
-/// the node the action is about.
+/// the node the transaction is about (rule 10, Changes).
 ///
 /// Transactions that failed phase-2 validation are left out: they created no
 /// outputs.
@@ -264,14 +255,7 @@ pub(crate) async fn get_registration_deposits(
 			tx.block_index     AS tx_index_in_block,
 			tx.hash            AS utxo_tx_hash,
 			tx_out.index       AS utxo_index,
-			datum.value        AS datum,
-			(SELECT redeemer_data.value
-				FROM redeemer
-				INNER JOIN redeemer_data ON redeemer_data.id = redeemer.redeemer_data_id
-				WHERE redeemer.tx_id = tx.id
-					AND redeemer.purpose = 'reward'
-					AND redeemer.script_hash = $2
-				LIMIT 1)       AS action
+			datum.value        AS datum
 		FROM tx_out
 		INNER JOIN tx                  ON tx.id = tx_out.tx_id
 		INNER JOIN block               ON block.id = tx.block_id

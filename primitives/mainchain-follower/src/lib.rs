@@ -101,8 +101,8 @@ pub mod inherent_provider {
 		/// is permissionless and anyone can leave anything there. By design the
 		/// validator and the token's minting policy are one script, so the
 		/// policy id is the script hash in `validator_address`, which must be
-		/// an enterprise script address. The redeemer of the withdrawal every
-		/// transaction at the set makes says what the transaction did.
+		/// an enterprise script address. What a transaction did is read from
+		/// the datum of its first output there alone (MIP rule 12).
 		///
 		/// The returned
 		/// [`next_position`](midnight_primitives_candidate_registrations::RegistrationsObservation::next_position)
