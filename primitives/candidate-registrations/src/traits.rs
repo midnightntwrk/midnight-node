@@ -62,8 +62,9 @@ pub trait SessionKeyAuthority<AccountId> {
 		+ TypeInfo
 		+ MaxEncodedLen;
 
-	/// Checks every session key's proof of possession over `message` and
-	/// assembles them.
+	/// Checks every session key's proof of possession, each over its own
+	/// [`SessionKeyMessage`](crate::SessionKeyMessage) in the node of
+	/// `cross_chain_pub_key`, and assembles them.
 	///
 	/// Reports [`RegistrationInvalidReason::MissingKeyProof`] for a session
 	/// key type `keys` does not carry and
@@ -72,7 +73,7 @@ pub trait SessionKeyAuthority<AccountId> {
 	/// business, not this function's; it may ignore them.
 	fn verify_and_assemble(
 		keys: &CandidateKeys,
-		message: &[u8],
+		cross_chain_pub_key: &CrossChainPublicKeyBytes,
 	) -> Result<Self::Keys, RegistrationInvalidReason>;
 
 	/// The account `pallet_session` holds a session key for, if any.

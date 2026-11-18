@@ -132,13 +132,13 @@ impl SessionKeyAuthority<AccountId> for MockSessionKeyAuthority {
 
 	fn verify_and_assemble(
 		keys: &CandidateKeys,
-		message: &[u8],
+		cross_chain_pub_key: &CrossChainPublicKeyBytes,
 	) -> Result<Self::Keys, RegistrationInvalidReason> {
 		Ok(MockSessionKeys {
-			aura: verify_sr25519(find_key(keys, AURA)?, message)?,
-			babe: verify_sr25519(find_key(keys, BABE)?, message)?,
-			grandpa: verify_ed25519(find_key(keys, GRANDPA)?, message)?,
-			beefy: verify_ecdsa(find_key(keys, BEEFY)?, message)?,
+			aura: verify_sr25519(find_key(keys, AURA)?, cross_chain_pub_key)?,
+			babe: verify_sr25519(find_key(keys, BABE)?, cross_chain_pub_key)?,
+			grandpa: verify_ed25519(find_key(keys, GRANDPA)?, cross_chain_pub_key)?,
+			beefy: verify_ecdsa(find_key(keys, BEEFY)?, cross_chain_pub_key)?,
 		})
 	}
 
@@ -167,6 +167,10 @@ pub fn genesis_config() -> CandidateRegistrationsGenesis {
 	}
 }
 
+/// The genesis block hash of the mock chain, as `frame_system` holds it from
+/// block 1 on. Registrations sign it into `crch_signature`.
+pub const GENESIS_HASH: sp_core::H256 = sp_core::H256::repeat_byte(0x9e);
+
 pub fn new_test_ext() -> sp_io::TestExternalities {
 	let mut storage = frame_system::GenesisConfig::<Test>::default().build_storage().unwrap();
 
@@ -178,6 +182,9 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
 	.unwrap();
 
 	let mut ext = sp_io::TestExternalities::from(storage);
-	ext.execute_with(|| System::set_block_number(1));
+	ext.execute_with(|| {
+		System::set_block_number(1);
+		frame_system::BlockHash::<Test>::insert(0, GENESIS_HASH);
+	});
 	ext
 }

@@ -24,8 +24,8 @@ use sqlx::PgPool;
 
 use db_sync_sqlx::{Address, Asset, BlockNumber, EpochNumber};
 use midnight_primitives_candidate_registrations::{
-	CardanoTxPosition, CrchBytes, MAX_CRCH_LENGTH, ObservedRegistration, RegistrationEvent,
-	RegistrationNode, RegistrationsObservation,
+	CardanoTxPosition, CrchHash, ObservedRegistration, RegistrationEvent, RegistrationNode,
+	RegistrationsObservation,
 };
 use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
 use registration_datum::{ActiveNode, Node, decode_node};
@@ -305,29 +305,28 @@ fn registration_event(
 		// `Init` leaves the Head first; a Reserved node is a permissioned
 		// candidate's crch, which Midnight does not read.
 		Node::Head | Node::Reserved => Ok(None),
-		Node::Active(node) => Ok(Some(RegistrationEvent::Registered(registration_node(node)?))),
+		Node::Active(node) => Ok(Some(RegistrationEvent::Registered(registration_node(node)))),
 		// The deactivated node keeps only its crch, which is unique across the
 		// set; the runtime knows which pool registered it.
 		Node::Inactive { crch: deactivated } => {
-			Ok(Some(RegistrationEvent::Deactivated { crch: crch(deactivated)? }))
+			Ok(Some(RegistrationEvent::Deactivated { crch_hash: CrchHash::of(&deactivated) }))
 		},
 	}
 }
 
 /// The node a Create or an Update left, as the runtime admits it.
-fn registration_node(node: Box<ActiveNode>) -> Result<RegistrationNode, String> {
-	Ok(match node.registration {
+///
+/// `crch` may be any length that fits a node (MIP rule 9, Nodes); the runtime
+/// keeps its hash, so a key Midnight cannot read is recorded against its pool
+/// like any other malformed node.
+fn registration_node(node: Box<ActiveNode>) -> RegistrationNode {
+	match node.registration {
 		Some(datum) => RegistrationNode::Readable(datum),
-		None => RegistrationNode::Malformed { pool_id: node.pool_id, crch: crch(node.crch)? },
-	})
-}
-
-/// A node's crch, bounded as the runtime indexes it. The validator fixes its
-/// length well inside the bound, so one beyond it is not the contract's data.
-fn crch(bytes: Vec<u8>) -> Result<CrchBytes, String> {
-	let found = bytes.len();
-	CrchBytes::try_from(bytes)
-		.map_err(|_| format!("crch is {found} bytes, at most {MAX_CRCH_LENGTH} expected"))
+		None => RegistrationNode::Malformed {
+			pool_id: node.pool_id,
+			crch_hash: CrchHash::of(&node.crch),
+		},
+	}
 }
 
 impl CandidatesDataSourceImpl {

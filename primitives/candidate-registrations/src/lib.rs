@@ -25,7 +25,7 @@
 //! validity and maintains the registration set.
 //!
 //! What lives here is only what both sides must agree on: the event, the
-//! message its signatures cover, the cursor, and the inherent carrying them.
+//! messages its signatures cover, the cursor, and the inherent carrying them.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -42,7 +42,7 @@ pub mod message;
 pub mod traits;
 pub mod types;
 
-pub use message::{CrossChainKeyMessage, RegistrationMessage};
+pub use message::{CrossChainKeyMessage, SessionKeyMessage};
 pub use traits::{CrossChainAccount, SessionKeyAuthority};
 pub use types::*;
 

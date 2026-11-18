@@ -102,7 +102,7 @@ fn pool_b_inactivates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(101, 3),
 		utxo: utxo(0xeb, 0),
-		event: RegistrationEvent::Deactivated { crch: vec![0x3b; 33].try_into().unwrap() },
+		event: RegistrationEvent::Deactivated { crch_hash: CrchHash::of(&[0x3b; 33]) },
 	}
 }
 
@@ -573,7 +573,7 @@ mod interpretation {
 			observed.registrations[0].event,
 			RegistrationEvent::Registered(RegistrationNode::Malformed {
 				pool_id: MainchainKeyHash([1; 28]),
-				crch: pool(1).crch()
+				crch_hash: pool(1).crch_hash()
 			})
 		);
 	}
@@ -586,14 +586,15 @@ mod interpretation {
 
 		assert_eq!(
 			observed.registrations[0].event,
-			RegistrationEvent::Deactivated { crch: deactivated.crch() }
+			RegistrationEvent::Deactivated { crch_hash: deactivated.crch_hash() }
 		);
 	}
 
 	#[test]
 	fn a_malformed_registration_keeps_its_crch_for_deactivation() {
-		// The validator only fixes crch's length, and Midnight expects another
-		// one: the registration is malformed, but still deactivatable.
+		// Midnight reads a 33-byte crch; the validator takes any length, so a
+		// crch of another one makes the registration malformed, but still
+		// deactivatable.
 		let mut fields = encode::registration_fields(&pool(1));
 		fields[1] = encode::byte_string(&[7; 32]);
 
@@ -603,8 +604,33 @@ mod interpretation {
 			observed.registrations[0].event,
 			RegistrationEvent::Registered(RegistrationNode::Malformed {
 				pool_id: MainchainKeyHash([1; 28]),
-				crch: vec![7; 32].try_into().unwrap()
+				crch_hash: CrchHash::of(&[7; 32])
 			})
+		);
+	}
+
+	#[test]
+	fn a_crch_of_any_length_neither_stalls_registration_nor_deactivation() {
+		// MIP rule 9: the contract bounds only the whole datum
+		// (NODE_DATUM_MAX), not crch. A long one is the registrant's error.
+		let long_crch = vec![7; 4_000];
+		let mut fields = encode::registration_fields(&pool(1));
+		fields[1] = encode::byte_string(&long_crch);
+
+		let observed = assemble(
+			vec![row(0, encode::constr(2, &fields)), row(1, encode::inactive(&long_crch))],
+			NO_LIMIT,
+		);
+
+		assert_eq!(
+			observed.registrations.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
+			vec![
+				RegistrationEvent::Registered(RegistrationNode::Malformed {
+					pool_id: MainchainKeyHash([1; 28]),
+					crch_hash: CrchHash::of(&long_crch),
+				}),
+				RegistrationEvent::Deactivated { crch_hash: CrchHash::of(&long_crch) },
+			]
 		);
 	}
 }
