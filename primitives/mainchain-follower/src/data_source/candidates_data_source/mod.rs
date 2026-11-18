@@ -302,9 +302,9 @@ fn registration_event(
 ) -> Result<Option<RegistrationEvent>, String> {
 	let datum = row.datum.as_ref().ok_or("output 0 has no readable datum")?;
 	match decode_node(&datum.0).map_err(|e| e.to_string())? {
-		// `Init` leaves the Head first; a Reserved node is a permissioned
-		// candidate's crch, which Midnight does not read.
-		Node::Head | Node::Reserved => Ok(None),
+		// `Init` leaves the Reserved nodes first, then the Tail; a Reserved
+		// node is a permissioned candidate's crch, which Midnight does not read.
+		Node::Tail | Node::Reserved => Ok(None),
 		Node::Active(node) => Ok(Some(RegistrationEvent::Registered(registration_node(node)))),
 		// The deactivated node keeps only its crch, which is unique across the
 		// set; the runtime knows which pool registered it.

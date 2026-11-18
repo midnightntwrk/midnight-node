@@ -17,14 +17,14 @@
 //! midnight-reserve-contracts. A node's datum:
 //!
 //! ```text
-//! Constr 0 [ next_crch, next_pool ]                         -- Head
-//! Constr 1 [ crch, next_crch ]                              -- Reserved
-//! Constr 2 [ active: Bool, crch, next_crch, pool_id, next_pool, owner,
+//! Constr 0 [ prev_crch, prev_pool ]                         -- Tail
+//! Constr 1 [ crch, prev_crch ]                              -- Reserved
+//! Constr 2 [ active: Bool, crch, prev_crch, pool_id, prev_pool, owner,
 //!            crch_signature, keys: Map, signatures: Map,
 //!            reward_address, fixed_cost, attributes: Map ]  -- Registration
 //! ```
 //!
-//! The datum alone says what Midnight needs (MIP rule 12): a `Head` or a
+//! The datum alone says what Midnight needs (MIP rule 12): a `Tail` or a
 //! `Reserved` node is not a registration, an active `Registration` is the
 //! pool's registration, and an inactive one is a deactivated registration.
 //!
@@ -61,8 +61,8 @@ const POOL_ID_LEN: usize = 28;
 /// A node of the registration set, as far as Midnight reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Node {
-	/// The list heads.
-	Head,
+	/// The last node of both lists.
+	Tail,
 	/// A permissioned candidate's `crch`, reserved at initialization.
 	Reserved,
 	/// An active `Registration`.
@@ -148,8 +148,8 @@ pub fn decode_node(data: &PlutusData) -> Result<Node, RegistrationDecodeError> {
 	let (alternative, fields) = constructor(data, "registration node")?;
 	match alternative {
 		0 => {
-			expect_fields("Head node", &fields, 2)?;
-			Ok(Node::Head)
+			expect_fields("Tail node", &fields, 2)?;
+			Ok(Node::Tail)
 		},
 		1 => {
 			expect_fields("Reserved node", &fields, 2)?;
@@ -403,7 +403,7 @@ pub(crate) mod encode {
 		)
 	}
 
-	pub(crate) fn head() -> PlutusData {
+	pub(crate) fn tail() -> PlutusData {
 		constr(0, &[byte_string(b""), byte_string(b"")])
 	}
 
@@ -469,8 +469,8 @@ mod tests {
 	}
 
 	#[test]
-	fn decodes_the_head_and_reserved_nodes() {
-		assert_eq!(decode_node(&head()), Ok(Node::Head));
+	fn decodes_the_tail_and_reserved_nodes() {
+		assert_eq!(decode_node(&tail()), Ok(Node::Tail));
 		assert_eq!(decode_node(&reserved(&[3; 33])), Ok(Node::Reserved));
 	}
 

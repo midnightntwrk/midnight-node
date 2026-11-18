@@ -20,7 +20,7 @@
 //! ## Specification
 //!
 //! Implemented against the NIGHT Staking on Cardano MIP at
-//! <https://github.com/midnightntwrk/midnight-improvement-proposals/blob/31c4deddf56b6acc6ccd88f7ddbf56fcf9550a94/mips/mip-xxxx-night-staking-on-cardano.md>.
+//! <https://github.com/midnightntwrk/midnight-improvement-proposals/blob/ab25a20dc01cfab0ee39013b06234b3cc077d155/mips/mip-xxxx-night-staking-on-cardano.md>.
 //! Rule numbers in this crate ("rule 20", …) refer to that revision. When the
 //! MIP changes, diff it against this revision to find what to update here.
 //!

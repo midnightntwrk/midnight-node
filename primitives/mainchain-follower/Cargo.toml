@@ -24,6 +24,8 @@ sqlx = { version = "0.8.5",  optional = true,  default-features = false, feature
 db-sync-sqlx = { workspace = true, optional = true }
 log.workspace = true
 prometheus-endpoint = { workspace = true, optional = true }
+itertools = { workspace = true, optional = true }
+rand = { workspace = true }
 authority-selection-inherents = { workspace = true, features = ["std"], optional = true }
 partner-chains-plutus-data = { workspace = true, optional = true }
 figment = { workspace = true, optional = true }
@@ -32,6 +34,7 @@ serde = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["full"], optional = true }
 
 [dev-dependencies]
+testcontainers = { workspace = true, features = ["watchdog"] }
 tokio = { workspace = true, features = ["full"]}
 
 [features]
@@ -55,6 +58,9 @@ std = [
     "db-sync-sqlx",
     "log/std",
     "prometheus-endpoint",
+    "itertools",
+    "rand/std",
+    "rand/thread_rng",
     "authority-selection-inherents",
     "partner-chains-plutus-data",
     "figment",

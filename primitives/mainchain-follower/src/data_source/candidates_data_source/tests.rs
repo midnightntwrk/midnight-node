@@ -83,7 +83,7 @@ fn datum(pool_byte: u8, crch_byte: u8, keys: Vec<CandidateKey>) -> RegistrationD
 	}
 }
 
-/// `Create`, whose anchor — the Head, at output 1 — is not an event.
+/// `Create`, whose anchor — the Tail, at output 1 — is not an event.
 fn pool_a_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(100, 0),
@@ -543,7 +543,7 @@ mod interpretation {
 	#[test]
 	fn init_is_not_an_event_but_the_cursor_passes_it() {
 		let observed =
-			assemble(vec![row(0, encode::head()), row(1, encode::active(&pool(1)))], NO_LIMIT);
+			assemble(vec![row(0, encode::tail()), row(1, encode::active(&pool(1)))], NO_LIMIT);
 
 		assert_eq!(
 			observed.registrations.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
@@ -556,7 +556,7 @@ mod interpretation {
 	fn a_full_batch_ending_in_init_advances_past_it() {
 		// The limit counts transactions, and the cursor follows the last one
 		// read, even when it produced no event.
-		let observed = assemble(vec![row(0, encode::active(&pool(1))), row(1, encode::head())], 2);
+		let observed = assemble(vec![row(0, encode::active(&pool(1))), row(1, encode::tail())], 2);
 
 		assert_eq!(observed.registrations.len(), 1);
 		assert_eq!(observed.next_position, position(100, 2));

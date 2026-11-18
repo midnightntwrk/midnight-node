@@ -18,11 +18,13 @@
 # so when this runs only decides when the registrations appear, not whether.
 #
 # NIGHT_REGISTRATION_POOLS names the pools by their node directory under /pools
-# (configurations/midnight-nodes). Pools already registered are skipped.
+# (configurations/midnight-nodes). Pools already registered are skipped. Each pool's
+# signatures come from sign-night-registrations.sh, which ran before.
 
 set -euo pipefail
 
 for node in ${NIGHT_REGISTRATION_POOLS:-midnight-node-3 midnight-node-4 midnight-node-5}; do
-  bash /scripts/create-registration.sh "/pools/${node}/keys"
+  bash /scripts/create-registration.sh "/pools/${node}/keys" \
+    "/runtime-values/night-registration-signatures/${node}.json"
 done
 echo "=== NIGHT registration candidates registered ==="

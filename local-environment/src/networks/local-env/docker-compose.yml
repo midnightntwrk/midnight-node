@@ -732,12 +732,40 @@ services:
       - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
       - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
       - ./configurations/init-night-registration/init-night-registration.sh:/init-night-registration.sh
+      - ./configurations/midnight-nodes:/pools:ro
     environment:
       - CARDANO_NODE_SOCKET_PATH=/data/node.socket
       # cardano-cli prints a script failure's validity range with '∞'; without a UTF-8
       # locale it crashes on that instead of printing the failure.
       - LANG=C.UTF-8
+      # The permissioned candidates whose crch Init reserves. Nodes 3-5 are permissioned
+      # too, but they are the pools register-night-candidates registers with their own
+      # crch, which a Reserved node would refuse.
+      - NIGHT_RESERVED_NODES=midnight-node-1 midnight-node-2
     entrypoint: ["/bin/bash", "/init-night-registration.sh"]
+
+  # Signs the local pools' (nodes 3-5) NIGHT registrations with their nodes' keys, once the
+  # chain has started and its genesis hash, which the signatures name, is known.
+  sign-night-registrations:
+    container_name: sign-night-registrations
+    image: ${MIDNIGHT_NODE_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      midnight-setup:
+        condition: service_completed_successfully
+      midnight-node-1:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    user: "0:0"
+    volumes:
+      - ./runtime-values:/runtime-values
+      - ./configurations/midnight-nodes:/pools:ro
+      - ./configurations/init-night-registration:/scripts:ro
+    environment:
+      - NIGHT_REGISTRATION_POOLS=midnight-node-3 midnight-node-4 midnight-node-5
+    entrypoint: ["/bin/bash", "/scripts/sign-night-registrations.sh"]
+    restart: "no"
 
   # Registers the local pools (nodes 3-5) in the NIGHT registration set, one Create each,
   # once the chain has started with its permissioned candidates.
@@ -750,7 +778,7 @@ services:
         condition: service_healthy
       init-night-registration:
         condition: service_completed_successfully
-      midnight-setup:
+      sign-night-registrations:
         condition: service_completed_successfully
     security_opt:
       - no-new-privileges:true

@@ -21,10 +21,11 @@
 # Run it like create-registration.sh (see there), with /scripts/deregister-registration.sh.
 # Only the pool's cold key is needed from POOL_DIR; the funded wallet pays the fee.
 #
-# The transaction spends the pool's active node and its predecessor in the pool list, the
-# pool anchor (the Head or an active Registration). Its outputs, in the order the validator
-# checks: the node, deactivated for good, keeping only its crch and next_crch; then the pool
-# anchor, linking past it to the node's old next_pool. The deactivated node holds the
+# The transaction spends the pool's active node and the node after it in the pool list, the
+# pool anchor (an active Registration or the Tail), whose prev_pool is the pool's id. Its
+# outputs, in the order the validator checks: the node, deactivated for good, keeping only
+# its crch and prev_crch; then the pool anchor, linking past it to the node's old
+# prev_pool. The deactivated node holds the
 # ledger's minimum for its short datum, and the rest of its ADA comes back as change.
 #
 # On Midnight the deactivated node names its registration by crch alone, and the pallet
@@ -41,7 +42,7 @@ echo "=== Deactivate: pool $POOL_ID ==="
 
 nr_query_set
 NODE=$(jq -c --arg p "$POOL_ID" '[.[] | select(.active and .kind == "Registration" and .pool == $p)]' /tmp/nodes.json)
-ANCHOR=$(jq -c --arg p "$POOL_ID" '[.[] | select(.in_pool_list and .next_pool == $p)]' /tmp/nodes.json)
+ANCHOR=$(jq -c --arg p "$POOL_ID" '[.[] | select(.in_pool_list and .prev_pool == $p)]' /tmp/nodes.json)
 [ "$(jq length <<< "$NODE")" = 1 ] || { echo "ERROR: pool $POOL_ID has no active node"; exit 1; }
 [ "$(jq length <<< "$ANCHOR")" = 1 ] || { echo "ERROR: no pool anchor for $POOL_ID"; jq . /tmp/nodes.json; exit 1; }
 NODE=$(jq -c '.[0]' <<< "$NODE")
@@ -49,18 +50,18 @@ ANCHOR=$(jq -c '.[0]' <<< "$ANCHOR")
 echo "Node:   $(jq -r '.ref + ", crch " + .crch' <<< "$NODE")"
 echo "Anchor: $(jq -r '.kind + " " + .ref' <<< "$ANCHOR")"
 
-# The deactivated node: active False, crch and next_crch kept, everything else cleared
+# The deactivated node: active False, crch and prev_crch kept, everything else cleared
 # (rule 10, Changes).
 jq -c '.datum | {constructor: 2, fields: [
     {constructor: 0, fields: []},          # active: False
-    .fields[1], .fields[2],                # crch, next_crch
-    {bytes: ""}, {bytes: ""},              # pool_id, next_pool
+    .fields[1], .fields[2],                # crch, prev_crch
+    {bytes: ""}, {bytes: ""},              # pool_id, prev_pool
     {constructor: 0, fields: [{bytes: ""}]},  # owner: VerificationKey(#"")
     {bytes: ""},                           # crch_signature
     {map: []}, {map: []},                  # keys, signatures
     {bytes: ""}, {int: 0}, {map: []}       # reward_address, fixed_cost, attributes
   ]}' <<< "$NODE" > /tmp/deactivated.json
-nr_with_next_pool "$(jq -c '.datum' <<< "$ANCHOR")" "$(jq -r '.next_pool' <<< "$NODE")" > /tmp/anchor.json
+nr_with_prev_pool "$(jq -c '.datum' <<< "$ANCHOR")" "$(jq -r '.prev_pool' <<< "$NODE")" > /tmp/anchor.json
 echo '{"constructor": 4, "fields": []}' > /tmp/action.json
 
 read -r FUNDING COLLATERAL < <(nr_wallet_utxos)

@@ -9204,12 +9204,10 @@ name = "midnight-primitives-candidate-registrations"
 version = "0.1.0"
 dependencies = [
  "frame-support",
- "hex",
  "hex-literal 1.1.0",
  "parity-scale-codec",
  "scale-info",
  "serde",
- "serde_valid",
  "sidechain-domain",
  "sp-api",
  "sp-core",
@@ -9288,6 +9286,10 @@ dependencies = [
  "cardano-serialization-lib",
  "db-sync-sqlx",
  "figment",
+<<<<<<< HEAD
+=======
+ "itertools 0.14.0",
+>>>>>>> 616700d (feat(decentralization): update to new contracts, sign registrations)
  "log",
  "lru 0.18.2",
  "midnight-primitives-candidate-registrations",
@@ -9295,6 +9297,7 @@ dependencies = [
  "midnight-primitives-federated-authority-observation",
  "parity-scale-codec",
  "partner-chains-plutus-data",
+ "rand 0.10.0",
  "serde",
  "sidechain-domain",
  "sp-api",
@@ -11286,7 +11289,6 @@ dependencies = [
  "sp-core",
  "sp-io",
  "sp-runtime",
- "test-log",
 ]
 
 [[package]]
