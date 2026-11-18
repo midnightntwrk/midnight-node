@@ -25,10 +25,10 @@ use sqlx::PgPool;
 use db_sync_sqlx::{Address, Asset, BlockNumber, EpochNumber};
 use midnight_primitives_candidate_registrations::{
 	CardanoTxPosition, CrchBytes, MAX_CRCH_LENGTH, ObservedRegistration, RegistrationEvent,
-	RegistrationsObservation,
+	RegistrationNode, RegistrationsObservation,
 };
 use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
-use registration_datum::{Node, RegistrationAction, decode_action, decode_node};
+use registration_datum::{ActiveNode, Node, RegistrationAction, decode_action, decode_node};
 use sidechain_domain::*;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
@@ -306,14 +306,13 @@ fn registration_event(
 		(RegistrationAction::Init, _) => Ok(None),
 
 		(
-			RegistrationAction::CreateTwoAnchors
-			| RegistrationAction::CreateOneAnchor
-			| RegistrationAction::Update,
+			RegistrationAction::CreateTwoAnchors | RegistrationAction::CreateOneAnchor,
 			Node::Active(node),
-		) => Ok(Some(match node.registration {
-			Some(datum) => RegistrationEvent::Registered(datum),
-			None => RegistrationEvent::Malformed { pool_id: node.pool_id, crch: crch(node.crch)? },
-		})),
+		) => Ok(Some(RegistrationEvent::Created(registration_node(node)?))),
+
+		(RegistrationAction::Update, Node::Active(node)) => {
+			Ok(Some(RegistrationEvent::Updated(registration_node(node)?)))
+		},
 
 		// The deactivated node keeps only its crch, which is unique across the
 		// set; the runtime knows which pool registered it.
@@ -323,6 +322,14 @@ fn registration_event(
 
 		(action, node) => Err(format!("{action:?} left {node:?} at output 0")),
 	}
+}
+
+/// The node a Create or an Update left, as the runtime admits it.
+fn registration_node(node: ActiveNode) -> Result<RegistrationNode, String> {
+	Ok(match node.registration {
+		Some(datum) => RegistrationNode::Readable(datum),
+		None => RegistrationNode::Malformed { pool_id: node.pool_id, crch: crch(node.crch)? },
+	})
 }
 
 /// A node's crch, bounded as the runtime indexes it. The validator fixes its

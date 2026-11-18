@@ -117,3 +117,52 @@ fn message_binds_the_pool_and_the_registrant() {
 		RegistrationMessage::from_datum(&other_registrant).to_signed_bytes()
 	);
 }
+
+#[test]
+fn cross_chain_key_message_encoding_is_stable() {
+	let message = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xaa, 0xf0)]))
+		.cross_chain_key_message();
+
+	// pool_id (28 raw bytes) || cross_chain_pub_key (compact len 33 = 0x84, then 33 bytes)
+	let expected = hex!(
+		"01010101010101010101010101010101010101010101010101010101"
+		"84030303030303030303030303030303030303030303030303030303030303030303"
+	);
+
+	assert_eq!(message.to_signed_bytes(), expected.to_vec());
+}
+
+#[test]
+fn the_cross_chain_key_message_does_not_cover_the_keys() {
+	// Rule 21: `crch_signature` covers only fields an Update cannot change, so
+	// rotating a key must leave it valid.
+	let before = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xaa, 0xf0)]));
+	let rotated = RegistrationMessage::from_datum(&datum(vec![key(b"aura", 0xab, 0xf1)]));
+
+	assert_ne!(before.to_signed_bytes(), rotated.to_signed_bytes());
+	assert_eq!(
+		before.cross_chain_key_message().to_signed_bytes(),
+		rotated.cross_chain_key_message().to_signed_bytes()
+	);
+}
+
+#[test]
+fn the_cross_chain_key_message_binds_the_pool_and_the_registrant() {
+	let baseline = RegistrationMessage::from_datum(&datum(vec![]))
+		.cross_chain_key_message()
+		.to_signed_bytes();
+
+	let mut other_pool = datum(vec![]);
+	other_pool.pool_id = MainchainKeyHash([9u8; 28]);
+	let mut other_registrant = datum(vec![]);
+	other_registrant.cross_chain_pub_key = CrossChainPublicKeyBytes([9u8; 33]);
+
+	for other in [other_pool, other_registrant] {
+		assert_ne!(
+			baseline,
+			RegistrationMessage::from_datum(&other)
+				.cross_chain_key_message()
+				.to_signed_bytes()
+		);
+	}
+}

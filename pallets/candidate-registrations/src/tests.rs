@@ -17,9 +17,9 @@ use frame_support::{assert_noop, assert_ok, pallet_prelude::DispatchResultWithPo
 use midnight_primitives_candidate_registrations::{
 	CandidateKey, CandidateKeys, CardanoTxPosition, CrchBytes, CrossChainAccount,
 	CrossChainPublicKeyBytes, CrossChainSignatureBytes, INHERENT_IDENTIFIER, InherentError,
-	ObservedRegistration, RegistrationDatum, RegistrationEvent, RegistrationInvalidReason,
-	RegistrationRecord, RegistrationState, RegistrationStatus, RegistrationsObservation,
-	SessionKeyAuthority,
+	ObservedRegistration, RegistrationDatum, RegistrationEvent, RegistrationEventKind,
+	RegistrationInvalidReason, RegistrationNode, RegistrationRecord, RegistrationState,
+	RegistrationsObservation, SessionKeyAuthority,
 };
 use sidechain_domain::{MainchainKeyHash, StakePoolPublicKey, UtxoId};
 use sp_core::{
@@ -119,12 +119,14 @@ impl Operator {
 			keys: CandidateKeys::try_from(unproven).unwrap(),
 		};
 
-		let message =
-			midnight_primitives_candidate_registrations::RegistrationMessage::from_datum(&datum)
-				.to_signed_bytes();
+		let full_message =
+			midnight_primitives_candidate_registrations::RegistrationMessage::from_datum(&datum);
+		let message = full_message.to_signed_bytes();
+		let cross_chain_key_message = full_message.cross_chain_key_message().to_signed_bytes();
 
-		// The datum carries `r || s`; the recovery id is dropped.
-		let signature = self.cross_chain.sign(&message).0;
+		// `crch_signature` covers the message without the keys, as `r || s`:
+		// the recovery id is dropped.
+		let signature = self.cross_chain.sign(&cross_chain_key_message).0;
 		datum.cross_chain_signature = CrossChainSignatureBytes(signature[..64].try_into().unwrap());
 
 		let proven: Vec<CandidateKey> = keys
@@ -179,14 +181,33 @@ fn inactive_deposit_of(operator: &Operator) -> RegistrationEvent {
 	RegistrationEvent::Deactivated { crch: operator.crch() }
 }
 
-fn observed(
-	event: impl Into<RegistrationEvent>,
-	position: CardanoTxPosition,
-) -> ObservedRegistration {
+/// What a test hands to [`observed`]: a datum stands for its `Create`.
+trait IntoEvent {
+	fn into_event(self) -> RegistrationEvent;
+}
+
+impl IntoEvent for RegistrationEvent {
+	fn into_event(self) -> RegistrationEvent {
+		self
+	}
+}
+
+impl IntoEvent for RegistrationDatum {
+	fn into_event(self) -> RegistrationEvent {
+		RegistrationEvent::Created(RegistrationNode::Readable(self))
+	}
+}
+
+/// An `Update` that leaves `datum` in the pool's node.
+fn updated(datum: RegistrationDatum) -> RegistrationEvent {
+	RegistrationEvent::Updated(RegistrationNode::Readable(datum))
+}
+
+fn observed(event: impl IntoEvent, position: CardanoTxPosition) -> ObservedRegistration {
 	ObservedRegistration {
 		position,
 		utxo: UtxoId::new([position.block_no as u8; 32], position.tx_index_in_block as u16),
-		event: event.into(),
+		event: event.into_event(),
 	}
 }
 
@@ -633,14 +654,13 @@ fn a_halt_keeps_everything_applied_before_it() {
 
 #[test]
 fn a_second_active_registration_replaces_the_first() {
-	// Cardano now permits an active registration to be replaced by another
-	// active one, so the pallet admits it as any other registration: fresh
-	// verdict, fresh record, same pool id.
+	// An Update of an active node is admitted as any other registration:
+	// fresh verdict, fresh record, same pool id.
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(22);
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
 
-		let second = observed(operator.register(), CardanoTxPosition::new(11, 0));
+		let second = observed(updated(operator.register()), CardanoTxPosition::new(11, 0));
 		assert_ok!(apply(vec![second.clone()]));
 
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
@@ -659,13 +679,14 @@ fn an_invalid_registration_supersedes_an_active_one() {
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
 
+		// An Update may change the keys' proofs, not `crch_signature`.
 		let mut broken = operator.register();
-		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
-		assert_ok!(apply(vec![observed(broken, CardanoTxPosition::new(11, 0))]));
+		broken.keys[0].proof = vec![0u8; 64].try_into().unwrap();
+		assert_ok!(apply(vec![observed(updated(broken), CardanoTxPosition::new(11, 0))]));
 
 		assert_eq!(
 			state_of(operator.pool_id()),
-			RegistrationState::Invalid(RegistrationInvalidReason::InvalidCrossChainSignature)
+			RegistrationState::Invalid(RegistrationInvalidReason::InvalidKeyProof(AURA.0))
 		);
 		assert!(pallet::Pallet::<Test>::active_candidates().is_empty());
 	});
@@ -676,11 +697,16 @@ fn a_pool_may_repair_an_invalid_registration_in_place() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(23);
 		let mut broken = operator.register();
-		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
+		broken.keys[0].proof = vec![0u8; 64].try_into().unwrap();
 		assert_ok!(apply(vec![observed(broken, CardanoTxPosition::new(10, 0))]));
 		assert!(matches!(state_of(operator.pool_id()), RegistrationState::Invalid(_)));
 
-		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(11, 0))]));
+		// The invalid node is still active on Cardano, so the repair is an
+		// Update of it.
+		assert_ok!(apply(vec![observed(
+			updated(operator.register()),
+			CardanoTxPosition::new(11, 0)
+		)]));
 
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
 		assert_eq!(RegistrationCount::<Test>::get(), 1);
@@ -707,7 +733,7 @@ fn a_second_inactive_deposit_halts_processing() {
 				pool_id: operator.pool_id(),
 				utxo: again.utxo,
 				from: Some(RegistrationState::Inactive),
-				deposited: RegistrationStatus::Inactive,
+				event: RegistrationEventKind::Deactivate,
 			}
 			.into(),
 		);
@@ -836,6 +862,11 @@ fn rotating_the_cross_chain_key_requires_rotating_every_session_key() {
 		let mut operator = Operator::from_seed(90);
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
 		let first_account = operator.account_id();
+		// A new crch takes a Deactivate of the node, then a new Create.
+		assert_ok!(apply(vec![observed(
+			inactive_deposit_of(&operator),
+			CardanoTxPosition::new(10, 1)
+		)]));
 
 		// Everything rotates except grandpa.
 		operator.cross_chain = ecdsa::Pair::from_seed(&[91u8; 32]);
@@ -864,6 +895,10 @@ fn rotating_the_cross_chain_key_with_every_session_key_succeeds() {
 	new_test_ext().execute_with(|| {
 		let mut operator = Operator::from_seed(95);
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
+		assert_ok!(apply(vec![observed(
+			inactive_deposit_of(&operator),
+			CardanoTxPosition::new(10, 1)
+		)]));
 
 		operator.cross_chain = ecdsa::Pair::from_seed(&[96u8; 32]);
 		operator.aura = sr25519::Pair::from_seed(&[97u8; 32]);
@@ -1032,7 +1067,9 @@ fn check_inherent_rejects_a_batch_that_is_not_what_was_observed() {
 
 		// One byte different inside a datum.
 		let mut tampered = observed_batch.clone();
-		let RegistrationEvent::Registered(datum) = &mut tampered.registrations[1].event else {
+		let RegistrationEvent::Created(RegistrationNode::Readable(datum)) =
+			&mut tampered.registrations[1].event
+		else {
 			panic!("a registration")
 		};
 		datum.cross_chain_pub_key = CrossChainPublicKeyBytes([0xff; 33]);
@@ -1265,7 +1302,10 @@ fn replaying_a_superseded_deposit_cannot_rewind_a_key_rotation() {
 		operator.babe = sr25519::Pair::from_seed(&[132u8; 32]);
 		operator.grandpa = ed25519::Pair::from_seed(&[133u8; 32]);
 		operator.beefy = ecdsa::Pair::from_seed(&[134u8; 32]);
-		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(11, 0))]));
+		assert_ok!(apply(vec![observed(
+			updated(operator.register()),
+			CardanoTxPosition::new(11, 0)
+		)]));
 
 		let rotated = Registrations::<Test>::get(operator.pool_id()).unwrap();
 		assert_eq!(rotated.observed_at(), CardanoTxPosition::new(11, 0));
@@ -1441,8 +1481,10 @@ fn a_malformed_registration_supersedes_and_is_recorded_invalid() {
 		// The validator does not check the session keys, so an update with keys
 		// Midnight cannot read is the operator's newest registration — and an
 		// invalid one, not a reason to stop observing.
-		let malformed =
-			RegistrationEvent::Malformed { pool_id: operator.pool_id(), crch: operator.crch() };
+		let malformed = RegistrationEvent::Updated(RegistrationNode::Malformed {
+			pool_id: operator.pool_id(),
+			crch: operator.crch(),
+		});
 		assert_ok!(apply(vec![observed(malformed, CardanoTxPosition::new(11, 0))]));
 
 		assert_eq!(
@@ -1459,8 +1501,10 @@ fn a_malformed_registration_supersedes_and_is_recorded_invalid() {
 fn a_malformed_registration_is_deactivated_by_its_crch() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(221);
-		let malformed =
-			RegistrationEvent::Malformed { pool_id: operator.pool_id(), crch: operator.crch() };
+		let malformed = RegistrationEvent::Created(RegistrationNode::Malformed {
+			pool_id: operator.pool_id(),
+			crch: operator.crch(),
+		});
 		assert_ok!(apply(vec![
 			observed(malformed, CardanoTxPosition::new(10, 0)),
 			observed(inactive_deposit_of(&operator), CardanoTxPosition::new(11, 0)),
@@ -1493,5 +1537,88 @@ fn a_crch_the_pool_registered_away_from_no_longer_resolves() {
 		)]));
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
 		assert_eq!(NextCardanoPosition::<Test>::get(), CardanoTxPosition::new(13, 1));
+	});
+}
+
+#[test]
+fn rotating_session_keys_keeps_the_original_crch_signature_valid() {
+	// Rule 21: `crch_signature` covers only what an Update cannot change, so
+	// the signature made at the Create still verifies after the keys rotate —
+	// and an Update cannot change it (rule 10).
+	new_test_ext().execute_with(|| {
+		let mut operator = Operator::from_seed(240);
+		let created = operator.register();
+		assert_ok!(apply(vec![observed(created.clone(), CardanoTxPosition::new(10, 0))]));
+
+		operator.aura = sr25519::Pair::from_seed(&[241u8; 32]);
+		operator.grandpa = ed25519::Pair::from_seed(&[242u8; 32]);
+		let mut rotated = operator.register();
+		rotated.cross_chain_signature = created.cross_chain_signature;
+		assert_ok!(apply(vec![observed(updated(rotated), CardanoTxPosition::new(11, 0))]));
+
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
+		let aura = operator.aura.public().to_raw_vec();
+		assert_eq!(owner_of(AURA.0, &aura), Some(operator.account_id()));
+	});
+}
+
+/// Applies `second` after the operator's Create, and asserts it halted
+/// processing as an illegal transition out of `from`.
+fn assert_halts_after_create(
+	operator: &Operator,
+	prepare: Vec<ObservedRegistration>,
+	second: ObservedRegistration,
+	from: RegistrationState,
+) {
+	assert_ok!(apply(
+		[vec![observed(operator.register(), CardanoTxPosition::new(10, 0))], prepare].concat()
+	));
+	let before = Registrations::<Test>::get(operator.pool_id());
+	assert_ok!(apply(vec![second.clone()]));
+
+	System::assert_has_event(
+		Event::<Test>::IllegalStateTransition {
+			pool_id: operator.pool_id(),
+			utxo: second.utxo,
+			from: Some(from),
+			event: second.event.kind(),
+		}
+		.into(),
+	);
+	// Nothing changed, and the cursor waits on the offending change.
+	assert_eq!(Registrations::<Test>::get(operator.pool_id()), before);
+	assert_eq!(NextCardanoPosition::<Test>::get(), second.position);
+}
+
+#[test]
+fn a_create_for_a_pool_with_an_active_node_halts() {
+	// One active node per pool (rule 9): a second Create needs a Deactivate
+	// first.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(243);
+		let again = observed(operator.register(), CardanoTxPosition::new(11, 0));
+		assert_halts_after_create(&operator, vec![], again, RegistrationState::Active);
+	});
+}
+
+#[test]
+fn an_update_of_an_inactive_node_halts() {
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(244);
+		let deactivate = observed(inactive_deposit_of(&operator), CardanoTxPosition::new(10, 1));
+		let update = observed(updated(operator.register()), CardanoTxPosition::new(11, 0));
+		assert_halts_after_create(&operator, vec![deactivate], update, RegistrationState::Inactive);
+	});
+}
+
+#[test]
+fn an_update_that_changes_the_crch_halts() {
+	// An Update never changes crch (rule 10); a new crch is a new node.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(245);
+		let mut moved = Operator::from_seed(246);
+		moved.spo_cold = operator.spo_cold;
+		let update = observed(updated(moved.register()), CardanoTxPosition::new(11, 0));
+		assert_halts_after_create(&operator, vec![], update, RegistrationState::Active);
 	});
 }

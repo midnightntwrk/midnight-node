@@ -100,9 +100,9 @@ pub mod pallet {
 	use frame_support::storage::transactional::with_transaction;
 	use midnight_primitives_candidate_registrations::{
 		CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchBytes, CrossChainAccount,
-		CrossChainPublicKeyBytes, KeyCollision, ObservedRegistration, RegistrationDatum,
-		RegistrationEvent, RegistrationInvalidReason, RegistrationMessage, RegistrationRecord,
-		RegistrationState, RegistrationStatus, SessionKeyAuthority,
+		KeyCollision, ObservedRegistration, RegistrationDatum, RegistrationEvent,
+		RegistrationEventKind, RegistrationInvalidReason, RegistrationMessage, RegistrationNode,
+		RegistrationRecord, RegistrationState, SessionKeyAuthority,
 	};
 	use sidechain_domain::{MainchainKeyHash, cardano_address::validate_enterprise_script_address};
 	use sp_runtime::traits::OpaqueKeys;
@@ -190,20 +190,17 @@ pub mod pallet {
 			/// The output carrying the inactive datum.
 			utxo: sidechain_domain::UtxoId,
 		},
-		/// State transition that Cardano Cardano should not let to
-		/// happen, so it deliberately stops registrations
-		/// processing - it means there is a bug to fix in some place.
+		/// A change Cardano should not have let happen, so registration
+		/// processing deliberately stops: there is a bug to fix somewhere.
 		IllegalStateTransition {
 			/// blake2b-224 of the pool's cold key.
 			pool_id: MainchainKeyHash,
-			/// The output that carried the deposit.
+			/// The output that carried the change.
 			utxo: sidechain_domain::UtxoId,
-			/// The pool's state before it. `None` would mean no record at all,
-			/// which this state machine does not reach — an inactive deposit
-			/// for an unknown pool is ignored, not halted.
+			/// The pool's state before it, `None` for no record.
 			from: Option<RegistrationState>,
-			/// The flag the deposit carried.
-			deposited: RegistrationStatus,
+			/// The change.
+			event: RegistrationEventKind,
 		},
 		/// The map is full and this pool is not already in it.
 		RegistrationRejectedMapFull {
@@ -581,32 +578,49 @@ pub mod pallet {
 			}
 		}
 
-		/// Applies one observed deposit, as the registration state machine
+		/// Applies one observed change, as the registration state machine
 		/// allows or does not.
 		///
-		/// The match is the state machine written out. An active deposit is
-		/// always allowed: a pool may register, re-register over whatever it
-		/// last posted, or come back after being inactive. An inactive deposit
-		/// is applied when the pool has something to inactivate, and ignored
-		/// when this chain has never heard of it. What is left is an inactive
-		/// deposit against an already-inactive pool, which is against assumptions,
-		/// so processing stops.
+		/// The match is the state machine written out, mirroring what the
+		/// validator allows (rule 10, Changes). A Create is allowed for a pool
+		/// with no active node: none recorded, or one it deactivated. An Update
+		/// is allowed on the pool's active node, valid or not, and keeps its
+		/// crch; with no record it is a pool that registered before observation
+		/// started. A Deactivate is applied to the pool that registered its
+		/// crch, and ignored for a crch this chain never saw. Anything else is
+		/// a change Cardano should have refused, so processing stops.
 		fn apply_one(observed: &ObservedRegistration) -> Applied {
 			match &observed.event {
-				// Newest attributed registration wins, whatever it replaces:
-				// nothing, a live registration, one this pallet refused, or
-				// one the pool inactivated.
-				RegistrationEvent::Registered(datum) => {
-					Self::register(datum.pool_id, datum.crch(), observed, || {
-						Self::check(datum).map(|keys| (datum.cross_chain_pub_key, keys))
-					})
+				RegistrationEvent::Created(node) => {
+					let pool_id = node.pool_id();
+					match Registrations::<T>::get(pool_id) {
+						// A Create for a pool whose node is still active on
+						// Cardano: valid or not, the record stands for an
+						// active node, and the validator keeps one per pool.
+						current @ Some(
+							RegistrationRecord::Active { .. } | RegistrationRecord::Invalid { .. },
+						) => Self::halt_on_illegal_transition(pool_id, observed, current),
+						// A first registration, or one after a deactivation.
+						_ => Self::register(node, observed),
+					}
 				},
 
-				// Also the newest registration, just one Midnight cannot read.
-				RegistrationEvent::Malformed { pool_id, crch } => {
-					Self::register(*pool_id, crch.clone(), observed, || {
-						Err(RegistrationInvalidReason::MalformedDatum)
-					})
+				RegistrationEvent::Updated(node) => {
+					let pool_id = node.pool_id();
+					match Registrations::<T>::get(pool_id) {
+						// The validator updates only an active node, and never
+						// its crch.
+						current @ Some(RegistrationRecord::Inactive { .. }) => {
+							Self::halt_on_illegal_transition(pool_id, observed, current)
+						},
+						Some(current) if current.crch() != node.crch() => {
+							Self::halt_on_illegal_transition(pool_id, observed, Some(current))
+						},
+						// The newest state of the pool's node wins, valid over
+						// invalid and invalid over valid alike. No record means
+						// a pool that registered before observation started.
+						_ => Self::register(node, observed),
+					}
 				},
 
 				RegistrationEvent::Deactivated { crch } => {
@@ -660,34 +674,36 @@ pub mod pallet {
 			let from = current.map(|record| record.state());
 			log::error!(
 				target: "candidate-registrations",
-				"Deposit at {} moves pool {pool_id} from {from:?} to {:?}, which the registration \
-				 state machine does not allow; Cardano should have made this impossible. \
+				"{:?} at {} of pool {pool_id} in state {from:?} is not a change the registration \
+				 state machine allows; Cardano should have made this impossible. \
 				 Halting registration processing.",
+				observed.event.kind(),
 				observed.position,
-				observed.event.status(),
 			);
 			Self::deposit_event(Event::<T>::IllegalStateTransition {
 				pool_id,
 				utxo: observed.utxo,
 				from,
-				deposited: observed.event.status(),
+				event: observed.event.kind(),
 			});
 			Applied::Halt
 		}
 
-		/// Records a registration under `pool_id`, admitted by `admit`.
-		///
-		/// `admit` runs only once the map has room, because admission is the
-		/// expensive part and the only one that writes.
-		fn register(
-			pool_id: MainchainKeyHash,
-			crch: CrchBytes,
-			observed: &ObservedRegistration,
-			admit: impl FnOnce() -> Result<
-				(CrossChainPublicKeyBytes, KeysOf<T>),
-				RegistrationInvalidReason,
-			>,
-		) -> Applied {
+		/// Records the node a Create or an Update left, under its pool.
+		fn register(node: &RegistrationNode, observed: &ObservedRegistration) -> Applied {
+			let pool_id = node.pool_id();
+			let crch = node.crch();
+			// Admission runs only once the map has room, because it is the
+			// expensive part and the only one that writes.
+			let admit = || match node {
+				RegistrationNode::Readable(datum) => {
+					Self::check(datum).map(|keys| (datum.cross_chain_pub_key, keys))
+				},
+				RegistrationNode::Malformed { .. } => {
+					Err(RegistrationInvalidReason::MalformedDatum)
+				},
+			};
+
 			let current = Registrations::<T>::get(pool_id);
 			let replaces_existing = current.is_some();
 
@@ -748,14 +764,19 @@ pub mod pallet {
 			validation::check_no_unknown_key_types(&datum.keys, session_key_types)?;
 
 			// Phase B — one proof of possession per key, plus one ECDSA
-			// verification. All of them cover the same message, rebuilt here
-			// from canonical form rather than taken as the datum laid it out.
-			let message = RegistrationMessage::from_datum(datum).to_signed_bytes();
-			let session_keys = T::SessionKeyAuthority::verify_and_assemble(&datum.keys, &message)?;
+			// verification, over messages rebuilt here from canonical form
+			// rather than taken as the datum laid them out. The keys' proofs
+			// cover the keys; `crch_signature` covers only what an Update
+			// cannot change (rule 21, Signature).
+			let message = RegistrationMessage::from_datum(datum);
+			let session_keys = T::SessionKeyAuthority::verify_and_assemble(
+				&datum.keys,
+				&message.to_signed_bytes(),
+			)?;
 			validation::verify_cross_chain_signature(
 				&datum.cross_chain_pub_key,
 				&datum.cross_chain_signature,
-				&message,
+				&message.cross_chain_key_message().to_signed_bytes(),
 			)?;
 
 			// Phase C — the only step that writes, and the only one that can

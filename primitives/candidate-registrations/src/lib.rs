@@ -42,7 +42,7 @@ pub mod message;
 pub mod traits;
 pub mod types;
 
-pub use message::RegistrationMessage;
+pub use message::{CrossChainKeyMessage, RegistrationMessage};
 pub use traits::{CrossChainAccount, KeyCollision, SessionKeyAuthority};
 pub use types::*;
 
