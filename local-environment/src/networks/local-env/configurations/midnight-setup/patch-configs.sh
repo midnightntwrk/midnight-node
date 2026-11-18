@@ -100,6 +100,20 @@ echo "Patched registered-candidates-addresses.json:"
 cat /res/local/registered-candidates-addresses.json
 
 
+section "night_registrations_addresses.json"
+# The validator address of the NIGHT registration set that init-night-registration
+# deployed. The chain spec derives the Registration Token's policy from it, so this is
+# all the node needs to observe registrations.
+NIGHT_REGISTRATION_ADDRESS=$(cat /runtime-values/night-registration-address)
+echo "Patching night_registrations_addresses.json with:"
+echo "  validator_address: $NIGHT_REGISTRATION_ADDRESS"
+patch_json /res/local/night_registrations_addresses.json \
+   --arg validator_addr "$NIGHT_REGISTRATION_ADDRESS" \
+   '.validator_address = $validator_addr'
+echo "Patched night_registrations_addresses.json:"
+cat /res/local/night_registrations_addresses.json
+
+
 section "cnight-config.json"
 echo "Patching cnight-config.json with:"
 echo "  addresses.mapping_validator_address: $CNIGHT_MAPPING_VALIDATOR_ADDRESS"

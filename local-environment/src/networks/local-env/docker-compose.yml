@@ -645,6 +645,8 @@ services:
         condition: service_healthy
       contract-compiler:
         condition: service_completed_successfully
+      init-night-registration:
+        condition: service_completed_successfully
       mint-cnight-supply:
         condition: service_completed_successfully
     security_opt:
@@ -709,6 +711,34 @@ services:
       - OGMIOS_PORT=${OGMIOS_PORT}
     entrypoint: ["/bin/bash", "/entrypoint.sh"]
 
+  # Deploys the NIGHT registration set (night_registration): registers its stake
+  # credential and submits Init. Before mint-cnight-supply, which spends the largest
+  # pure-ADA UTxOs of the same wallet.
+  init-night-registration:
+    container_name: init-night-registration
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      contract-compiler:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/init-night-registration/init-night-registration.sh:/init-night-registration.sh
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      # cardano-cli prints a script failure's validity range with '∞'; without a UTF-8
+      # locale it crashes on that instead of printing the failure.
+      - LANG=C.UTF-8
+    entrypoint: ["/bin/bash", "/init-night-registration.sh"]
+
   mint-cnight-supply:
     container_name: mint-cnight-supply
     image: ${CARDANO_IMAGE}
@@ -717,6 +747,8 @@ services:
       cardano-node-1:
         condition: service_healthy
       contract-compiler:
+        condition: service_completed_successfully
+      init-night-registration:
         condition: service_completed_successfully
     security_opt:
       - no-new-privileges:true

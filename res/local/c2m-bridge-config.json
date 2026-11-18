@@ -1,7 +1,7 @@
 {
   "subminimal_transfers_flush_threshold": 500000,
-  "initial_data_checkpoint": "5e9532e789bfbd97cce577006f3e53104ae6c3a0df8d37499afc974d96b91fc2",
+  "initial_data_checkpoint": "7a366b3dffa7a14594271d376b62072ec2ac48702d816b96991e99defa96c82f",
   "approved_txs": [
-    "5e3046b3637f4dff013ea1062bb42f6f6aa1637a6e81c38c53a5e77474db5f15"
+    "492e3a82664ca140f429c2182a58bd840b883b298933001256df655e832c111c"
   ]
 }

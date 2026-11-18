@@ -73,7 +73,9 @@ export PATH="${CONTRACTS_DIR}/node_modules/.bin:${PATH}"
 # Prepare one shot hash
 echo "=== One Shot Hash Preparation ==="
 
-just cli simple-tx -p kupmios
+# Outputs 0-15 are the governance contracts' one-shots and the collateral; output 16 is
+# night_registration's initialization UTxO, spent by init-night-registration.
+just cli simple-tx -p kupmios --count 17
 just cli sign-and-submit -p kupmios deployments/local/simple-tx.json
 one_shot_hash=$(jq -r '.txHash' deployments/local/simple-tx.json)
 
@@ -100,6 +102,14 @@ toml set aiken.toml config.local.terms_and_conditions_one_shot_hash.bytes "$one_
 toml set aiken.toml config.local.terms_and_conditions_threshold_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
 toml set aiken.toml config.local.cnight_minting_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
 toml set aiken.toml config.local.collateral_utxo_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
+# night_registration is parameterized by its initialization UTxO: simple-tx output 16.
+# `toml set` writes strings, and the index is an integer, so it is set in place, in the
+# [config.local] table only (its scalar keys come before its sub-tables).
+toml set aiken.toml config.local.night_registration_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
+sed -i '/^\[config\.local\]$/,/^\[/ s/^night_registration_one_shot_index = .*/night_registration_one_shot_index = 16/' aiken.toml
+[ "$(toml get aiken.toml config.local.night_registration_one_shot_index)" = 16 ] \
+  || { echo "ERROR: night_registration_one_shot_index not set to 16"; exit 1; }
+echo "${one_shot_hash}#16" > "${OUTPUT_DIR}/night-registration-one-shot"
 
 # Debug: Show the updated local section of aiken.toml
 echo "--- aiken.toml config.local values ---"

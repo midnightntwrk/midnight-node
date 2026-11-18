@@ -1,7 +1,7 @@
 {
   "council": {
-    "address": "addr_test1wr8za20wds99ks8clhr9pyhkcjh6lnu5ckd5ywuktacperqe8sm43",
-    "policy_id": "ce2ea9ee6c0a5b40f8fdc65092f6c4afafcf94c59b423b965f701c8c",
+    "address": "addr_test1wrqsnnnn8yhhc5zcdf78a29ty5t9h0dshun8t83a9wsnfpsu77c0x",
+    "policy_id": "c109ce73392f7c50586a7c7ea8ab25165bbdb0bf26759e3d2ba13486",
     "members": [
       "0x90b5ab205c6974c9ea841be688864633dc9ca8a357843eeacf2314649965fe22",
       "0x306721211d5404bd9da88e0204360a1a9ab8b87c66c1bc2fcdd37f3c2222cc20"
@@ -12,8 +12,8 @@
     ]
   },
   "technical_committee": {
-    "address": "addr_test1wzzs59xdu75ur03pv6gs2jhank72zvclt8t5x3kdj0x6kug7uyhvx",
-    "policy_id": "850a14cde7a9c1be216691054afd9dbca1331f59d74346cd93cdab71",
+    "address": "addr_test1wrcfml2khqwy48kwuhq2sq8nkxqqul7ffryp5lns5fag36sdn09hg",
+    "policy_id": "f09dfd56b81c4a9ecee5c0a800f3b1800e7fc948c81a7e70a27a88ea",
     "members": [
       "0xd43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d",
       "0x8eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48"
