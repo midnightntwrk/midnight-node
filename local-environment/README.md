@@ -315,8 +315,9 @@ chain epochs.
 #### Startup phases
 
 `docker compose up` brings the stack up in dependency order: the one-shot jobs
-(`contract-compiler` → `mint-cnight-supply` → `midnight-setup-configs` →
-`midnight-setup-genesis` → `midnight-setup` → `init-mnight-faucet`) each run to
+(`contract-compiler` → `init-night-registration` → `mint-cnight-supply` →
+`midnight-setup-configs` → `midnight-setup-genesis` → `midnight-setup` →
+`init-mnight-faucet`, `register-night-candidates`) each run to
 completion (`exit 0`) before the next phase starts.
 
 | Phase | Container(s)                          | Does                                                                                                                        |
@@ -324,12 +325,25 @@ completion (`exit 0`) before the next phase starts.
 |     0 | `cardano-node-1`, `postgres`          | base                                                                                                                        |
 |     1 | `ogmios`, `kupo`, `db-sync`           | Cardano API + chain indexing                                                                                                |
 |     2 | `contract-compiler`                   | compile + deploy the Aiken governance contracts                                                                             |
+|   2.5 | `init-night-registration`             | deploy the NIGHT registration set (`night_registration`): register its stake credential, `Init` the Head                   |
 |     3 | `mint-cnight-supply`                  | mint the cNIGHT supply → Reserve / ICS / faucet pools, then send the c2m bridge transfer funding wallet `0x..01` (1B NIGHT) |
 |     4 | `midnight-setup-configs`              | patch `res/local/*` with the deployed addresses, policy ids and UTxOs (bridge checkpoint + pre-approved faucet tx)          |
 |     5 | `midnight-setup-genesis`              | build the genesis ledger state with `${TOOLKIT_IMAGE}` into `/shared/genesis`                                               |
 |     6 | `midnight-setup`                      | build the chainspec from the patched configs + that genesis, then wait for the D-parameter                                  |
 |     7 | `midnight-node-1` … `midnight-node-6` | nodes 1–5: validators; produce + finalize blocks. node 6: non-validator archive follower                                    |
 |     8 | `init-mnight-faucet`                  | claim the bridged NIGHT + DUST-register wallet `0x..01`                                                                     |
+|     8 | `register-night-candidates`           | register the pools of nodes 3–5 in the NIGHT registration set (one `Create` each)                                          |
+
+#### NIGHT registration set
+
+`init-night-registration` deploys midnight-reserve-contracts' `night_registration` and
+`midnight-setup-configs` writes its address to `res/local/night_registrations_addresses.json`,
+from which the node derives the Registration Token's policy. `register-night-candidates` then
+registers the local pools with `configurations/init-night-registration/create-registration.sh`;
+`deregister-registration.sh` next to it deactivates one (`Deactivate`). Both run in
+`${CARDANO_IMAGE}`; their headers show the `docker run` invocation. The deployed validator
+requires a 32-byte `crch` where Midnight reads 33 bytes (a known contract bug), so Midnight
+records these registrations as `MalformedDatum`.
 
 #### Genesis is built at bring-up, not read from the repo
 
