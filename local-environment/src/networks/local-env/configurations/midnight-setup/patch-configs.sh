@@ -36,7 +36,12 @@ PLUTUS_INFO="/runtime-values/plutus-local.json"
 CNIGHT_MINTING_POLICY_ID=$(jq -r '.validators[] | select(.title == "test_cnight_no_audit.tcnight_mint_infinite.else") | .hash' "$PLUTUS_INFO")
 ICS_FOREVER_ADDRESS=$(jq -r '.[] | select(.name == "ICS Forever") | .address' $CONTRACT_INFO)
 RESERVE_FOREVER_ADDRESS=$(jq -r '.[] | select(.name == "Reserve Forever") | .address' $CONTRACT_INFO)
-REGISTERED_CANDIDATES_ADDRESS=$(jq -r '.[] | select(.name == "Registered Candidate") | .address' $CONTRACT_INFO)
+# The Partner Chains committee candidate validator (registered_candidate.ak) is gone from
+# midnight-reserve-contracts: permissionless candidates register in the NIGHT registration
+# set instead, which the chain spec reads from night_registrations_addresses.json. The old
+# field still has to hold an address, so it gets a synthetic one: the enterprise script
+# address of an all-zero script hash, with a valid checksum.
+REGISTERED_CANDIDATES_ADDRESS="addr_test1wqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqydhgrt"
 PERMISSIONED_CANDIDATES_POLICY_ID=$(jq -r '.[] | select(.name == "Federated Ops Forever") | .scriptHash' $CONTRACT_INFO)
 
 phase "Patching configs"

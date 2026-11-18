@@ -32,7 +32,7 @@ OUTPUT_DIR="/runtime-values"
 AIKEN_TOML="${CONTRACTS_DIR}/aiken.toml"
 PLUTUS_JSON="${CONTRACTS_DIR}/plutus-local.json"
 
-# Transform JSON to a format that cli-yargs and parsers like
+# Transform JSON to the format the contracts CLI parses
 export PERMISSIONED_CANDIDATES=$(jq .initial_permissioned_candidates /permissioned-candidates-config.json | sed 's/"//g' | sed -E 's/:[[:space:]]*0x/:/g')
 
 # Copy contracts to writable location.
@@ -61,15 +61,20 @@ fi
 # Navigate to contracts directory
 cd "${CONTRACTS_DIR}"
 
+# The contracts CLI runs on Node with pnpm and Vite+ (`just cli` is `vpx cli/main.ts`).
+# A node_modules copied in from the host may be another package manager's layout, so
+# install from the lockfile afresh. `vp`/`vpx` are dev dependencies of the repository.
 echo "Installing node dependencies"
-bun install
+rm -rf node_modules
+pnpm install --frozen-lockfile
+export PATH="${CONTRACTS_DIR}/node_modules/.bin:${PATH}"
 
 
 # Prepare one shot hash
 echo "=== One Shot Hash Preparation ==="
 
-bun cli simple-tx -p kupmios
-bun cli sign-and-submit -p kupmios deployments/local/simple-tx.json
+just cli simple-tx -p kupmios
+just cli sign-and-submit -p kupmios deployments/local/simple-tx.json
 one_shot_hash=$(jq -r '.txHash' deployments/local/simple-tx.json)
 
 echo "✓ One shot hash: $one_shot_hash generated successfully"
@@ -112,7 +117,15 @@ echo "Aiken version:"
 aiken --version
 
 echo "Compiling Aiken contracts with local config..."
-just build local
+# From the local profile's placeholder hashes the build needs one more pass than its
+# verify retry allows: it fails with "Logic validators still reference stale dependency
+# hashes" (reserve_staging_params on staging_gov_auth). It has written the refreshed
+# hashes to aiken.toml by then, so a second run converges. Remove once
+# midnight-reserve-contracts builds the local profile in one run.
+if ! just build local; then
+    echo "Build did not converge in one run; building again from the refreshed hashes..."
+    just build local
+fi
 
 # Check if plutus.json was generated
 if [[ ! -f "${PLUTUS_JSON}" ]]; then
@@ -126,11 +139,11 @@ echo ""
 
 # Deploy contracts
 echo "=== Contracts Deployment ==="
-bun cli deploy -p kupmios
-bun cli sign-and-submit -p kupmios deployments/local/deployment-transactions.json
+just cli deploy -p kupmios
+just cli sign-and-submit -p kupmios deployments/local/deployment-transactions.json
 
-bun cli register-gov-auth -p kupmios --use-build
-bun cli sign-and-submit -p kupmios deployments/local/register-gov-auth-tx.json
+just cli register-gov-auth -p kupmios
+just cli sign-and-submit -p kupmios deployments/local/register-gov-auth-tx.json
 
 echo "✓ Contracts deployed successfully"
 echo "=== Contracts Deployment Complete ==="
@@ -151,7 +164,7 @@ echo ""
 # Export all contract data for midnight-setup
 echo "=== Contracts Data Exporter ==="
 echo "Saving contracts data for chain initialization (midnight-setup) and manual testing"
-bun cli info --use-build --format json > $CONTRACTS_DIR/contracts-info.json
+just cli info --use-build --format json > $CONTRACTS_DIR/contracts-info.json
 cp $PLUTUS_JSON $AIKEN_TOML ${CONTRACTS_DIR}/contract_blueprint.ts ${CONTRACTS_DIR}/contract_blueprint_local.ts $CONTRACTS_DIR/contracts-info.json $OUTPUT_DIR
 echo "Contract files in ${OUTPUT_DIR}:"
 ls $OUTPUT_DIR
