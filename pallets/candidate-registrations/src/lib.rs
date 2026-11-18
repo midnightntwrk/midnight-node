@@ -17,6 +17,13 @@
 //! that have registered keys on Cardano and are eligible for a committee seat
 //! on the strength of their ADA stake.
 //!
+//! ## Specification
+//!
+//! Implemented against the NIGHT Staking on Cardano MIP at
+//! <https://github.com/midnightntwrk/midnight-improvement-proposals/blob/31c4deddf56b6acc6ccd88f7ddbf56fcf9550a94/mips/mip-xxxx-night-staking-on-cardano.md>.
+//! Rule numbers in this crate ("rule 20", …) refer to that revision. When the
+//! MIP changes, diff it against this revision to find what to update here.
+//!
 //! Registrations are event-sourced. On Cardano they are the nodes of the NIGHT
 //! registration set, kept by midnight-reserve-contracts' `night_registration`
 //! validator. The node watches the set's transactions since a stored cursor,
