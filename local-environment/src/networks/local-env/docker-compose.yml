@@ -739,6 +739,36 @@ services:
       - LANG=C.UTF-8
     entrypoint: ["/bin/bash", "/init-night-registration.sh"]
 
+  # Registers the local pools (nodes 3-5) in the NIGHT registration set, one Create each,
+  # once the chain has started with its permissioned candidates.
+  register-night-candidates:
+    container_name: register-night-candidates
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      init-night-registration:
+        condition: service_completed_successfully
+      midnight-setup:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/midnight-nodes:/pools:ro
+      - ./configurations/init-night-registration:/scripts:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+      - NIGHT_REGISTRATION_POOLS=midnight-node-3 midnight-node-4 midnight-node-5
+    entrypoint: ["/bin/bash", "/scripts/register-night-candidates.sh"]
+    restart: "no"
+
   mint-cnight-supply:
     container_name: mint-cnight-supply
     image: ${CARDANO_IMAGE}
