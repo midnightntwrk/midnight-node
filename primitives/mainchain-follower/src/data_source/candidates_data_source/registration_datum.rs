@@ -24,13 +24,15 @@
 //!            reward_address, fixed_cost, attributes: Map ]  -- Registration
 //! ```
 //!
-//! and the redeemer of the validator's own withdrawal, which every transaction
-//! at the set carries, `Constr n []` for the `n`-th [`RegistrationAction`].
+//! The datum alone says what Midnight needs (MIP rule 12): a `Head` or a
+//! `Reserved` node is not a registration, an active `Registration` is the
+//! pool's registration, and an inactive one is a deactivated registration.
 //!
 //! What the validator guarantees is decoded strictly, and a mismatch is an
 //! error: it means this node and the contract disagree, and registration
 //! processing stops until that is fixed. That covers the node's constructor,
-//! `active` and a 28-byte `pool_id` on an active node.
+//! `active`, and on an active node a 28-byte `pool_id`, a 32-byte
+//! `reward_address` and a non-negative `fixed_cost`.
 //!
 //! What the validator does *not* check — `keys`, `signatures`, and (but for
 //! their lengths) `crch` and `crch_signature` — is the registrant's to get
@@ -55,23 +57,6 @@ use sidechain_domain::MainchainKeyHash;
 const REGISTRATION_FIELDS: usize = 12;
 /// Length of a pool id: blake2b-224 of the pool's cold key.
 const POOL_ID_LEN: usize = 28;
-
-/// The withdrawal redeemer: which of its transaction shapes the validator
-/// checked the transaction against.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RegistrationAction {
-	/// Creates the Head and the Reserved nodes. No registration.
-	Init,
-	/// Registers a pool; output 0 is its node, then two anchors.
-	CreateTwoAnchors,
-	/// Registers a pool; output 0 is its node, then one anchor.
-	CreateOneAnchor,
-	/// Updates a pool's registration; output 0 is its node.
-	Update,
-	/// Deactivates a pool's registration; output 0 is its node, now inactive
-	/// and stripped of everything but `crch`, then the pool anchor.
-	Deactivate,
-}
 
 /// A node of the registration set, as far as Midnight reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,25 +141,6 @@ pub enum RegistrationDecodeError {
 	/// An active node's `fixed_cost` is negative.
 	#[error("registration fixed_cost {0} is negative")]
 	NegativeFixedCost(String),
-}
-
-/// Decodes the redeemer of the validator's withdrawal.
-pub fn decode_action(data: &PlutusData) -> Result<RegistrationAction, RegistrationDecodeError> {
-	let (alternative, fields) = constructor(data, "registration action")?;
-	expect_fields("registration action", &fields, 0)?;
-	Ok(match alternative {
-		0 => RegistrationAction::Init,
-		1 => RegistrationAction::CreateTwoAnchors,
-		2 => RegistrationAction::CreateOneAnchor,
-		3 => RegistrationAction::Update,
-		4 => RegistrationAction::Deactivate,
-		found => {
-			return Err(RegistrationDecodeError::UnknownConstructor {
-				what: "registration action",
-				found,
-			});
-		},
-	})
 }
 
 /// Decodes a node's datum.
@@ -389,10 +355,6 @@ pub(crate) mod encode {
 		PlutusData::new_map(&map)
 	}
 
-	pub(crate) fn action(action: RegistrationAction) -> PlutusData {
-		constr(action as u64, &[])
-	}
-
 	/// The fields of a `Registration` node, so a test can replace one.
 	pub(crate) fn registration_fields(datum: &RegistrationDatum) -> Vec<PlutusData> {
 		let keys: Vec<(&[u8], &[u8])> =
@@ -510,26 +472,6 @@ mod tests {
 	fn decodes_the_head_and_reserved_nodes() {
 		assert_eq!(decode_node(&head()), Ok(Node::Head));
 		assert_eq!(decode_node(&reserved(&[3; 33])), Ok(Node::Reserved));
-	}
-
-	#[test]
-	fn decodes_every_action() {
-		for action in [
-			RegistrationAction::Init,
-			RegistrationAction::CreateTwoAnchors,
-			RegistrationAction::CreateOneAnchor,
-			RegistrationAction::Update,
-			RegistrationAction::Deactivate,
-		] {
-			assert_eq!(decode_action(&encode::action(action)), Ok(action));
-		}
-		assert_eq!(
-			decode_action(&constr(5, &[])),
-			Err(RegistrationDecodeError::UnknownConstructor {
-				what: "registration action",
-				found: 5
-			})
-		);
 	}
 
 	#[test]

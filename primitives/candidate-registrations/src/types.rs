@@ -149,7 +149,7 @@ pub struct RewardAddressBytes(pub [u8; REWARD_ADDRESS_LEN]);
 )]
 pub struct CrossChainSignatureBytes(pub [u8; CROSS_CHAIN_SIGNATURE_LEN]);
 
-/// Which of the registration set's changes (rule 10, Changes) an event is.
+/// Which state a registration node moved to.
 #[derive(
 	Clone,
 	Copy,
@@ -163,12 +163,9 @@ pub struct CrossChainSignatureBytes(pub [u8; CROSS_CHAIN_SIGNATURE_LEN]);
 	MaxEncodedLen,
 )]
 pub enum RegistrationEventKind {
-	/// A new node: the pool's first registration, or its first since it
-	/// deactivated one.
-	Create,
-	/// A change to the pool's active node.
-	Update,
-	/// The pool's active node, deactivated for good.
+	/// An active node: a `Create` or an `Update`.
+	Register,
+	/// An inactive node: a `Deactivate`.
 	Deactivate,
 }
 
@@ -200,7 +197,7 @@ pub struct RegistrationDatum {
 	pub fixed_cost: u128,
 }
 
-/// The node a `Create` or an `Update` leaves behind.
+/// An active node, as a `Create` or an `Update` leaves it.
 #[derive(
 	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
@@ -237,18 +234,21 @@ impl RegistrationNode {
 	}
 }
 
-/// What one observed NIGHT registration transaction did: one of the changes of
-/// rule 10, Changes.
+/// The state one observed NIGHT registration transaction left a node in, read
+/// from the node's datum alone (MIP rule 12, Transaction filter).
+///
+/// The datum does not say whether a `Create` or an `Update` produced an active
+/// node, and Midnight does not need to know: the node's newest state is the
+/// pool's registration, and its validity is decided for that state (rule 20,
+/// Registration validity).
 #[derive(
 	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
 pub enum RegistrationEvent {
-	/// `Create`: a new active node.
-	Created(RegistrationNode),
-	/// `Update`: new keys or terms on the pool's active node. The contract
-	/// keeps `crch`, `crch_signature` and `pool_id` as they were.
-	Updated(RegistrationNode),
-	/// `Deactivate`: the pool's active node, deactivated for good.
+	/// An active node, left by a `Create` or an `Update`: the pool's
+	/// registration from now on.
+	Registered(RegistrationNode),
+	/// An inactive node, left by a `Deactivate`: deactivated for good.
 	///
 	/// The deactivated node keeps only its `crch`, so that is what identifies
 	/// it; the runtime knows which pool registered it.
@@ -270,16 +270,15 @@ impl RegistrationEvent {
 	/// The node's `crch`.
 	pub fn crch(&self) -> CrchBytes {
 		match self {
-			Self::Created(node) | Self::Updated(node) => node.crch(),
+			Self::Registered(node) => node.crch(),
 			Self::Deactivated { crch } => crch.clone(),
 		}
 	}
 
-	/// Which change the event is.
+	/// Which state the event moves the node to.
 	pub fn kind(&self) -> RegistrationEventKind {
 		match self {
-			Self::Created(_) => RegistrationEventKind::Create,
-			Self::Updated(_) => RegistrationEventKind::Update,
+			Self::Registered(_) => RegistrationEventKind::Register,
 			Self::Deactivated { .. } => RegistrationEventKind::Deactivate,
 		}
 	}

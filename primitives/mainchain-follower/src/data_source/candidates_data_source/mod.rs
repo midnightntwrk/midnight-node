@@ -22,7 +22,7 @@ use midnight_primitives_candidate_registrations::{
 	RegistrationNode, RegistrationsObservation,
 };
 use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
-use registration_datum::{ActiveNode, Node, RegistrationAction, decode_action, decode_node};
+use registration_datum::{ActiveNode, Node, decode_node};
 use sidechain_domain::*;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
@@ -246,7 +246,8 @@ fn assemble_observation(
 
 		match registration_event(&row) {
 			Ok(Some(event)) => registrations.push(ObservedRegistration { position, utxo, event }),
-			// `Init`: nothing for the runtime, but the cursor passes it.
+			// Not a registration: nothing for the runtime, but the cursor
+			// passes it.
 			Ok(None) => {},
 			Err(e) => {
 				log::error!(
@@ -280,40 +281,29 @@ fn assemble_observation(
 	RegistrationsObservation { registrations, next_position }
 }
 
-/// What one transaction at the registration set means for the runtime: an
-/// event, or `None` for `Init`, which creates no registration.
+/// What one transaction at the registration set means for the runtime, read
+/// from the datum of its output 0 alone (MIP rule 12): an event, or `None` when
+/// that output is not a registration.
 ///
-/// The redeemer of the validator's withdrawal says which transaction shape the
-/// validator accepted, and with it which outputs mean what. Output 0 is the node
-/// the action is about; the anchors after it are other pools' nodes whose links
-/// changed, and are not events.
+/// The validator fixes output 0 as the node the transaction is about; the
+/// anchors after it are other nodes whose links changed, and are not events.
+/// The datum does not say whether a `Create` or an `Update` left an active
+/// node, and the runtime does not need to know: it is the pool's newest
+/// registration either way.
 fn registration_event(
 	row: &db_model::RegistrationDepositRow,
 ) -> Result<Option<RegistrationEvent>, String> {
-	let action = row.action.as_ref().ok_or("no readable withdrawal redeemer")?;
-	let action = decode_action(&action.0).map_err(|e| e.to_string())?;
 	let datum = row.datum.as_ref().ok_or("output 0 has no readable datum")?;
-	let node = decode_node(&datum.0).map_err(|e| e.to_string())?;
-
-	match (action, node) {
-		(RegistrationAction::Init, _) => Ok(None),
-
-		(
-			RegistrationAction::CreateTwoAnchors | RegistrationAction::CreateOneAnchor,
-			Node::Active(node),
-		) => Ok(Some(RegistrationEvent::Created(registration_node(node)?))),
-
-		(RegistrationAction::Update, Node::Active(node)) => {
-			Ok(Some(RegistrationEvent::Updated(registration_node(node)?)))
-		},
-
+	match decode_node(&datum.0).map_err(|e| e.to_string())? {
+		// `Init` leaves the Head first; a Reserved node is a permissioned
+		// candidate's crch, which Midnight does not read.
+		Node::Head | Node::Reserved => Ok(None),
+		Node::Active(node) => Ok(Some(RegistrationEvent::Registered(registration_node(node)?))),
 		// The deactivated node keeps only its crch, which is unique across the
 		// set; the runtime knows which pool registered it.
-		(RegistrationAction::Deactivate, Node::Inactive { crch: deactivated }) => {
+		Node::Inactive { crch: deactivated } => {
 			Ok(Some(RegistrationEvent::Deactivated { crch: crch(deactivated)? }))
 		},
-
-		(action, node) => Err(format!("{action:?} left {node:?} at output 0")),
 	}
 }
 

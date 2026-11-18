@@ -578,50 +578,20 @@ pub mod pallet {
 			Self::check(datum).err()
 		}
 
-		/// Applies one observed change, as the registration state machine
+		/// Applies one observed node state, as the registration state machine
 		/// allows or does not.
 		///
-		/// The match is the state machine written out, mirroring what the
-		/// validator allows (rule 10, Changes). A Create is allowed for a pool
-		/// with no active node: none recorded, or one it deactivated. An Update
-		/// is allowed on the pool's active node, valid or not, and keeps its
-		/// crch; with no record it is a pool that registered before observation
-		/// started. A Deactivate is applied to the pool that registered its
-		/// crch, and ignored for a crch this chain never saw. Anything else is
-		/// a change Cardano should have refused, so processing stops.
+		/// Only the datum is read (MIP rule 12), so an active node is not told
+		/// apart as a `Create` or an `Update`: whatever produced it, it is the
+		/// pool's newest registration and replaces the previous one, valid over
+		/// invalid and invalid over valid alike (rule 20). A deactivation is
+		/// applied to the pool that registered its crch, and ignored for a crch
+		/// this chain never saw. Deactivating a registration that is already
+		/// inactive is a change Cardano should have refused, so processing
+		/// stops.
 		fn apply_one(observed: &ObservedRegistration) -> Applied {
 			match &observed.event {
-				RegistrationEvent::Created(node) => {
-					let pool_id = node.pool_id();
-					match Registrations::<T>::get(pool_id) {
-						// A Create for a pool whose node is still active on
-						// Cardano: valid or not, the record stands for an
-						// active node, and the validator keeps one per pool.
-						current @ Some(
-							RegistrationRecord::Active { .. } | RegistrationRecord::Invalid { .. },
-						) => Self::halt_on_illegal_transition(pool_id, observed, current),
-						// A first registration, or one after a deactivation.
-						_ => Self::register(node, observed),
-					}
-				},
-
-				RegistrationEvent::Updated(node) => {
-					let pool_id = node.pool_id();
-					match Registrations::<T>::get(pool_id) {
-						// The validator updates only an active node, and never
-						// its crch.
-						current @ Some(RegistrationRecord::Inactive { .. }) => {
-							Self::halt_on_illegal_transition(pool_id, observed, current)
-						},
-						Some(current) if current.crch() != node.crch() => {
-							Self::halt_on_illegal_transition(pool_id, observed, Some(current))
-						},
-						// The newest state of the pool's node wins, valid over
-						// invalid and invalid over valid alike. No record means
-						// a pool that registered before observation started.
-						_ => Self::register(node, observed),
-					}
-				},
+				RegistrationEvent::Registered(node) => Self::register(node, observed),
 
 				RegistrationEvent::Deactivated { crch } => {
 					// A crch this chain never saw a registration of. Covers a
@@ -689,7 +659,7 @@ pub mod pallet {
 			Applied::Halt
 		}
 
-		/// Records the node a Create or an Update left, under its pool.
+		/// Records an active node as its pool's registration.
 		fn register(node: &RegistrationNode, observed: &ObservedRegistration) -> Applied {
 			let pool_id = node.pool_id();
 			let crch = node.crch();

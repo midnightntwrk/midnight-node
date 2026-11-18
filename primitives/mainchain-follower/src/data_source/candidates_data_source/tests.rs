@@ -88,7 +88,7 @@ fn pool_a_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(100, 0),
 		utxo: utxo(0xe8, 0),
-		event: RegistrationEvent::Created(RegistrationNode::Readable(datum(
+		event: RegistrationEvent::Registered(RegistrationNode::Readable(datum(
 			0x0a,
 			0x3a,
 			vec![key(*b"aura", 0x71), key(*b"gran", 0x72)],
@@ -111,7 +111,7 @@ fn pool_c_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(103, 2),
 		utxo: utxo(0xed, 0),
-		event: RegistrationEvent::Updated(RegistrationNode::Readable(datum(
+		event: RegistrationEvent::Registered(RegistrationNode::Readable(datum(
 			0x0c,
 			0x3c,
 			vec![key(*b"gran", 0x73)],
@@ -512,20 +512,15 @@ mod interpretation {
 	use cardano_serialization_lib::PlutusData;
 	use db_model::RegistrationDepositRow;
 	use db_sync_sqlx::{TxIndex, TxIndexInBlock};
-	use registration_datum::{RegistrationAction, encode};
+	use registration_datum::encode;
 
-	fn row(
-		tx_index_in_block: u32,
-		action: Option<RegistrationAction>,
-		output: PlutusData,
-	) -> RegistrationDepositRow {
+	fn row(tx_index_in_block: u32, output: PlutusData) -> RegistrationDepositRow {
 		RegistrationDepositRow {
 			block_no: BlockNumber(100),
 			tx_index_in_block: TxIndexInBlock(tx_index_in_block),
 			utxo_tx_hash: [tx_index_in_block as u8; 32],
 			utxo_index: TxIndex(0),
 			datum: Some(DbDatum(output)),
-			action: action.map(|action| DbDatum(encode::action(action))),
 		}
 	}
 
@@ -538,18 +533,21 @@ mod interpretation {
 	}
 
 	#[test]
+	fn a_reserved_node_at_output_0_is_not_an_event() {
+		let observed = assemble(vec![row(0, encode::reserved(&[3; 33]))], NO_LIMIT);
+
+		assert_eq!(observed.registrations, vec![]);
+		assert_eq!(observed.next_position, position(101, 0));
+	}
+
+	#[test]
 	fn init_is_not_an_event_but_the_cursor_passes_it() {
-		let observed = assemble(
-			vec![
-				row(0, Some(RegistrationAction::Init), encode::head()),
-				row(1, Some(RegistrationAction::CreateOneAnchor), encode::active(&pool(1))),
-			],
-			NO_LIMIT,
-		);
+		let observed =
+			assemble(vec![row(0, encode::head()), row(1, encode::active(&pool(1)))], NO_LIMIT);
 
 		assert_eq!(
 			observed.registrations.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
-			vec![RegistrationEvent::Created(RegistrationNode::Readable(pool(1)))]
+			vec![RegistrationEvent::Registered(RegistrationNode::Readable(pool(1)))]
 		);
 		assert_eq!(observed.next_position, position(101, 0));
 	}
@@ -558,13 +556,7 @@ mod interpretation {
 	fn a_full_batch_ending_in_init_advances_past_it() {
 		// The limit counts transactions, and the cursor follows the last one
 		// read, even when it produced no event.
-		let observed = assemble(
-			vec![
-				row(0, Some(RegistrationAction::CreateOneAnchor), encode::active(&pool(1))),
-				row(1, Some(RegistrationAction::Init), encode::head()),
-			],
-			2,
-		);
+		let observed = assemble(vec![row(0, encode::active(&pool(1))), row(1, encode::head())], 2);
 
 		assert_eq!(observed.registrations.len(), 1);
 		assert_eq!(observed.next_position, position(100, 2));
@@ -575,14 +567,11 @@ mod interpretation {
 		let mut fields = encode::registration_fields(&pool(1));
 		fields[7] = encode::byte_string(b"not a map");
 
-		let observed = assemble(
-			vec![row(0, Some(RegistrationAction::Update), encode::constr(2, &fields))],
-			NO_LIMIT,
-		);
+		let observed = assemble(vec![row(0, encode::constr(2, &fields))], NO_LIMIT);
 
 		assert_eq!(
 			observed.registrations[0].event,
-			RegistrationEvent::Updated(RegistrationNode::Malformed {
+			RegistrationEvent::Registered(RegistrationNode::Malformed {
 				pool_id: MainchainKeyHash([1; 28]),
 				crch: pool(1).crch()
 			})
@@ -590,24 +579,10 @@ mod interpretation {
 	}
 
 	#[test]
-	fn a_transaction_without_the_withdrawal_redeemer_stalls() {
-		let observed = assemble(vec![row(0, None, encode::active(&pool(1)))], NO_LIMIT);
-
-		assert_eq!(observed.registrations, vec![]);
-		assert_eq!(observed.next_position, position(100, 0));
-	}
-
-	#[test]
 	fn a_deactivation_is_named_by_the_crch_its_node_keeps() {
 		let deactivated = pool(2);
-		let observed = assemble(
-			vec![row(
-				0,
-				Some(RegistrationAction::Deactivate),
-				encode::inactive(&deactivated.cross_chain_pub_key.0),
-			)],
-			NO_LIMIT,
-		);
+		let observed =
+			assemble(vec![row(0, encode::inactive(&deactivated.cross_chain_pub_key.0))], NO_LIMIT);
 
 		assert_eq!(
 			observed.registrations[0].event,
@@ -622,29 +597,14 @@ mod interpretation {
 		let mut fields = encode::registration_fields(&pool(1));
 		fields[1] = encode::byte_string(&[7; 32]);
 
-		let observed = assemble(
-			vec![row(0, Some(RegistrationAction::CreateOneAnchor), encode::constr(2, &fields))],
-			NO_LIMIT,
-		);
+		let observed = assemble(vec![row(0, encode::constr(2, &fields))], NO_LIMIT);
 
 		assert_eq!(
 			observed.registrations[0].event,
-			RegistrationEvent::Created(RegistrationNode::Malformed {
+			RegistrationEvent::Registered(RegistrationNode::Malformed {
 				pool_id: MainchainKeyHash([1; 28]),
 				crch: vec![7; 32].try_into().unwrap()
 			})
 		);
-	}
-
-	#[test]
-	fn an_action_with_the_wrong_node_at_output_0_stalls() {
-		for (action, output) in [
-			(RegistrationAction::CreateOneAnchor, encode::head()),
-			(RegistrationAction::Update, encode::reserved(&[3; 33])),
-			(RegistrationAction::Deactivate, encode::active(&pool(1))),
-		] {
-			let observed = assemble(vec![row(0, Some(action), output)], NO_LIMIT);
-			assert_eq!(observed.next_position, position(100, 0), "{action:?}");
-		}
 	}
 }
