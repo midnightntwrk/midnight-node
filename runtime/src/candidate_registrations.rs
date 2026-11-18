@@ -21,13 +21,12 @@
 //! missing-field compile error.
 
 use midnight_primitives_candidate_registrations::{
-	CandidateKeys, CrossChainAccount, CrossChainPublicKeyBytes, KeyCollision, KeyTypeIdBytes,
+	CandidateKeys, CrossChainAccount, CrossChainPublicKeyBytes, KeyTypeIdBytes,
 	RegistrationInvalidReason, SessionKeyAuthority,
 };
 use pallet_candidate_registrations::validation::{
 	find_key, verify_ecdsa, verify_ed25519, verify_sr25519,
 };
-use pallet_session::SessionInterface;
 use sp_core::{
 	crypto::{
 		KeyTypeId,
@@ -42,12 +41,10 @@ use crate::{AccountId, CrossChainPublic, Runtime, opaque::SessionKeys};
 ///
 /// Goes through `CrossChainPublic`'s own conversion rather than repeating it,
 /// because that conversion is the one the committee hand-off applies:
-/// `committee_account_ids` maps each member with `authority_id().into()`. A
-/// second derivation that drifted from it would bind a candidate's session
-/// keys under an account the hand-off never asks about, and `set_keys` would
-/// then refuse those keys as `DuplicatedKey` — aborting the rotation for the
-/// whole committee, which is the failure registering keys here exists to
-/// prevent.
+/// `committee_account_ids` maps each member with `authority_id().into()`. The
+/// pallet's session key index names accounts by this derivation, and checks
+/// them against the accounts the hand-off set keys for; a derivation that
+/// drifted from the hand-off's would compare accounts that never match.
 pub struct CrossChainAccountId;
 
 impl CrossChainAccount<AccountId> for CrossChainAccountId {
@@ -56,7 +53,7 @@ impl CrossChainAccount<AccountId> for CrossChainAccountId {
 	}
 }
 
-/// Verifies and binds a registration's session keys.
+/// Verifies a registration's session keys.
 pub struct RuntimeSessionKeyAuthority;
 
 impl SessionKeyAuthority<AccountId> for RuntimeSessionKeyAuthority {
@@ -74,19 +71,6 @@ impl SessionKeyAuthority<AccountId> for RuntimeSessionKeyAuthority {
 			babe: verify_sr25519(find_key(keys, BABE)?, message)?.into(),
 			beefy: verify_ecdsa(find_key(keys, BEEFY)?, message)?.into(),
 		})
-	}
-
-	fn bind(account: &AccountId, keys: Self::Keys) -> Result<(), KeyCollision> {
-		// `set_keys` is the privileged path: it does not ask for an ownership
-		// proof, because the proofs in the registration are that proof. It
-		// does need the account to exist, and a candidate's account need not
-		// have been touched before.
-		if !frame_system::Pallet::<Runtime>::account_exists(account) {
-			frame_system::Pallet::<Runtime>::inc_providers(account);
-		}
-
-		<pallet_session::Pallet<Runtime> as SessionInterface>::set_keys(account, keys)
-			.map_err(|_| KeyCollision)
 	}
 
 	fn key_owner(id: KeyTypeIdBytes, bytes: &[u8]) -> Option<AccountId> {
@@ -119,7 +103,8 @@ mod tests {
 
 	/// The hand-off maps committee members with `authority_id().into()`
 	/// (`committee_account_ids`). A candidate must land on that same account,
-	/// or `set_keys` refuses their keys as `DuplicatedKey` at rotation.
+	/// or the pallet's key index and the keys the hand-off sets name different
+	/// accounts for the same candidate.
 	#[test]
 	fn a_candidate_account_is_the_account_the_committee_is_applied_under() {
 		for seed in 1u8..9 {

@@ -377,11 +377,10 @@ pub enum RegistrationInvalidReason {
 	InvalidKeyProof(KeyTypeIdBytes),
 	/// `cross_chain_signature` did not verify against `cross_chain_pub_key`.
 	InvalidCrossChainSignature,
-	/// A session key in this registration is bound to another cross-chain key.
+	/// A session key in this registration belongs to another account: one a
+	/// registration with another cross-chain key used, ever, or one
+	/// `pallet_session` holds for another account.
 	SessionKeyReuse,
-	/// `pallet_session` refused the keys although no key in the registration is
-	/// held by anyone else — so the refusal was not key reuse at all.
-	SessionBindingFailed,
 }
 
 /// The state a stored registration is in, per the registration state machine.
