@@ -511,6 +511,7 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 
 	match subcommand {
 		Subcommand::Key(ref cmd) => cmd.run(&cfg),
+		Subcommand::NightRegistrationSignatures(ref cmd) => cmd.run(),
 		Subcommand::PartnerChains(cmd) => {
 			bail_if_runtime_benchmarks("the partner-chains subcommand");
 			let midnight_cfg = cfg.midnight_cfg.clone();

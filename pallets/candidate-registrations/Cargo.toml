@@ -19,7 +19,6 @@ serde = { workspace = true }
 
 [dev-dependencies]
 sp-io.workspace = true
-test-log.workspace = true
 
 [features]
 default = ["std"]
@@ -45,6 +44,3 @@ try-runtime = [
     "frame-system/try-runtime",
     "sp-runtime/try-runtime",
 ]
-
-[package.metadata.cargo-shear]
-ignored = ["parity-scale-codec"]

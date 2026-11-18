@@ -381,6 +381,12 @@ pub enum Subcommand {
 	/// Export a chain specification.
 	ExportChainSpec(sc_cli::ExportChainSpecCmd),
 
+	/// Generates the signatures of a pool's registration in the NIGHT registration set
+	/// (`crch_signature` and each session key's proof of possession), as JSON.
+	NightRegistrationSignatures(
+		crate::night_registration_signatures::NightRegistrationSignaturesCmd,
+	),
+
 	/// Validate blocks.
 	CheckBlock(sc_cli::CheckBlockCmd),
 

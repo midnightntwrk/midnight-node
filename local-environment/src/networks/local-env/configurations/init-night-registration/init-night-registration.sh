@@ -20,10 +20,14 @@
 #   1. register the script's stake credential: every transaction at the set withdraws 0
 #      from it, and that withdrawal is where the validator checks the transaction;
 #   2. Init: spend the initialization UTxO the script is compiled with (simple-tx output
-#      16, see compile-contracts.sh), mint one token and create the Head node.
+#      16, see compile-contracts.sh), mint one token per node, and create one Reserved
+#      node per permissioned candidate, then the Tail (MIP rule 9, Nodes).
 #
-# The Head carries both lists empty and no Reserved node follows it, so no permissioned
-# candidate's crch is reserved: a minimal set to observe. The validator address goes to
+# The permissioned candidates are the nodes NIGHT_RESERVED_NODES names under /pools
+# (configurations/midnight-nodes); each one's crch is its sidechain.vkey, the 33-byte
+# cross-chain key, which no registration can take after this. The Reserved nodes come
+# first, in rising crch order, each linking to the one before it; the Tail comes last,
+# linking to the last of them, with the pool list empty. The validator address goes to
 # /runtime-values/night-registration-address, which patch-configs.sh writes into
 # res/local/night_registrations_addresses.json for the chain spec.
 #
@@ -40,16 +44,11 @@ PLUTUS_JSON="${RUNTIME_VALUES}/plutus-local.json"
 TITLE="night_registration.night_registration.else"
 SCRIPT=/tmp/night_registration.plutus
 BUSYBOX=/shared/busybox
-# The Head's ADA; covers the ledger minimum for a token and an inline datum.
-NODE_LOVELACE=2000000
 # Script data in cardano-cli's detailed JSON schema: only the `--*-file` flags read it,
 # the `--*-value` flags take schema-less JSON, which would turn these into maps.
 # RegistrationAction::Init, and the redeemer of the purposes that read none.
 INIT_REDEEMER=/tmp/init-redeemer.json
 echo '{"constructor": 0, "fields": []}' > "$INIT_REDEEMER"
-# Node::Head { next_crch: #"", next_pool: #"" }
-HEAD_DATUM=/tmp/head-datum.json
-echo '{"constructor": 0, "fields": [{"bytes": ""}, {"bytes": ""}]}' > "$HEAD_DATUM"
 
 if [ -f "$ADDRESS_FILE" ]; then
   echo "night_registration already deployed ($(cat "$ADDRESS_FILE")); skipping."
@@ -85,7 +84,7 @@ pure_ada_utxos() {
   cardano-cli latest query utxo --testnet-magic "$NETWORK_MAGIC" \
     --address "$WALLET_ADDR" --output-text > /tmp/wallet_utxos.txt || true
   "$BUSYBOX" awk -v skip="$ONE_SHOT" '
-    NR>2 && $4=="lovelace" && $6=="TxOutDatumNone" && ($1"#"$2) != skip {
+    NR>2 && $4=="lovelace" && ($6=="NoDatum" || $6=="TxOutDatumNone") && ($1"#"$2) != skip {
       v=$3+0; ref=$1"#"$2;
       if (v>m1) { m2=m1; u2=u1; m1=v; u1=ref }
       else if (v>m2) { m2=v; u2=ref }
@@ -163,29 +162,62 @@ fi
 
 # --- 2. Init --------------------------------------------------------------------------
 # Spends the initialization UTxO, withdraws 0 under the Init redeemer (where the
-# validator checks the transaction), mints one token with the empty name, and puts the
-# Head at output 0; `transaction build` appends the change after it.
+# validator checks the transaction), mints one token with the empty name per node, and
+# puts the Reserved nodes and then the Tail first among the outputs; `transaction build`
+# appends the change after them, where the validator allows other outputs.
+cardano-cli latest query protocol-parameters --testnet-magic "$NETWORK_MAGIC" \
+  --out-file /tmp/pparams.json
+
+# Node outputs, in order: "--tx-out <value> --tx-out-inline-datum-file <datum>" pairs.
+NODE_OUTPUTS=()
+add_node() { # <datum json>
+  local file="/tmp/node-${#NODE_OUTPUTS[@]}.json" lovelace
+  echo "$1" > "$file"
+  lovelace=$(cardano-cli latest transaction calculate-min-required-utxo \
+    --protocol-params-file /tmp/pparams.json \
+    --tx-out "${VALIDATOR_ADDR}+0 + 1 ${POLICY_ID}" \
+    --tx-out-inline-datum-file "$file" | "$BUSYBOX" grep -oE '[0-9]+' | "$BUSYBOX" head -1)
+  NODE_OUTPUTS+=(--tx-out "${VALIDATOR_ADDR}+${lovelace} + 1 ${POLICY_ID}" --tx-out-inline-datum-file "$file")
+}
+
+# Node::Reserved { crch, prev_crch }, ascending. Every crch is 33 bytes, so lowercase hex
+# sorts as the validator's crch order (by length, then by bytes) does.
+PREV_CRCH=""
+NODES=0
+for crch in $(for node in ${NIGHT_RESERVED_NODES:-}; do
+                tr -d '[:space:]' < "/pools/${node}/keys/sidechain.vkey"; echo
+              done | "$BUSYBOX" sort -u); do
+  echo "Reserved crch:           $crch"
+  add_node "$(jq -nc --arg crch "$crch" --arg prev "$PREV_CRCH" \
+    '{constructor: 1, fields: [{bytes: $crch}, {bytes: $prev}]}')"
+  PREV_CRCH=$crch
+  NODES=$((NODES + 1))
+done
+# Node::Tail { prev_crch: the last Reserved crch, prev_pool: #"" }
+add_node "$(jq -nc --arg prev "$PREV_CRCH" '{constructor: 0, fields: [{bytes: $prev}, {bytes: ""}]}')"
+NODES=$((NODES + 1))
+
 initialized=false
 for attempt in {1..15}; do
-  read -r _ COLLATERAL < <(pure_ada_utxos)
-  if [ -z "$COLLATERAL" ]; then
-    echo "No collateral UTxO at the wallet yet (attempt $attempt/15); waiting..."
+  read -r FUNDING COLLATERAL < <(pure_ada_utxos)
+  if [ -z "$FUNDING" ] || [ -z "$COLLATERAL" ]; then
+    echo "No two pure-ADA UTxOs at the wallet yet (attempt $attempt/15); waiting..."
     sleep 4
     continue
   fi
-  echo "Attempt $attempt/15: Init"
+  echo "Attempt $attempt/15: Init with $NODES nodes"
   if cardano-cli latest transaction build \
       --testnet-magic "$NETWORK_MAGIC" \
       --tx-in "$ONE_SHOT" \
+      --tx-in "$FUNDING" \
       --tx-in-collateral "$COLLATERAL" \
       --withdrawal "${STAKE_ADDR}+0" \
       --withdrawal-script-file "$SCRIPT" \
       --withdrawal-redeemer-file "$INIT_REDEEMER" \
-      --mint "1 ${POLICY_ID}" \
+      --mint "${NODES} ${POLICY_ID}" \
       --mint-script-file "$SCRIPT" \
       --mint-redeemer-file "$INIT_REDEEMER" \
-      --tx-out "${VALIDATOR_ADDR}+${NODE_LOVELACE} + 1 ${POLICY_ID}" \
-      --tx-out-inline-datum-file "$HEAD_DATUM" \
+      "${NODE_OUTPUTS[@]}" \
       --change-address "$WALLET_ADDR" \
       --out-file /tmp/init.raw \
     && INIT_TX=$(sign_and_submit init); then
@@ -207,8 +239,8 @@ for i in {1..60}; do
     echo "=== night_registration deployed at $VALIDATOR_ADDR (Init $INIT_TX) ==="
     exit 0
   fi
-  echo "Waiting for the Head node (attempt $i/60)..."
+  echo "Waiting for the set's nodes (attempt $i/60)..."
   sleep 2
 done
-echo "ERROR: Init $INIT_TX submitted but the Head node did not appear within the budget"
+echo "ERROR: Init $INIT_TX submitted but the set's nodes did not appear within the budget"
 exit 1

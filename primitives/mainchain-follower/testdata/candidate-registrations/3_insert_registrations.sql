@@ -19,7 +19,7 @@ VALUES
 
 INSERT INTO tx ( id , hash , block_id , block_index , out_sum , fee , deposit , size , valid_contract , script_size )
 VALUES
-    ( 1000 , decode('e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8','hex') , 1 , 0 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- pool A registers (CreateOneAnchor); output 1 is the Head as its anchor
+    ( 1000 , decode('e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8e8','hex') , 1 , 0 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- pool A registers (CreateOneAnchor); output 1 is the Tail as its anchor
     ( 1001 , decode('e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9','hex') , 1 , 1 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- output at the validator address with no token
     ( 1009 , decode('f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1','hex') , 2 , 1 , 0 , 0 , 0 , 0 , FALSE , 0 ), -- a Create that failed phase-2 validation
     ( 1002 , decode('eaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaeaea','hex') , 2 , 0 , 0 , 0 , 0 , 0 , TRUE , 0 ), -- the token at some other address

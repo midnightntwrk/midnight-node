@@ -8987,12 +8987,10 @@ name = "midnight-primitives-candidate-registrations"
 version = "0.1.0"
 dependencies = [
  "frame-support",
- "hex",
  "hex-literal 1.1.0",
  "parity-scale-codec",
  "scale-info",
  "serde",
- "serde_valid",
  "sidechain-domain",
  "sp-api",
  "sp-core",
@@ -9071,7 +9069,6 @@ dependencies = [
  "cardano-serialization-lib",
  "db-sync-sqlx",
  "figment",
- "hex-literal 1.1.0",
  "itertools 0.14.0",
  "log",
  "lru 0.18.2",
@@ -9081,6 +9078,7 @@ dependencies = [
  "parity-scale-codec",
  "partner-chains-db-sync-data-sources",
  "partner-chains-plutus-data",
+ "rand 0.10.0",
  "serde",
  "sidechain-domain",
  "sp-api",
@@ -10920,7 +10918,6 @@ dependencies = [
  "sp-core",
  "sp-io",
  "sp-runtime",
- "test-log",
 ]
 
 [[package]]

@@ -16,10 +16,13 @@
 # Registers one local stake pool in the NIGHT registration set: a `Create`
 # (midnight-reserve-contracts, docs/transactions/registration.typ, 7a and 7b).
 #
-#   create-registration.sh [POOL_DIR]   (default /pool)
+#   create-registration.sh [POOL_DIR [SIGNATURES]]   (default /pool, no signatures)
 #
 # POOL_DIR holds the pool's cold, stake and payment keys and its node's session keys, as
-# configurations/midnight-nodes/midnight-node-N/keys does; the funded wallet
+# configurations/midnight-nodes/midnight-node-N/keys does. SIGNATURES is the JSON
+# `midnight-node night-registration-signatures` prints for the pool, as
+# sign-night-registrations.sh writes it; it gives the node's crch_signature, session keys
+# and their proofs of possession. The funded wallet
 # (/keys/funded_address.*) pays the fee and the node's ADA. register-night-candidates.sh
 # runs it for the local pools; by hand, from local-environment/src/networks/local-env:
 #
@@ -32,34 +35,40 @@
 #     -v "$PWD/configurations/init-night-registration:/scripts:ro" \
 #     "$CARDANO_IMAGE" -c "bash /scripts/create-registration.sh"
 #
-# The new node goes between its predecessors in both lists: the crch anchor (the node with
-# the greatest crch below the new one) and the pool anchor (the Head or the active
-# Registration with the greatest pool_id below the new one). When one node is both, the
-# Create spends it once (CreateOneAnchor); otherwise it spends both (CreateTwoAnchors). The
-# outputs come in the order the validator checks: the new node, the crch anchor, the pool
-# anchor. The pool's cold key signs (its hash is pool_id), and the transaction delegates the
-# pool's stake credential to the pool, registering it first if it is not.
+# The new node goes before its anchors in both lists: the crch anchor (the node with the
+# smallest crch above the new one, or the Tail) and the pool anchor (the active
+# Registration with the smallest pool_id above the new one, or the Tail). The new node
+# takes over each anchor's old link, and each anchor links to the new node. When one node
+# is both, the Create spends it once (CreateOneAnchor); otherwise it spends both
+# (CreateTwoAnchors). The outputs come in the order the validator checks: the new node, the
+# crch anchor, the pool anchor. The pool's cold key signs (its hash is pool_id), and the
+# transaction delegates the pool's stake credential to the pool, registering it first if
+# it is not.
 #
 # A pool that already has an active node is skipped, so the script can run again.
 #
-# crch: Midnight reads it as the 33-byte compressed ECDSA cross-chain key (MIP CRCH_LEN), but
-# the deployed validator requires 32 bytes, a known contract bug. The node's key is posted
-# without its 02/03 prefix byte so Cardano accepts the Create; Midnight then records the
-# registration as MalformedDatum. For the same reason `crch_signature` and the session keys'
-# signatures are placeholders: nothing verifies them on a malformed node.
+# crch is the node's 33-byte cross-chain key. Without SIGNATURES, `crch_signature` and the
+# session keys' signatures are placeholders over the public keys in POOL_DIR, and Midnight
+# records the registration as invalid.
 
 set -euo pipefail
 source "$(dirname "$0")/night-registration-common.sh"
 
 POOL_DIR=${1:-/pool}
+SIGNATURES=${2:-}
 FIXED_COST=340000000
 
 nr_init
 POOL_ID=$(cardano-cli latest stake-pool id --cold-verification-key-file "$POOL_DIR/cold.vkey" --output-format hex)
 OWNER_HASH=$(cardano-cli latest address key-hash --payment-verification-key-file "$POOL_DIR/payment.vkey")
 CROSS_CHAIN_KEY=$(tr -d '[:space:]' < "$POOL_DIR/sidechain.vkey")
-CRCH=${CROSS_CHAIN_KEY:2} # without the prefix byte: 32 bytes, as the deployed validator wants
+CRCH=$CROSS_CHAIN_KEY
 PLACEHOLDER_SIGNATURE=$(printf '00%.0s' $(seq 64))
+if [ -n "$SIGNATURES" ]; then
+  SIGNED_CRCH=$(jq -r '.cross_chain_pub_key' "$SIGNATURES")
+  [ "$SIGNED_CRCH" = "$CRCH" ] \
+    || { echo "ERROR: $SIGNATURES signs crch $SIGNED_CRCH, not the pool's $CRCH"; exit 1; }
+fi
 REWARD_ADDRESS=$(printf '00%.0s' $(seq 32)) # synthetic Midnight reward address
 echo "=== Create: pool $POOL_ID, crch $CRCH ==="
 
@@ -73,15 +82,21 @@ if jq -e --arg c "$CRCH" 'any(.[]; .crch == $c)' /tmp/nodes.json > /dev/null; th
   exit 1
 fi
 
-CRCH_ANCHOR=$(jq -c --arg c "$CRCH" '[.[] | select(.crch < $c and (.next_crch == "" or $c < .next_crch))]' /tmp/nodes.json)
-POOL_ANCHOR=$(jq -c --arg p "$POOL_ID" '[.[] | select(.in_pool_list and .pool < $p and (.next_pool == "" or $p < .next_pool))]' /tmp/nodes.json)
+CRCH_ANCHOR=$(jq -c --arg c "$CRCH" "$NR_JQ"'
+  [.[] | select(crch_less(.prev_crch; $c) and (.kind == "Tail" or crch_less($c; .crch)))]' /tmp/nodes.json)
+POOL_ANCHOR=$(jq -c --arg p "$POOL_ID" '
+  [.[] | select(.in_pool_list and .prev_pool < $p and (.kind == "Tail" or $p < .pool))]' /tmp/nodes.json)
 [ "$(jq length <<< "$CRCH_ANCHOR")" = 1 ] && [ "$(jq length <<< "$POOL_ANCHOR")" = 1 ] \
   || { echo "ERROR: no single crch and pool anchor"; jq . /tmp/nodes.json; exit 1; }
 CRCH_ANCHOR=$(jq -c '.[0]' <<< "$CRCH_ANCHOR")
 POOL_ANCHOR=$(jq -c '.[0]' <<< "$POOL_ANCHOR")
 
-# `keys` and `signatures` maps over the session keys the node has a file for; with an
-# argument, every value is that argument (the placeholder signatures).
+# The `keys` and `signatures` maps from SIGNATURES: each key's `public` or `proof`.
+signed_key_map() { # <field>
+  jq -c --arg field "$1" '{map: [.keys[] | {k: {bytes: .id}, v: {bytes: .[$field]}}]}' "$SIGNATURES"
+}
+# Without SIGNATURES, the maps over the session keys the node has a public key file for;
+# with an argument, every value is that argument (the placeholder signatures).
 session_key_map() { # [value]
   local entries=() id file
   for id in aura:61757261 babe:62616265 grandpa:6772616e; do
@@ -93,20 +108,30 @@ session_key_map() { # [value]
   printf '%s\n' "${entries[@]}" | jq -sc '{map: .}'
 }
 
+if [ -n "$SIGNATURES" ]; then
+  CRCH_SIGNATURE=$(jq -r '.cross_chain_signature' "$SIGNATURES")
+  KEYS=$(signed_key_map public)
+  KEY_SIGNATURES=$(signed_key_map proof)
+else
+  CRCH_SIGNATURE=$PLACEHOLDER_SIGNATURE
+  KEYS=$(session_key_map)
+  KEY_SIGNATURES=$(session_key_map "$PLACEHOLDER_SIGNATURE")
+fi
+
 # The new node takes over its anchors' old links.
 jq -n --arg crch "$CRCH" --arg pool "$POOL_ID" --arg owner "$OWNER_HASH" \
-  --arg next_crch "$(jq -r '.next_crch' <<< "$CRCH_ANCHOR")" \
-  --arg next_pool "$(jq -r '.next_pool' <<< "$POOL_ANCHOR")" \
-  --arg sig "$PLACEHOLDER_SIGNATURE" --arg reward "$REWARD_ADDRESS" --argjson cost "$FIXED_COST" \
-  --argjson keys "$(session_key_map)" --argjson signatures "$(session_key_map "$PLACEHOLDER_SIGNATURE")" '
+  --arg prev_crch "$(jq -r '.prev_crch' <<< "$CRCH_ANCHOR")" \
+  --arg prev_pool "$(jq -r '.prev_pool' <<< "$POOL_ANCHOR")" \
+  --arg sig "$CRCH_SIGNATURE" --arg reward "$REWARD_ADDRESS" --argjson cost "$FIXED_COST" \
+  --argjson keys "$KEYS" --argjson signatures "$KEY_SIGNATURES" '
   def b: {bytes: .};
   {constructor: 2, fields: [
     {constructor: 1, fields: []},              # active: True
-    ($crch | b), ($next_crch | b),             # crch, next_crch
-    ($pool | b), ($next_pool | b),             # pool_id, next_pool
+    ($crch | b), ($prev_crch | b),             # crch, prev_crch
+    ($pool | b), ($prev_pool | b),             # pool_id, prev_pool
     {constructor: 0, fields: [($owner | b)]},  # owner: VerificationKey(payment key hash)
-    ($sig | b),                                # crch_signature (placeholder)
-    $keys, $signatures,                        # session keys, their signatures (placeholders)
+    ($sig | b),                                # crch_signature
+    $keys, $signatures,                        # session keys, their signatures
     ($reward | b), {int: $cost}, {map: []}     # reward_address, fixed_cost, attributes
   ]}' > /tmp/node.json
 NODE_LOVELACE=$(nr_min_lovelace /tmp/node.json)
@@ -127,15 +152,15 @@ if [ "$(jq -r '.ref' <<< "$CRCH_ANCHOR")" = "$(jq -r '.ref' <<< "$POOL_ANCHOR")"
   echo '{"constructor": 2, "fields": []}' > /tmp/action.json
   anchor_input "$CRCH_ANCHOR"
   anchor_output "$CRCH_ANCHOR" \
-    "$(nr_with_next_pool "$(nr_with_next_crch "$CRCH_ANCHOR" "$CRCH")" "$POOL_ID")" /tmp/anchor.json
+    "$(nr_with_prev_pool "$(nr_with_prev_crch "$CRCH_ANCHOR" "$CRCH")" "$POOL_ID")" /tmp/anchor.json
 else
   echo "Anchors: crch $(jq -r '.kind + " " + .ref' <<< "$CRCH_ANCHOR"), pool $(jq -r '.kind + " " + .ref' <<< "$POOL_ANCHOR") (CreateTwoAnchors)"
   echo '{"constructor": 1, "fields": []}' > /tmp/action.json
   anchor_input "$CRCH_ANCHOR"
   anchor_input "$POOL_ANCHOR"
-  anchor_output "$CRCH_ANCHOR" "$(nr_with_next_crch "$CRCH_ANCHOR" "$CRCH")" /tmp/crch-anchor.json
+  anchor_output "$CRCH_ANCHOR" "$(nr_with_prev_crch "$CRCH_ANCHOR" "$CRCH")" /tmp/crch-anchor.json
   anchor_output "$POOL_ANCHOR" \
-    "$(nr_with_next_pool "$(jq -c '.datum' <<< "$POOL_ANCHOR")" "$POOL_ID")" /tmp/pool-anchor.json
+    "$(nr_with_prev_pool "$(jq -c '.datum' <<< "$POOL_ANCHOR")" "$POOL_ID")" /tmp/pool-anchor.json
 fi
 
 # The validator wants a delegation of some stake credential to the pool: the pool's own,

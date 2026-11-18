@@ -127,15 +127,7 @@ echo "Aiken version:"
 aiken --version
 
 echo "Compiling Aiken contracts with local config..."
-# From the local profile's placeholder hashes the build needs one more pass than its
-# verify retry allows: it fails with "Logic validators still reference stale dependency
-# hashes" (reserve_staging_params on staging_gov_auth). It has written the refreshed
-# hashes to aiken.toml by then, so a second run converges. Remove once
-# midnight-reserve-contracts builds the local profile in one run.
-if ! just build local; then
-    echo "Build did not converge in one run; building again from the refreshed hashes..."
-    just build local
-fi
+just build local
 
 # Check if plutus.json was generated
 if [[ ! -f "${PLUTUS_JSON}" ]]; then

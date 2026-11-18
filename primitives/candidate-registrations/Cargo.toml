@@ -14,8 +14,6 @@ sp-runtime.workspace = true
 parity-scale-codec.workspace = true
 scale-info.workspace = true
 serde = { workspace = true }
-serde_valid = { workspace = true, optional = true }
-hex = { workspace = true, features = ["serde"] }
 thiserror = { workspace = true, optional = true }
 sidechain-domain.workspace = true
 
@@ -26,11 +24,9 @@ hex-literal.workspace = true
 default = ["std"]
 std = [
     "frame-support/std",
-    "hex/std",
     "parity-scale-codec/std",
     "scale-info/std",
     "serde/std",
-    "serde_valid",
     "sidechain-domain/std",
     "sp-api/std",
     "sp-core/std",

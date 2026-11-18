@@ -22,14 +22,16 @@
 # The set (midnight-reserve-contracts, lib/registration/types.ak) is two sorted linked lists
 # over nodes at one address, each holding one token of the script's policy:
 #
-#   Head         { next_crch, next_pool }   -- constructor 0
-#   Reserved     { crch, next_crch }        -- constructor 1
-#   Registration { active, crch, next_crch, pool_id, next_pool, owner, crch_signature,
+#   Tail         { prev_crch, prev_pool }   -- constructor 0
+#   Reserved     { crch, prev_crch }        -- constructor 1
+#   Registration { active, crch, prev_crch, pool_id, prev_pool, owner, crch_signature,
 #                  keys, signatures, reward_address, fixed_cost, attributes }  -- constructor 2
 #
-# The crch list runs over every node; the pool list over the Head and the active
-# Registrations. #"" ends a list. Keys compare as byte strings, which lowercase hex compares
-# the same way, so the scripts compare hex strings.
+# The crch list runs over every node; the pool list over the active Registrations and the
+# Tail. Each link names the key of the node before its own, #"" on the first node; the
+# Tail is the last node of both lists and has no key of its own. crch keys sort by length,
+# then by bytes; pool ids by bytes. Lowercase hex of equal length compares as the bytes
+# do, so the scripts compare hex strings.
 
 NETWORK_MAGIC=42
 RUNTIME_VALUES=/runtime-values
@@ -53,9 +55,15 @@ nr_init() {
   echo '{"constructor": 0, "fields": []}' > /tmp/unit.json
 }
 
+# jq definitions the queries share.
+NR_JQ='
+  def crch_less(a; b):
+    if (a | length) == (b | length) then a < b else (a | length) < (b | length) end;
+'
+
 # Writes /tmp/nodes.json: one entry per node of the set, its datum and its place in the lists.
-#   ref, lovelace, datum, kind, crch (the crch-list key, "" for the Head), next_crch,
-#   in_pool_list, pool (the pool-list key, "" for the Head), next_pool, active
+#   ref, lovelace, datum, kind, crch (the crch-list key, "" for the Tail), prev_crch,
+#   in_pool_list, pool (the pool-list key, "" for the Tail), prev_pool, active
 nr_query_set() {
   cardano-cli latest query utxo --testnet-magic "$NETWORK_MAGIC" \
     --address "$VALIDATOR_ADDR" --output-json > /tmp/set.json
@@ -65,29 +73,29 @@ nr_query_set() {
     | map(.value.inlineDatum as $d
       | {ref: .key, lovelace: .value.value.lovelace, datum: $d}
       + if $d.constructor == 0 then
-          {kind: "Head", crch: "", next_crch: $d.fields[0].bytes,
-           in_pool_list: true, pool: "", next_pool: $d.fields[1].bytes, active: true}
+          {kind: "Tail", crch: "", prev_crch: $d.fields[0].bytes,
+           in_pool_list: true, pool: "", prev_pool: $d.fields[1].bytes, active: true}
         elif $d.constructor == 1 then
-          {kind: "Reserved", crch: $d.fields[0].bytes, next_crch: $d.fields[1].bytes,
+          {kind: "Reserved", crch: $d.fields[0].bytes, prev_crch: $d.fields[1].bytes,
            in_pool_list: false, active: false}
         else
           ($d.fields[0].constructor == 1) as $active
-          | {kind: "Registration", crch: $d.fields[1].bytes, next_crch: $d.fields[2].bytes,
-             in_pool_list: $active, pool: $d.fields[3].bytes, next_pool: $d.fields[4].bytes,
+          | {kind: "Registration", crch: $d.fields[1].bytes, prev_crch: $d.fields[2].bytes,
+             in_pool_list: $active, pool: $d.fields[3].bytes, prev_pool: $d.fields[4].bytes,
              active: $active}
         end)' /tmp/set.json > /tmp/nodes.json
 }
 
 # Prints a node's datum with its crch-list link set to $2.
-nr_with_next_crch() { # <node json> <link>
+nr_with_prev_crch() { # <node json> <link>
   jq -c --arg link "$2" '.datum
     | if .constructor == 0 then .fields[0].bytes = $link
       elif .constructor == 1 then .fields[1].bytes = $link
       else .fields[2].bytes = $link end' <<< "$1"
 }
 
-# Prints a datum with its pool-list link set to $2 (the Head or a Registration).
-nr_with_next_pool() { # <datum json> <link>
+# Prints a datum with its pool-list link set to $2 (the Tail or a Registration).
+nr_with_prev_pool() { # <datum json> <link>
   jq -c --arg link "$2" 'if .constructor == 0 then .fields[1].bytes = $link
     else .fields[4].bytes = $link end' <<< "$1"
 }
@@ -111,7 +119,7 @@ nr_node_lovelace() { # <datum file> <floor>
 # The two largest pure-ADA UTxOs of the funded wallet: "<funding> <collateral>".
 nr_wallet_utxos() {
   cardano-cli latest query utxo --testnet-magic "$NETWORK_MAGIC" --address "$WALLET_ADDR" --output-text \
-  | "$BUSYBOX" awk 'NR>2 && $4=="lovelace" && $6=="TxOutDatumNone" {
+  | "$BUSYBOX" awk 'NR>2 && $4=="lovelace" && ($6=="NoDatum" || $6=="TxOutDatumNone") {
       v=$3+0; ref=$1"#"$2;
       if (v>m1) { m2=m1; u2=u1; m1=v; u1=ref } else if (v>m2) { m2=v; u2=ref } }
     END { print u1, u2 }'
