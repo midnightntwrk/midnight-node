@@ -336,6 +336,7 @@ async fn index_exists(pool: &Pool<Postgres>, index_name: &str) -> Result<bool, s
 #[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
 pub(crate) struct RegistrationDepositRow {
 	pub block_no: BlockNumber,
+	pub epoch_no: EpochNumber,
 	pub tx_index_in_block: TxIndexInBlock,
 	pub utxo_tx_hash: [u8; 32],
 	pub utxo_index: TxIndex,
@@ -379,6 +380,7 @@ pub(crate) async fn get_registration_deposits(
 ) -> Result<Vec<RegistrationDepositRow>, SqlxError> {
 	let sql = "SELECT DISTINCT ON (block.block_no, tx.block_index)
 			block.block_no     AS block_no,
+			block.epoch_no     AS epoch_no,
 			tx.block_index     AS tx_index_in_block,
 			tx.hash            AS utxo_tx_hash,
 			tx_out.index       AS utxo_index,
