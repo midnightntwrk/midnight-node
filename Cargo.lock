@@ -8888,7 +8888,6 @@ dependencies = [
  "pallet-tx-pause",
  "pallet-version",
  "parity-scale-codec",
- "plutus",
  "runtime-common",
  "scale-info",
  "serde",

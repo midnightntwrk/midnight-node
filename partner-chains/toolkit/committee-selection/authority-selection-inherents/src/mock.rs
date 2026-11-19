@@ -79,3 +79,31 @@ impl AuthoritySelectionDataSource for MockAuthoritySelectionDataSource {
 		Ok(for_epoch)
 	}
 }
+
+/// Mock implementing [RegisteredCandidatesSource]: the same candidates for every epoch, and
+/// the epochs it was asked for.
+#[derive(Default)]
+pub struct MockRegisteredCandidatesSource {
+	/// Candidates returned for every epoch.
+	pub candidates: Vec<RegisteredCandidate>,
+	/// Epochs the candidates were requested for, in order.
+	pub requested_epochs: std::sync::Mutex<Vec<McEpochNumber>>,
+}
+
+impl MockRegisteredCandidatesSource {
+	/// A source returning `candidates` for every epoch.
+	pub fn new(candidates: Vec<RegisteredCandidate>) -> Self {
+		Self { candidates, requested_epochs: Default::default() }
+	}
+}
+
+#[async_trait::async_trait]
+impl RegisteredCandidatesSource for MockRegisteredCandidatesSource {
+	async fn get_registered_candidates(
+		&self,
+		for_epoch: McEpochNumber,
+	) -> Result<Vec<RegisteredCandidate>, Box<dyn std::error::Error + Send + Sync>> {
+		self.requested_epochs.lock().unwrap().push(for_epoch);
+		Ok(self.candidates.clone())
+	}
+}

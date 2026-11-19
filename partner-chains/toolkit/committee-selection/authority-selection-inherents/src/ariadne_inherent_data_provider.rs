@@ -1,7 +1,7 @@
 //! Logic to provide committee selection inputs compatible with the Ariadne algorithm, based on Cardano observation.
-#[cfg(feature = "std")]
-use crate::authority_selection_inputs::AuthoritySelectionDataSource;
 use crate::authority_selection_inputs::AuthoritySelectionInputs;
+#[cfg(feature = "std")]
+use crate::authority_selection_inputs::{AuthoritySelectionDataSource, RegisteredCandidatesSource};
 use parity_scale_codec::{Decode, Encode};
 #[cfg(feature = "std")]
 use {
@@ -39,7 +39,9 @@ impl AriadneInherentDataProvider {
 	/// - `parent_hash`: parent hash of the current block
 	/// - `slot`: slot of the current block
 	/// - `data_source`: data source implementing [AuthoritySelectionDataSource]
+	/// - `registered_candidates_source`: the registered candidates and their stake
 	/// - `mc_reference_epoch`: latest stable mainchain epoch
+	#[allow(clippy::too_many_arguments)]
 	pub async fn new<Block, CommitteeMember, T>(
 		client: &T,
 		sc_slot_config: &ScSlotConfig,
@@ -47,6 +49,7 @@ impl AriadneInherentDataProvider {
 		parent_hash: <Block as BlockT>::Hash,
 		slot: Slot,
 		data_source: &(dyn AuthoritySelectionDataSource + Send + Sync),
+		registered_candidates_source: &(dyn RegisteredCandidatesSource + Send + Sync),
 		mc_reference_epoch: McEpochNumber,
 	) -> Result<Self, InherentProviderCreationError>
 	where
@@ -75,8 +78,13 @@ impl AriadneInherentDataProvider {
 		// Additionally, in current implementation, the inequality below is always true, thus there is no need to make it more accurate.
 		let scripts = client.runtime_api().get_main_chain_scripts(parent_hash)?;
 		if data_epoch < mc_reference_epoch {
-			Ok(AriadneInherentDataProvider::from_mc_data(data_source, for_mc_epoch, scripts)
-				.await?)
+			Ok(AriadneInherentDataProvider::from_mc_data(
+				data_source,
+				registered_candidates_source,
+				for_mc_epoch,
+				scripts,
+			)
+			.await?)
 		} else {
 			Ok(AriadneInherentDataProvider { data: None })
 		}
@@ -84,13 +92,19 @@ impl AriadneInherentDataProvider {
 
 	async fn from_mc_data(
 		candidate_data_source: &(dyn AuthoritySelectionDataSource + Send + Sync),
+		registered_candidates_source: &(dyn RegisteredCandidatesSource + Send + Sync),
 		for_epoch: McEpochNumber,
 		scripts: MainChainScripts,
 	) -> Result<Self, InherentProviderCreationError> {
 		Ok(Self {
 			data: Some(
-				AuthoritySelectionInputs::from_mc_data(candidate_data_source, for_epoch, scripts)
-					.await?,
+				AuthoritySelectionInputs::from_mc_data(
+					candidate_data_source,
+					registered_candidates_source,
+					for_epoch,
+					scripts,
+				)
+				.await?,
 			),
 		})
 	}
@@ -202,8 +216,9 @@ impl sp_inherents::InherentDataProvider for AriadneInherentDataProvider {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::RegisteredCandidate;
 	use crate::ariadne_inherent_data_provider::AriadneInherentDataProvider;
-	use crate::mock::MockAuthoritySelectionDataSource;
+	use crate::mock::{MockAuthoritySelectionDataSource, MockRegisteredCandidatesSource};
 	use crate::runtime_api_mock::*;
 	use SlotDuration;
 	use sidechain_domain::mainchain_epoch::*;
@@ -224,6 +239,7 @@ mod tests {
 			// This is the slot that will be used to calculate current_epoch_number
 			Slot::from(400u64),
 			&MockAuthoritySelectionDataSource::default(),
+			&MockRegisteredCandidatesSource::default(),
 			mc_reference_epoch,
 		)
 		.await;
@@ -249,6 +265,7 @@ mod tests {
 			&MockAuthoritySelectionDataSource::default()
 				.with_permissioned_candidates(vec![None, None, None, None, None])
 				.with_num_permissioned_candidates(3),
+			&MockRegisteredCandidatesSource::default(),
 			mc_reference_epoch,
 		)
 		.await;
@@ -277,6 +294,7 @@ mod tests {
 			&MockAuthoritySelectionDataSource::default()
 				.with_permissioned_candidates(vec![Some(vec![]); 5])
 				.with_epoch_nonce(None),
+			&MockRegisteredCandidatesSource::default(),
 			mc_reference_epoch,
 		)
 		.await;
@@ -298,12 +316,50 @@ mod tests {
 			&MockAuthoritySelectionDataSource::default()
 				.with_permissioned_candidates(vec![None, None, None, None, None])
 				.with_num_permissioned_candidates(0),
+			&MockRegisteredCandidatesSource::default(),
 			mc_reference_epoch,
 		)
 		.await;
 
 		assert!(ariadne_idp.is_ok());
 		assert!(ariadne_idp.unwrap().data.is_some());
+	}
+
+	#[tokio::test]
+	async fn inputs_carry_the_registered_candidates_for_the_epoch_selected_for() {
+		let next_unset_epoch_number = ScEpochNumber(42);
+		let mc_reference_epoch = McEpochNumber(5);
+		let candidate = RegisteredCandidate {
+			pool_id: MainchainKeyHash([1; 28]),
+			cross_chain_pub_key: SidechainPublicKey(vec![2; 33]),
+			keys: CandidateKeys(vec![]),
+			stake: StakeDelegation(3),
+		};
+		let registered = MockRegisteredCandidatesSource::new(vec![candidate.clone()]);
+
+		let ariadne_idp = AriadneInherentDataProvider::new(
+			&client(next_unset_epoch_number),
+			&sc_slot_config(),
+			&epoch_config(),
+			H256::zero(),
+			Slot::from(400u64),
+			&MockAuthoritySelectionDataSource::default().with_permissioned_candidates(vec![
+				Some(
+					vec![]
+				);
+				5
+			]),
+			&registered,
+			mc_reference_epoch,
+		)
+		.await
+		.unwrap();
+
+		assert_eq!(ariadne_idp.data.unwrap().registered_candidates, vec![candidate]);
+		let for_epoch =
+			sc_epoch_to_mc_epoch(next_unset_epoch_number, &sc_slot_config(), &epoch_config())
+				.unwrap();
+		assert_eq!(*registered.requested_epochs.lock().unwrap(), vec![for_epoch]);
 	}
 
 	fn sc_slot_config() -> ScSlotConfig {

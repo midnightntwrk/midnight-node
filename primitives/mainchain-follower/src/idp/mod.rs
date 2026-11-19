@@ -24,7 +24,9 @@ pub mod cnight_observation;
 pub mod federated_authority_observation;
 
 #[cfg(feature = "std")]
-pub use candidate_registrations::CandidateRegistrationsInherentDataProvider;
+pub use candidate_registrations::{
+	CandidateRegistrationsInherentDataProvider, RegisteredCandidatesForSelection,
+};
 #[cfg(feature = "std")]
 pub use cnight_observation::{
 	DEFAULT_CARDANO_BLOCK_WINDOW_SIZE, IDPCreationError,

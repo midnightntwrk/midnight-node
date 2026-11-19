@@ -125,5 +125,9 @@ decl_runtime_apis! {
 		///
 		/// `None` means it would be admitted as valid.
 		fn validate_registration(datum: RegistrationDatum) -> Option<RegistrationInvalidReason>;
+
+		/// Every pool that holds an active registration, for committee
+		/// selection.
+		fn active_registrations() -> Vec<ActiveRegistration>;
 	}
 }
