@@ -426,12 +426,6 @@ impl PartialOrd for ObservedUtxoHeader {
 /// ordered tx_position and then by variant rank.
 pub const DATA_ORDERED_UTXOS_SPEC_VERSION: u32 = 2_000_000;
 
-/// First runtime `spec_version` under which a cost-bounded batch that admits every
-/// fetched UTXO still stops at the page frontier, rather than reaching the Cardano
-/// tip past rows a full page never fetched. Validators must agree on the cut, so it
-/// changes with the runtime, not the node binary.
-pub const FRONTIER_HOLDS_WITHOUT_DECODED_UTXO_SPEC_VERSION: u32 = 2_001_300;
-
 impl ObservedUtxoData {
 	/// Mapping mutations run before asset events so an `AssetCreate` always
 	/// observes the final registration state, and removals run before
@@ -569,8 +563,16 @@ pub struct ObservationCostModel {
 	pub budget_bytes: u32,
 }
 
+/// First [`CNightObservationApi`] version under which a cost-bounded batch that admits
+/// every fetched UTXO still stops at the page frontier, rather than reaching the
+/// Cardano tip past rows a full page never fetched. Validators must agree on the cut,
+/// so it changes with the runtime, not the node binary.
+pub const FRONTIER_HOLDS_API_VERSION: u32 = 3;
+
 decl_runtime_apis! {
-	#[api_version(2)]
+	/// Version 3 adds no methods: it marks runtimes whose observation batches hold the
+	/// page frontier ([`FRONTIER_HOLDS_API_VERSION`]).
+	#[api_version(3)]
 	pub trait CNightObservationApi {
 		/// Get the contract address on Cardano which emits registration mappings in utxo datums
 		fn get_mapping_validator_address() -> Vec<u8>;
@@ -582,13 +584,11 @@ decl_runtime_apis! {
 
 		/// Prices for cutting the observation batch by cost. `None` when the runtime
 		/// could not price a cNIGHT-generates-DUST update; callers then halt
-		/// observation.
-		#[api_version(2)]
+		/// observation. Since version 2.
 		fn get_observation_cost_model() -> Option<ObservationCostModel>;
 
-		/// Where the next batch starts. Version 1 exported only the position, as
-		/// `get_next_cardano_position`.
-		#[api_version(2)]
+		/// Where the next batch starts. Since version 2; version 1 exported only the
+		/// position, as `get_next_cardano_position`.
 		fn get_next_cardano_cursor() -> CardanoCursor;
 	}
 }
