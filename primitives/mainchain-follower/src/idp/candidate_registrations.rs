@@ -14,11 +14,15 @@
 //! Candidate Registrations Inherent Data Provider
 
 use crate::CandidateRegistrationsDataSource;
+use authority_selection_inherents::{RegisteredCandidate, RegisteredCandidatesSource};
 use midnight_primitives_candidate_registrations::{
-	CandidateRegistrationsApi, INHERENT_IDENTIFIER, InherentError, RegistrationsObservation,
+	ActiveRegistration, CandidateRegistrationsApi, INHERENT_IDENTIFIER, InherentError,
+	RegistrationsObservation,
 };
 use parity_scale_codec::Decode;
-use sidechain_domain::McBlockHash;
+use sidechain_domain::{
+	CandidateKey, CandidateKeys, MainchainKeyHash, McBlockHash, McEpochNumber, SidechainPublicKey,
+};
 use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_runtime::traits::Block as BlockT;
 use std::error::Error;
@@ -93,5 +97,194 @@ impl sp_inherents::InherentDataProvider for CandidateRegistrationsInherentDataPr
 		let error = InherentError::decode(&mut error).ok()?;
 
 		Some(Err(sp_inherents::Error::Application(Box::from(error))))
+	}
+}
+
+/// The registered candidates committee selection takes: the pools with an
+/// active registration in the state of the parent block, each weighted by the
+/// stake Cardano delegates to it.
+pub struct RegisteredCandidatesForSelection<'a> {
+	active: Vec<ActiveRegistration>,
+	data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
+}
+
+impl<'a> RegisteredCandidatesForSelection<'a> {
+	/// The active registrations in the state of `parent_hash`; none when the
+	/// runtime has no registrations pallet.
+	pub fn new<Block, C>(
+		client: &C,
+		data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
+		parent_hash: <Block as BlockT>::Hash,
+	) -> Result<Self, Box<dyn Error + Send + Sync>>
+	where
+		Block: BlockT,
+		C: ProvideRuntimeApi<Block>,
+		C::Api: CandidateRegistrationsApi<Block>,
+	{
+		let api = client.runtime_api();
+		let active = if api.has_api::<dyn CandidateRegistrationsApi<Block>>(parent_hash)? {
+			api.active_registrations(parent_hash)?
+		} else {
+			Vec::new()
+		};
+		Ok(Self::from_active(active, data_source))
+	}
+
+	/// The given active registrations.
+	pub fn from_active(
+		active: Vec<ActiveRegistration>,
+		data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
+	) -> Self {
+		Self { active, data_source }
+	}
+}
+
+#[async_trait::async_trait]
+impl RegisteredCandidatesSource for RegisteredCandidatesForSelection<'_> {
+	/// The active registrations of pools that have stake in the epoch whose
+	/// stake distribution backs `for_epoch`; a pool without it is left out.
+	async fn get_registered_candidates(
+		&self,
+		for_epoch: McEpochNumber,
+	) -> Result<Vec<RegisteredCandidate>, Box<dyn Error + Send + Sync>> {
+		if self.active.is_empty() {
+			return Ok(Vec::new());
+		}
+		let pool_ids: Vec<MainchainKeyHash> =
+			self.active.iter().map(|registration| registration.pool_id).collect();
+		let stakes = self.data_source.get_registered_candidate_stake(for_epoch, &pool_ids).await?;
+
+		Ok(self
+			.active
+			.iter()
+			.filter_map(|registration| {
+				Some(RegisteredCandidate {
+					pool_id: registration.pool_id,
+					cross_chain_pub_key: SidechainPublicKey(
+						registration.cross_chain_pub_key.0.to_vec(),
+					),
+					keys: CandidateKeys(
+						registration
+							.keys
+							.iter()
+							.map(|(id, bytes)| CandidateKey { id: *id, bytes: bytes.clone() })
+							.collect(),
+					),
+					stake: *stakes.get(&registration.pool_id)?,
+				})
+			})
+			.collect())
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use midnight_primitives_candidate_registrations::{
+		CardanoTxPosition, CrossChainPublicKeyBytes,
+	};
+	use sidechain_domain::StakeDelegation;
+	use std::collections::BTreeMap;
+	use std::sync::Mutex;
+
+	/// Stake for the pools it was given, recording each query.
+	struct Stakes {
+		stakes: BTreeMap<MainchainKeyHash, StakeDelegation>,
+		queries: Mutex<Vec<(McEpochNumber, Vec<MainchainKeyHash>)>>,
+	}
+
+	#[async_trait::async_trait]
+	impl CandidateRegistrationsDataSource for Stakes {
+		async fn get_registrations(
+			&self,
+			_validator_address: &str,
+			_start_position: CardanoTxPosition,
+			_up_to_block: &McBlockHash,
+			_limit: u32,
+		) -> Result<RegistrationsObservation, Box<dyn Error + Send + Sync>> {
+			unimplemented!("not read by selection")
+		}
+
+		async fn get_registered_candidate_stake(
+			&self,
+			epoch: McEpochNumber,
+			pool_ids: &[MainchainKeyHash],
+		) -> Result<BTreeMap<MainchainKeyHash, StakeDelegation>, Box<dyn Error + Send + Sync>> {
+			self.queries.lock().unwrap().push((epoch, pool_ids.to_vec()));
+			Ok(self.stakes.clone())
+		}
+	}
+
+	fn stakes(stakes: &[(u8, u64)]) -> Stakes {
+		Stakes {
+			stakes: stakes
+				.iter()
+				.map(|(pool, stake)| (MainchainKeyHash([*pool; 28]), StakeDelegation(*stake)))
+				.collect(),
+			queries: Mutex::new(Vec::new()),
+		}
+	}
+
+	fn active(pool: u8) -> ActiveRegistration {
+		ActiveRegistration {
+			pool_id: MainchainKeyHash([pool; 28]),
+			cross_chain_pub_key: CrossChainPublicKeyBytes([pool; 33]),
+			keys: vec![(*b"aura", vec![pool; 32]), (*b"gran", vec![pool | 0x80; 32])],
+		}
+	}
+
+	#[tokio::test]
+	async fn active_registrations_with_stake_are_candidates() {
+		let data_source = stakes(&[(1, 100), (3, 300)]);
+		let source = RegisteredCandidatesForSelection::from_active(
+			vec![active(1), active(2), active(3)],
+			&data_source,
+		);
+
+		let candidates = source.get_registered_candidates(McEpochNumber(7)).await.unwrap();
+
+		assert_eq!(
+			candidates,
+			vec![
+				RegisteredCandidate {
+					pool_id: MainchainKeyHash([1; 28]),
+					cross_chain_pub_key: SidechainPublicKey(vec![1; 33]),
+					keys: CandidateKeys(vec![
+						CandidateKey { id: *b"aura", bytes: vec![1; 32] },
+						CandidateKey { id: *b"gran", bytes: vec![0x81; 32] },
+					]),
+					stake: StakeDelegation(100),
+				},
+				RegisteredCandidate {
+					pool_id: MainchainKeyHash([3; 28]),
+					cross_chain_pub_key: SidechainPublicKey(vec![3; 33]),
+					keys: CandidateKeys(vec![
+						CandidateKey { id: *b"aura", bytes: vec![3; 32] },
+						CandidateKey { id: *b"gran", bytes: vec![0x83; 32] },
+					]),
+					stake: StakeDelegation(300),
+				},
+			]
+		);
+		assert_eq!(
+			*data_source.queries.lock().unwrap(),
+			vec![(
+				McEpochNumber(7),
+				vec![
+					MainchainKeyHash([1; 28]),
+					MainchainKeyHash([2; 28]),
+					MainchainKeyHash([3; 28])
+				]
+			)]
+		);
+	}
+
+	#[tokio::test]
+	async fn no_active_registrations_need_no_stake() {
+		let data_source = stakes(&[(1, 100)]);
+		let source = RegisteredCandidatesForSelection::from_active(vec![], &data_source);
+
+		assert_eq!(source.get_registered_candidates(McEpochNumber(7)).await.unwrap(), vec![]);
+		assert!(data_source.queries.lock().unwrap().is_empty());
 	}
 }

@@ -33,7 +33,11 @@ AIKEN_TOML="${CONTRACTS_DIR}/aiken.toml"
 PLUTUS_JSON="${CONTRACTS_DIR}/plutus-local.json"
 
 # Transform JSON to the format the contracts CLI parses
-export PERMISSIONED_CANDIDATES=$(jq .initial_permissioned_candidates /permissioned-candidates-config.json | sed 's/"//g' | sed -E 's/:[[:space:]]*0x/:/g')
+# The chain spec starts the chain with every initial permissioned candidate; Cardano gets the
+# first CARDANO_PERMISSIONED_CANDIDATES of them (all when unset), so the rest can register.
+export PERMISSIONED_CANDIDATES=$(jq --arg n "${CARDANO_PERMISSIONED_CANDIDATES:-}" \
+  '.initial_permissioned_candidates | if $n == "" then . else .[0:($n | tonumber)] end' \
+  /permissioned-candidates-config.json | sed 's/"//g' | sed -E 's/:[[:space:]]*0x/:/g')
 
 # Copy contracts to writable location.
 # Wipe any leftover state from a previous failed run on this container layer —

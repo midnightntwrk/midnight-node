@@ -87,6 +87,10 @@ services:
       - ./configurations/contract-compiler/.env:/.env
       - ./configurations/contract-compiler/compile-contracts.sh:/compile-contracts.sh
       - ../../../../res/local/permissioned-candidates-config.json:/permissioned-candidates-config.json
+    environment:
+      # Cardano's permissioned candidates: the first four of the chain spec's (nodes 1-4).
+      # Node 5 starts the chain as permissioned, then holds its seat as a registered pool.
+      - CARDANO_PERMISSIONED_CANDIDATES=4
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -738,14 +742,13 @@ services:
       # cardano-cli prints a script failure's validity range with '∞'; without a UTF-8
       # locale it crashes on that instead of printing the failure.
       - LANG=C.UTF-8
-      # The permissioned candidates whose crch Init reserves. Nodes 3-5 are permissioned
-      # too, but they are the pools register-night-candidates registers with their own
-      # crch, which a Reserved node would refuse.
-      - NIGHT_RESERVED_NODES=midnight-node-1 midnight-node-2
+      # The permissioned candidates on Cardano (CARDANO_PERMISSIONED_CANDIDATES of
+      # contract-compiler), whose crch Init reserves.
+      - NIGHT_RESERVED_NODES=midnight-node-1 midnight-node-2 midnight-node-3 midnight-node-4
     entrypoint: ["/bin/bash", "/init-night-registration.sh"]
 
-  # Signs the local pools' (nodes 3-5) NIGHT registrations with their nodes' keys, once the
-  # chain has started and its genesis hash, which the signatures name, is known.
+  # Signs the local pool's (node 5) NIGHT registration with its node's keys, once the chain
+  # has started and its genesis hash, which the signatures name, is known.
   sign-night-registrations:
     container_name: sign-night-registrations
     image: ${MIDNIGHT_NODE_IMAGE}
@@ -763,12 +766,12 @@ services:
       - ./configurations/midnight-nodes:/pools:ro
       - ./configurations/init-night-registration:/scripts:ro
     environment:
-      - NIGHT_REGISTRATION_POOLS=midnight-node-3 midnight-node-4 midnight-node-5
+      - NIGHT_REGISTRATION_POOLS=midnight-node-5
     entrypoint: ["/bin/bash", "/scripts/sign-night-registrations.sh"]
     restart: "no"
 
-  # Registers the local pools (nodes 3-5) in the NIGHT registration set, one Create each,
-  # once the chain has started with its permissioned candidates.
+  # Registers the local pool (node 5) in the NIGHT registration set, one Create, once the
+  # chain has started with its permissioned candidates.
   register-night-candidates:
     container_name: register-night-candidates
     image: ${CARDANO_IMAGE}
@@ -793,7 +796,7 @@ services:
     environment:
       - CARDANO_NODE_SOCKET_PATH=/data/node.socket
       - LANG=C.UTF-8
-      - NIGHT_REGISTRATION_POOLS=midnight-node-3 midnight-node-4 midnight-node-5
+      - NIGHT_REGISTRATION_POOLS=midnight-node-5
     entrypoint: ["/bin/bash", "/scripts/register-night-candidates.sh"]
     restart: "no"
 

@@ -14,7 +14,7 @@
 use alloc::vec::Vec;
 use authority_selection_inherents::{
 	AriadneInherentDataProvider, AuthoritySelectionInputs, CommitteeMember, MaybeFromCandidateKeys,
-	RegisterValidatorSignedMessage, filter_trustless_candidates_registrations,
+	RegisteredCandidate, filter_invalid_registered_candidates,
 };
 use frame_support::{
 	Hashable,
@@ -217,13 +217,10 @@ impl pallet_session_validator_management::Config for Test {
 		input: AuthoritySelectionInputs,
 		_sidechain_epoch: ScEpochNumber,
 	) -> Option<BoundedVec<Self::CommitteeMember, Self::MaxValidators>> {
-		let candidates: Vec<_> = filter_trustless_candidates_registrations(
-			input.registered_candidates,
-			Sidechain::genesis_utxo(),
-		)
-		.into_iter()
-		.map(|c| c.0.into())
-		.collect();
+		let candidates: Vec<_> = filter_invalid_registered_candidates(input.registered_candidates)
+			.into_iter()
+			.map(|c| c.0.into())
+			.collect();
 		if candidates.is_empty() { None } else { Some(BoundedVec::truncate_from(candidates)) }
 	}
 
@@ -410,47 +407,15 @@ pub fn for_next_n_blocks_after_finalizing(n: u32, f: &dyn Fn()) {
 pub fn create_inherent_data_struct(
 	expected_authorities: &[TestKeys],
 ) -> AriadneInherentDataProvider {
-	let genesis_utxo = pallet_sidechain::Pallet::<Test>::genesis_utxo();
-
-	let candidates: Vec<CandidateRegistrations> = expected_authorities
+	let candidates: Vec<RegisteredCandidate> = expected_authorities
 		.iter()
 		.map(|validator| {
-			let validator_pub_key: [u8; 33] =
-				validator.cross_chain.public().to_raw_vec().try_into().unwrap();
-			let mainchain_pub_key_seed: [u8; 32] = validator_pub_key.blake2_256();
-			let dummy_mainchain_pub_key: ed25519::Pair = Pair::from_seed(&mainchain_pub_key_seed);
-			let registration_utxo = UtxoId::default();
-			let signed_message = RegisterValidatorSignedMessage {
-				genesis_utxo,
-				sidechain_pub_key: validator.cross_chain.public().into_inner().0.to_vec(),
-				registration_utxo,
-			};
-
-			let signed_message_encoded = plutus::to_datum_cbor_bytes(signed_message);
-
-			let mainchain_signature = dummy_mainchain_pub_key.sign(&signed_message_encoded[..]);
-			let sidechain_signature = validator.cross_chain.sign(&signed_message_encoded[..]);
-
-			let registration_data = RegistrationData {
-				registration_utxo,
-				sidechain_signature: SidechainSignature(
-					sidechain_signature.into_inner().0[..64].to_vec(),
-				),
-				mainchain_signature: MainchainSignature(mainchain_signature.0),
-				cross_chain_signature: CrossChainSignature(vec![]),
-				sidechain_pub_key: SidechainPublicKey(
-					validator.cross_chain.public().into_inner().0.to_vec(),
-				),
-				cross_chain_pub_key: CrossChainPublicKey(vec![]),
+			let cross_chain_pub_key = validator.cross_chain.public().into_inner().0;
+			RegisteredCandidate {
+				pool_id: MainchainKeyHash::from_vkey(&cross_chain_pub_key.blake2_256()),
+				cross_chain_pub_key: SidechainPublicKey(cross_chain_pub_key.to_vec()),
 				keys: validator.candidate_keys(),
-				utxo_info: UtxoInfo::default(),
-				tx_inputs: vec![registration_utxo],
-			};
-
-			CandidateRegistrations {
-				stake_pool_public_key: StakePoolPublicKey(dummy_mainchain_pub_key.public().0),
-				registrations: vec![registration_data],
-				stake_delegation: Some(StakeDelegation(7)),
+				stake: StakeDelegation(7),
 			}
 		})
 		.collect();

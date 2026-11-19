@@ -123,10 +123,11 @@ pub mod weights;
 pub mod pallet {
 	use alloc::vec::Vec;
 	use midnight_primitives_candidate_registrations::{
-		CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchHash, CrossChainAccount,
-		CrossChainKeyMessage, KeyBytes, KeyTypeIdBytes, ObservedRegistration, RegistrationDatum,
-		RegistrationEvent, RegistrationEventKind, RegistrationInvalidReason, RegistrationNode,
-		RegistrationRecord, RegistrationState, SessionKeyAuthority,
+		ActiveRegistration, CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchHash,
+		CrossChainAccount, CrossChainKeyMessage, CrossChainPublicKeyBytes, KeyBytes,
+		KeyTypeIdBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent,
+		RegistrationEventKind, RegistrationInvalidReason, RegistrationNode, RegistrationRecord,
+		RegistrationState, SessionKeyAuthority,
 	};
 	use sidechain_domain::{MainchainKeyHash, cardano_address::validate_enterprise_script_address};
 	use sp_runtime::traits::OpaqueKeys;
@@ -549,22 +550,36 @@ pub mod pallet {
 		}
 
 		/// Every pool that currently holds an active registration, with what
-		/// committee selection needs from this pallet.
+		/// committee selection needs from this pallet: the cross-chain key the
+		/// candidate's authority id is, and its session keys.
 		///
-		/// Stake is not here. It is Cardano's, it changes every epoch, and it
-		/// arrives through the selection inherent — which is also why a pool
-		/// the stake list does not name is simply not a candidate that epoch,
-		/// without anything here having to change.
+		/// Stake is not here. It is Cardano's, it changes every epoch, and the
+		/// node joins it to these when it builds the selection inputs.
 		/// The keys are the ones admission assembled and verified, not a fresh
 		/// reading of the datum's bytes.
-		pub fn active_candidates() -> Vec<(MainchainKeyHash, T::AccountId, KeysOf<T>)> {
+		pub fn active_candidates() -> Vec<(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>)> {
 			Registrations::<T>::iter()
 				.filter_map(|(pool_id, record)| match record {
 					RegistrationRecord::Active { cross_chain_pub_key, session_keys, .. } => {
-						let account = T::CrossChainAccount::account_id(&cross_chain_pub_key);
-						Some((pool_id, account, session_keys))
+						Some((pool_id, cross_chain_pub_key, session_keys))
 					},
 					_ => None,
+				})
+				.collect()
+		}
+
+		/// [`Self::active_candidates`] with the session keys as raw bytes by key
+		/// type id, as the runtime API hands them to the node.
+		pub fn active_registrations() -> Vec<ActiveRegistration> {
+			Self::active_candidates()
+				.into_iter()
+				.map(|(pool_id, cross_chain_pub_key, session_keys)| ActiveRegistration {
+					pool_id,
+					cross_chain_pub_key,
+					keys: KeysOf::<T>::key_ids()
+						.iter()
+						.map(|id| (id.0, session_keys.get_raw(*id).to_vec()))
+						.collect(),
 				})
 				.collect()
 		}

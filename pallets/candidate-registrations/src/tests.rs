@@ -343,7 +343,7 @@ fn a_fully_proven_registration_is_admitted() {
 		let candidates = pallet::Pallet::<Test>::active_candidates();
 		assert_eq!(candidates.len(), 1);
 		assert_eq!(candidates[0].0, operator.pool_id());
-		assert_eq!(candidates[0].1, operator.account_id());
+		assert_eq!(candidates[0].1, CrossChainPublicKeyBytes(operator.cross_chain.public().0));
 	});
 }
 

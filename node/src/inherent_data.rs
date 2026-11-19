@@ -57,7 +57,7 @@ use midnight_primitives_mainchain_follower::{
 	MidnightCNightObservationDataSource,
 	idp::{
 		CandidateRegistrationsInherentDataProvider, FederatedAuthorityInherentDataProvider,
-		MidnightCNightObservationInherentDataProvider,
+		MidnightCNightObservationInherentDataProvider, RegisteredCandidatesForSelection,
 	},
 };
 
@@ -149,6 +149,15 @@ where
 			e
 		})?;
 
+		let registered_candidates = RegisteredCandidatesForSelection::new(
+			client.as_ref(),
+			candidate_registrations_data_source.as_ref(),
+			parent_hash,
+		)
+		.map_err(|e| {
+			log::warn!("Failed to read registered candidates for proposal: {e}");
+			e
+		})?;
 		let ariadne_data_provider = AriadneIDP::new(
 			client.as_ref(),
 			sc_slot_config,
@@ -156,6 +165,7 @@ where
 			parent_hash,
 			*slot,
 			authority_selection_data_source.as_ref(),
+			&registered_candidates,
 			mc_hash.mc_epoch(),
 		)
 		.await
@@ -339,6 +349,15 @@ where
 			}
 		};
 
+		let registered_candidates = RegisteredCandidatesForSelection::new(
+			client.as_ref(),
+			candidate_registrations_data_source.as_ref(),
+			parent_hash,
+		)
+		.map_err(|e| {
+			log::warn!("Failed to read registered candidates for verification: {e}");
+			e
+		})?;
 		let ariadne_data_provider = AriadneIDP::new(
 			client.as_ref(),
 			sc_slot_config,
@@ -346,6 +365,7 @@ where
 			parent_hash,
 			verified_block_slot,
 			authority_selection_data_source.as_ref(),
+			&registered_candidates,
 			mc_state_reference.epoch,
 		)
 		.await

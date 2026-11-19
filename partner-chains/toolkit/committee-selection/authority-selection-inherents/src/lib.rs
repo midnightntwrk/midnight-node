@@ -6,7 +6,7 @@ extern crate alloc;
 
 use scale_info::TypeInfo;
 use serde::{Deserialize, Serialize};
-use sidechain_domain::{CandidateKeys, StakePoolPublicKey};
+use sidechain_domain::{CandidateKeys, MainchainKeyHash};
 use sp_core::{ConstU32, Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use sp_runtime::traits::OpaqueKeys;
 use sp_session_validator_management::CommitteeMember as CommitteeMemberT;
@@ -18,18 +18,20 @@ mod select_authorities;
 
 pub use {
 	ariadne_inherent_data_provider::AriadneInherentDataProvider,
-	authority_selection_inputs::{AriadneParameters, AuthoritySelectionInputs},
+	authority_selection_inputs::{
+		AriadneParameters, AuthoritySelectionInputs, RegisteredCandidate,
+	},
 	filter_invalid_candidates::{
 		PermissionedCandidateDataError, RegisterValidatorSignedMessage, RegistrationDataError,
-		StakeError, filter_trustless_candidates_registrations,
-		runtime_decl_for_candidate_validation_api, validate_permissioned_candidate_data,
-		validate_registration_data, validate_stake,
+		StakeError, filter_invalid_registered_candidates,
+		filter_trustless_candidates_registrations, runtime_decl_for_candidate_validation_api,
+		validate_permissioned_candidate_data, validate_registration_data, validate_stake,
 	},
 	select_authorities::select_authorities,
 };
 #[cfg(feature = "std")]
 pub use {
-	authority_selection_inputs::AuthoritySelectionDataSource,
+	authority_selection_inputs::{AuthoritySelectionDataSource, RegisteredCandidatesSource},
 	filter_invalid_candidates::CandidateValidationApi,
 };
 
@@ -69,8 +71,8 @@ pub enum CommitteeMember<AuthorityId, AuthorityKeys> {
 		id: AuthorityId,
 		/// Authority keys of the candidate
 		keys: AuthorityKeys,
-		/// Stake pool pub key of the candidate
-		stake_pool_pub_key: StakePoolPublicKey,
+		/// Id of the candidate's stake pool: the hash of its cold verification key
+		pool_id: MainchainKeyHash,
 	},
 }
 
@@ -95,8 +97,8 @@ impl<AuthorityId, AuthorityKeys> CommitteeMember<AuthorityId, AuthorityKeys> {
 	) -> CommitteeMember<AuthorityId, NewKeys> {
 		match self {
 			Self::Permissioned { id, keys } => CommitteeMember::Permissioned { id, keys: f(keys) },
-			Self::Registered { id, keys, stake_pool_pub_key } => {
-				CommitteeMember::Registered { id, keys: f(keys), stake_pool_pub_key }
+			Self::Registered { id, keys, pool_id } => {
+				CommitteeMember::Registered { id, keys: f(keys), pool_id }
 			},
 		}
 	}

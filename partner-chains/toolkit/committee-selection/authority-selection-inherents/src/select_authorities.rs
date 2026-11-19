@@ -2,12 +2,12 @@
 
 use crate::authority_selection_inputs::AuthoritySelectionInputs;
 use crate::filter_invalid_candidates::{
-	filter_invalid_permissioned_candidates, filter_trustless_candidates_registrations,
+	filter_invalid_permissioned_candidates, filter_invalid_registered_candidates,
 };
 use crate::{CommitteeMember, MaybeFromCandidateKeys};
 use log::{info, warn};
 use plutus::*;
-use sidechain_domain::{EpochNonce, ScEpochNumber, UtxoId};
+use sidechain_domain::{EpochNonce, ScEpochNumber};
 use sp_core::{Get, U256, ecdsa};
 use sp_runtime::BoundedVec;
 
@@ -18,12 +18,10 @@ pub fn select_authorities<
 	TAccountKeys: Clone + Ord + MaybeFromCandidateKeys,
 	MaxAuthorities: Get<u32>,
 >(
-	genesis_utxo: UtxoId,
 	input: AuthoritySelectionInputs,
 	sidechain_epoch: ScEpochNumber,
 ) -> Option<BoundedVec<CommitteeMember<TAccountId, TAccountKeys>, MaxAuthorities>> {
 	Some(BoundedVec::truncate_from(select_candidates::<TAccountId, TAccountKeys>(
-		genesis_utxo,
 		input,
 		sidechain_epoch,
 	)?))
@@ -33,14 +31,13 @@ fn select_candidates<
 	TAccountId: Clone + Ord + From<ecdsa::Public>,
 	TAccountKeys: Clone + Ord + MaybeFromCandidateKeys,
 >(
-	genesis_utxo: UtxoId,
 	input: AuthoritySelectionInputs,
 	sidechain_epoch: ScEpochNumber,
 ) -> Option<Vec<CommitteeMember<TAccountId, TAccountKeys>>> {
-	let valid_registered_candidates = filter_trustless_candidates_registrations::<
+	let valid_registered_candidates = filter_invalid_registered_candidates::<
 		TAccountId,
 		TAccountKeys,
-	>(input.registered_candidates, genesis_utxo);
+	>(input.registered_candidates);
 	let valid_permissioned_candidates = filter_invalid_permissioned_candidates::<
 		TAccountId,
 		TAccountKeys,

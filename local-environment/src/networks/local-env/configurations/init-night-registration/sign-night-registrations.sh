@@ -15,9 +15,10 @@
 
 # Signs the local pools' NIGHT registrations: for each node NIGHT_REGISTRATION_POOLS names
 # under /pools (configurations/midnight-nodes), `midnight-node night-registration-signatures`
-# writes /runtime-values/night-registration-signatures/<node>.json, which
-# create-registration.sh posts in the pool's node. Runs in ${MIDNIGHT_NODE_IMAGE}, which has
-# bash and curl but no jq, sed or grep.
+# writes /runtime-values/night-registration-signatures-<node>.json, which
+# create-registration.sh posts in the pool's node. The files sit directly in /runtime-values,
+# which the local-env stop command clears: a directory this root job created would stop it.
+# Runs in ${MIDNIGHT_NODE_IMAGE}, which has bash and curl but no jq, sed or grep.
 #
 # `crch_signature` names the network by its genesis block hash, read from midnight-node-1.
 #
@@ -36,8 +37,6 @@
 set -euo pipefail
 
 RPC_URL=${RPC_URL:-http://midnight-node-1:9933}
-OUT_DIR=/runtime-values/night-registration-signatures
-mkdir -p "$OUT_DIR"
 
 # The seed file of one key: seeds/<name>.seed, or the keystore file of its type id.
 seed_file() { # <node dir> <seed name> <hex type id>
@@ -66,7 +65,7 @@ done
 [ -n "$GENESIS_HASH" ] || { echo "ERROR: no genesis hash from $RPC_URL"; exit 1; }
 echo "Genesis hash: $GENESIS_HASH"
 
-for node in ${NIGHT_REGISTRATION_POOLS:-midnight-node-3 midnight-node-4 midnight-node-5}; do
+for node in ${NIGHT_REGISTRATION_POOLS:-midnight-node-5}; do
   dir="/pools/$node"
   pool_id=$(< "$dir/keys/pool.id")
   pool_id=${pool_id//[[:space:]]/}
@@ -87,6 +86,6 @@ for node in ${NIGHT_REGISTRATION_POOLS:-midnight-node-3 midnight-node-4 midnight
     --babe-seed-file "$babe" \
     --grandpa-seed-file "$grandpa" \
     --beefy-seed-file "$beefy" \
-    > "$OUT_DIR/$node.json"
+    > "/runtime-values/night-registration-signatures-$node.json"
 done
-echo "=== NIGHT registrations signed into $OUT_DIR ==="
+echo "=== NIGHT registrations signed into /runtime-values ==="

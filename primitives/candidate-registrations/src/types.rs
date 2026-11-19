@@ -307,6 +307,18 @@ impl RegistrationEvent {
 	}
 }
 
+/// A pool's active registration, as committee selection takes it.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+pub struct ActiveRegistration {
+	/// The pool's id: blake2b-224 of its cold verification key.
+	pub pool_id: MainchainKeyHash,
+	/// The registrant's compressed secp256k1 key: the candidate's authority id.
+	pub cross_chain_pub_key: CrossChainPublicKeyBytes,
+	/// The session keys admission verified, raw, by key type id, in the
+	/// runtime's key order.
+	pub keys: Vec<(KeyTypeIdBytes, Vec<u8>)>,
+}
+
 /// Position of a Cardano transaction in the chain's total order.
 ///
 /// At most one registration output exists per transaction, so a transaction is
