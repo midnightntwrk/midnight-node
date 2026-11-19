@@ -123,6 +123,8 @@ pub async fn generate_cnight_genesis(
 				cardano_tip.clone(),
 				&ObservationBound::Count(UTXO_CAPACITY),
 				midnight_node_runtime::VERSION.spec_version,
+				// The count bound sets no frontier.
+				false,
 			)
 			.await
 			.map_err(CNightGenesisError::UtxoQueryError)?;
