@@ -125,11 +125,14 @@ pub mod pallet {
 	use midnight_primitives_candidate_registrations::{
 		ActiveRegistration, CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchHash,
 		CrossChainAccount, CrossChainKeyMessage, CrossChainPublicKeyBytes, KeyBytes,
-		KeyTypeIdBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent,
-		RegistrationEventKind, RegistrationInvalidReason, RegistrationNode, RegistrationRecord,
-		RegistrationState, SessionKeyAuthority,
+		KeyTypeIdBytes, ObservedRegistration, RegistrationDatum, RegistrationEntry,
+		RegistrationEvent, RegistrationEventKind, RegistrationHistory, RegistrationInvalidReason,
+		RegistrationNode, RegistrationRecord, RegistrationState, SNAPSHOT_EPOCH_OFFSET,
+		SessionKeyAuthority,
 	};
-	use sidechain_domain::{MainchainKeyHash, cardano_address::validate_enterprise_script_address};
+	use sidechain_domain::{
+		MainchainKeyHash, McEpochNumber, cardano_address::validate_enterprise_script_address,
+	};
 	use sp_runtime::traits::OpaqueKeys;
 
 	use crate::config::CandidateRegistrationsGenesis;
@@ -251,12 +254,15 @@ pub mod pallet {
 	/// What the pallet knows about each pool, keyed by blake2b-224 of its cold
 	/// key — the same pool id Cardano's stake distribution is keyed by, so the
 	/// per-epoch stake join needs no translation.
+	///
+	/// Each pool's current state, and the past states committee selection may
+	/// still read (see [`RegistrationHistory`]).
 	#[pallet::storage]
 	pub type Registrations<T: Config> = StorageMap<
 		_,
 		Blake2_128Concat,
 		MainchainKeyHash,
-		RegistrationRecord<KeysOf<T>>,
+		RegistrationHistory<KeysOf<T>>,
 		OptionQuery,
 	>;
 
@@ -541,37 +547,53 @@ pub mod pallet {
 
 		/// The record a pool currently holds, valid or not.
 		pub fn registration(pool_id: &MainchainKeyHash) -> Option<RegistrationRecord<KeysOf<T>>> {
-			Registrations::<T>::get(pool_id)
+			Registrations::<T>::get(pool_id).map(|history| history.current.record)
 		}
 
 		/// Whether this pool currently holds an active registration.
 		pub fn is_active_candidate(pool_id: &MainchainKeyHash) -> bool {
-			Registrations::<T>::get(pool_id).is_some_and(|record| record.is_active())
+			Self::registration(pool_id).is_some_and(|record| record.is_active())
 		}
 
 		/// Every pool that currently holds an active registration, with what
 		/// committee selection needs from this pallet: the cross-chain key the
 		/// candidate's authority id is, and its session keys.
+		pub fn active_candidates() -> Vec<(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>)> {
+			Self::candidates(|history| Some(history.current()))
+		}
+
+		/// Every pool that held an active registration at the snapshot committee
+		/// selection for Cardano epoch `for_mc_epoch` reads: the start of epoch
+		/// `for_mc_epoch - SNAPSHOT_EPOCH_OFFSET` (MIP rule 16, Snapshot point).
 		///
 		/// Stake is not here. It is Cardano's, it changes every epoch, and the
 		/// node joins it to these when it builds the selection inputs.
 		/// The keys are the ones admission assembled and verified, not a fresh
 		/// reading of the datum's bytes.
-		pub fn active_candidates() -> Vec<(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>)> {
+		pub fn active_candidates_for(
+			for_mc_epoch: McEpochNumber,
+		) -> Vec<(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>)> {
+			let snapshot = McEpochNumber(for_mc_epoch.0.saturating_sub(SNAPSHOT_EPOCH_OFFSET));
+			Self::candidates(|history| history.at_start_of(snapshot))
+		}
+
+		fn candidates(
+			state: impl Fn(&RegistrationHistory<KeysOf<T>>) -> Option<&RegistrationRecord<KeysOf<T>>>,
+		) -> Vec<(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>)> {
 			Registrations::<T>::iter()
-				.filter_map(|(pool_id, record)| match record {
+				.filter_map(|(pool_id, history)| match state(&history)? {
 					RegistrationRecord::Active { cross_chain_pub_key, session_keys, .. } => {
-						Some((pool_id, cross_chain_pub_key, session_keys))
+						Some((pool_id, *cross_chain_pub_key, session_keys.clone()))
 					},
 					_ => None,
 				})
 				.collect()
 		}
 
-		/// [`Self::active_candidates`] with the session keys as raw bytes by key
-		/// type id, as the runtime API hands them to the node.
-		pub fn active_registrations() -> Vec<ActiveRegistration> {
-			Self::active_candidates()
+		/// [`Self::active_candidates_for`] with the session keys as raw bytes by
+		/// key type id, as the runtime API hands them to the node.
+		pub fn active_registrations(for_mc_epoch: McEpochNumber) -> Vec<ActiveRegistration> {
+			Self::active_candidates_for(for_mc_epoch)
 				.into_iter()
 				.map(|(pool_id, cross_chain_pub_key, session_keys)| ActiveRegistration {
 					pool_id,
@@ -624,7 +646,7 @@ pub mod pallet {
 						return Applied::Continue;
 					};
 
-					match Registrations::<T>::get(pool_id) {
+					match Self::registration(&pool_id) {
 						// Deactivating a registration that is already down.
 						current @ Some(RegistrationRecord::Inactive { .. }) => {
 							Self::halt_on_illegal_transition(pool_id, observed, current)
@@ -638,15 +660,15 @@ pub mod pallet {
 			}
 		}
 
-		/// A deactivation. The pallet keeps only the state the latest event
-		/// left behind, and for this event that is `Inactive`.
+		/// A deactivation: the pool's state from now on is `Inactive`.
 		fn inactivate(
 			pool_id: MainchainKeyHash,
 			crch_hash: CrchHash,
 			observed: &ObservedRegistration,
 		) -> Applied {
-			Registrations::<T>::insert(
+			Self::store(
 				pool_id,
+				observed,
 				RegistrationRecord::<KeysOf<T>>::inactivated(observed, crch_hash),
 			);
 			Self::deposit_event(Event::<T>::Inactivated { pool_id, utxo: observed.utxo });
@@ -689,7 +711,7 @@ pub mod pallet {
 				},
 			};
 
-			let current = Registrations::<T>::get(pool_id);
+			let current = Self::registration(&pool_id);
 			let replaces_existing = current.is_some();
 
 			if !replaces_existing && RegistrationCount::<T>::get() >= T::MaxRegistrations::get() {
@@ -735,8 +757,9 @@ pub mod pallet {
 			}
 			PoolOfCrch::<T>::insert(crch_hash, pool_id);
 
-			Registrations::<T>::insert(
+			Self::store(
 				pool_id,
+				observed,
 				RegistrationRecord::admitted(observed, crch_hash, outcome),
 			);
 			if !replaces_existing {
@@ -745,6 +768,19 @@ pub mod pallet {
 
 			Self::deposit_event(event);
 			Applied::Continue
+		}
+
+		/// Makes `record` the pool's state as of the Cardano epoch it was observed in.
+		fn store(
+			pool_id: MainchainKeyHash,
+			observed: &ObservedRegistration,
+			record: RegistrationRecord<KeysOf<T>>,
+		) {
+			let entry = RegistrationEntry { mc_epoch: observed.mc_epoch, record };
+			Registrations::<T>::mutate(pool_id, |history| match history {
+				Some(history) => history.record(entry),
+				None => *history = Some(RegistrationHistory::new(entry)),
+			});
 		}
 
 		/// The checks, in order. The order is a security property, each step is more expensive

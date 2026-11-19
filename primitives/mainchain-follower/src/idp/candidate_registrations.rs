@@ -100,11 +100,19 @@ impl sp_inherents::InherentDataProvider for CandidateRegistrationsInherentDataPr
 	}
 }
 
-/// The registered candidates committee selection takes: the pools with an
-/// active registration in the state of the parent block, each weighted by the
-/// stake Cardano delegates to it.
+/// Reads the active registrations selection takes for a Cardano epoch.
+type ActiveRegistrations<'a> = Box<
+	dyn Fn(McEpochNumber) -> Result<Vec<ActiveRegistration>, Box<dyn Error + Send + Sync>>
+		+ Send
+		+ Sync
+		+ 'a,
+>;
+
+/// The registered candidates committee selection takes: the pools the state of
+/// the parent block holds as active at the epoch's snapshot, each weighted by
+/// the stake Cardano delegates to it.
 pub struct RegisteredCandidatesForSelection<'a> {
-	active: Vec<ActiveRegistration>,
+	active: ActiveRegistrations<'a>,
 	data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
 }
 
@@ -112,50 +120,58 @@ impl<'a> RegisteredCandidatesForSelection<'a> {
 	/// The active registrations in the state of `parent_hash`; none when the
 	/// runtime has no registrations pallet.
 	pub fn new<Block, C>(
-		client: &C,
+		client: &'a C,
 		data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
 		parent_hash: <Block as BlockT>::Hash,
 	) -> Result<Self, Box<dyn Error + Send + Sync>>
 	where
 		Block: BlockT,
-		C: ProvideRuntimeApi<Block>,
+		C: ProvideRuntimeApi<Block> + Sync,
 		C::Api: CandidateRegistrationsApi<Block>,
 	{
-		let api = client.runtime_api();
-		let active = if api.has_api::<dyn CandidateRegistrationsApi<Block>>(parent_hash)? {
-			api.active_registrations(parent_hash)?
-		} else {
-			Vec::new()
-		};
-		Ok(Self::from_active(active, data_source))
+		let has_api = client
+			.runtime_api()
+			.has_api::<dyn CandidateRegistrationsApi<Block>>(parent_hash)?;
+		Ok(Self::from_fn(
+			move |for_epoch| {
+				if !has_api {
+					return Ok(Vec::new());
+				}
+				Ok(client.runtime_api().active_registrations(parent_hash, for_epoch)?)
+			},
+			data_source,
+		))
 	}
 
-	/// The given active registrations.
-	pub fn from_active(
-		active: Vec<ActiveRegistration>,
+	/// Active registrations read by `active`.
+	pub fn from_fn(
+		active: impl Fn(McEpochNumber) -> Result<Vec<ActiveRegistration>, Box<dyn Error + Send + Sync>>
+		+ Send
+		+ Sync
+		+ 'a,
 		data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
 	) -> Self {
-		Self { active, data_source }
+		Self { active: Box::new(active), data_source }
 	}
 }
 
 #[async_trait::async_trait]
 impl RegisteredCandidatesSource for RegisteredCandidatesForSelection<'_> {
-	/// The active registrations of pools that have stake in the epoch whose
-	/// stake distribution backs `for_epoch`; a pool without it is left out.
+	/// The pools active at `for_epoch`'s snapshot that have stake in the epoch
+	/// whose stake distribution backs `for_epoch`; a pool without it is left out.
 	async fn get_registered_candidates(
 		&self,
 		for_epoch: McEpochNumber,
 	) -> Result<Vec<RegisteredCandidate>, Box<dyn Error + Send + Sync>> {
-		if self.active.is_empty() {
+		let active = (self.active)(for_epoch)?;
+		if active.is_empty() {
 			return Ok(Vec::new());
 		}
 		let pool_ids: Vec<MainchainKeyHash> =
-			self.active.iter().map(|registration| registration.pool_id).collect();
+			active.iter().map(|registration| registration.pool_id).collect();
 		let stakes = self.data_source.get_registered_candidate_stake(for_epoch, &pool_ids).await?;
 
-		Ok(self
-			.active
+		Ok(active
 			.iter()
 			.filter_map(|registration| {
 				Some(RegisteredCandidate {
@@ -236,8 +252,12 @@ mod tests {
 	#[tokio::test]
 	async fn active_registrations_with_stake_are_candidates() {
 		let data_source = stakes(&[(1, 100), (3, 300)]);
-		let source = RegisteredCandidatesForSelection::from_active(
-			vec![active(1), active(2), active(3)],
+		let read_for = Mutex::new(Vec::new());
+		let source = RegisteredCandidatesForSelection::from_fn(
+			|for_epoch| {
+				read_for.lock().unwrap().push(for_epoch);
+				Ok(vec![active(1), active(2), active(3)])
+			},
 			&data_source,
 		);
 
@@ -277,12 +297,13 @@ mod tests {
 				]
 			)]
 		);
+		assert_eq!(*read_for.lock().unwrap(), vec![McEpochNumber(7)]);
 	}
 
 	#[tokio::test]
 	async fn no_active_registrations_need_no_stake() {
 		let data_source = stakes(&[(1, 100)]);
-		let source = RegisteredCandidatesForSelection::from_active(vec![], &data_source);
+		let source = RegisteredCandidatesForSelection::from_fn(|_| Ok(vec![]), &data_source);
 
 		assert_eq!(source.get_registered_candidates(McEpochNumber(7)).await.unwrap(), vec![]);
 		assert!(data_source.queries.lock().unwrap().is_empty());

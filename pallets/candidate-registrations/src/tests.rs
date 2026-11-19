@@ -22,7 +22,7 @@ use midnight_primitives_candidate_registrations::{
 	RegistrationState, RegistrationsObservation, RewardAddressBytes, SessionKeyAuthority,
 	SessionKeyMessage,
 };
-use sidechain_domain::{MainchainKeyHash, StakePoolPublicKey, UtxoId};
+use sidechain_domain::{MainchainKeyHash, McEpochNumber, StakePoolPublicKey, UtxoId};
 use sp_core::{
 	Pair,
 	crypto::{
@@ -204,12 +204,28 @@ impl IntoEvent for RegistrationDatum {
 	}
 }
 
+/// An event at `position`, in a Cardano epoch numbered like its block, so later
+/// blocks are always later epochs.
 fn observed(event: impl IntoEvent, position: CardanoTxPosition) -> ObservedRegistration {
+	observed_in(event, position, McEpochNumber(position.block_no))
+}
+
+fn observed_in(
+	event: impl IntoEvent,
+	position: CardanoTxPosition,
+	mc_epoch: McEpochNumber,
+) -> ObservedRegistration {
 	ObservedRegistration {
 		position,
+		mc_epoch,
 		utxo: UtxoId::new([position.block_no as u8; 32], position.tx_index_in_block as u16),
 		event: event.into_event(),
 	}
+}
+
+/// The state a pool currently holds.
+fn record_of(pool_id: MainchainKeyHash) -> Option<RegistrationRecord<MockSessionKeys>> {
+	Registrations::<Test>::get(pool_id).map(|history| history.current.record)
 }
 
 fn apply(events: Vec<ObservedRegistration>) -> DispatchResultWithPostInfo {
@@ -282,7 +298,7 @@ fn owner_of(id: [u8; 4], bytes: &[u8]) -> Option<AccountId> {
 }
 
 fn state_of(pool_id: MainchainKeyHash) -> RegistrationState {
-	Registrations::<Test>::get(pool_id).expect("no record for pool").state()
+	record_of(pool_id).expect("no record for pool").state()
 }
 
 #[test]
@@ -601,7 +617,7 @@ fn an_inactivation_leaves_an_inactive_record() {
 		assert_ok!(apply(vec![inactivate.clone()]));
 
 		assert_eq!(
-			Registrations::<Test>::get(operator.pool_id()).unwrap(),
+			record_of(operator.pool_id()).unwrap(),
 			RegistrationRecord::Inactive {
 				crch_hash: operator.crch_hash(),
 				observed_at: CardanoTxPosition::new(11, 0),
@@ -626,7 +642,7 @@ fn an_inactive_deposit_for_an_unknown_pool_is_ignored() {
 
 		assert_ok!(apply(vec![inactive.clone(), follower_event]));
 
-		assert!(Registrations::<Test>::get(stranger.pool_id()).is_none());
+		assert!(record_of(stranger.pool_id()).is_none());
 		assert_eq!(state_of(follower.pool_id()), RegistrationState::Active);
 		assert_eq!(RegistrationCount::<Test>::get(), 1);
 		assert_eq!(NextCardanoPosition::<Test>::get(), CardanoTxPosition::new(10, 2));
@@ -669,7 +685,7 @@ fn a_second_active_registration_replaces_the_first() {
 		assert_ok!(apply(vec![second.clone()]));
 
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
-		assert_eq!(Registrations::<Test>::get(operator.pool_id()).unwrap().utxo(), second.utxo);
+		assert_eq!(record_of(operator.pool_id()).unwrap().utxo(), second.utxo);
 		// Replacing is not registering: the pool is still one entry.
 		assert_eq!(RegistrationCount::<Test>::get(), 1);
 		assert_eq!(NextCardanoPosition::<Test>::get(), CardanoTxPosition::new(11, 1));
@@ -772,7 +788,7 @@ fn a_full_map_halts_on_a_newcomer_but_still_accepts_replacements() {
 		let newcomer_event = observed(newcomer.register(), CardanoTxPosition::new(12, 0));
 		assert_ok!(apply(vec![newcomer_event.clone()]));
 
-		assert!(Registrations::<Test>::get(newcomer.pool_id()).is_none());
+		assert!(record_of(newcomer.pool_id()).is_none());
 		System::assert_has_event(
 			Event::<Test>::RegistrationRejectedMapFull {
 				pool_id: newcomer.pool_id(),
@@ -842,7 +858,7 @@ fn validate_registration_answers_without_changing_anything() {
 		assert_eq!(pallet::Pallet::<Test>::validate_registration(&datum), None);
 
 		// Nothing was stored, and no key was recorded.
-		assert!(Registrations::<Test>::get(operator.pool_id()).is_none());
+		assert!(record_of(operator.pool_id()).is_none());
 		let aura = operator.aura.public().to_raw_vec();
 		assert_eq!(owner_of(AURA.0, &aura), None);
 
@@ -1308,7 +1324,7 @@ fn replaying_a_superseded_deposit_cannot_rewind_a_key_rotation() {
 		operator.beefy = ecdsa::Pair::from_seed(&[134u8; 32]);
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(11, 0))]));
 
-		let rotated = Registrations::<Test>::get(operator.pool_id()).unwrap();
+		let rotated = record_of(operator.pool_id()).unwrap();
 		assert_eq!(rotated.observed_at(), CardanoTxPosition::new(11, 0));
 
 		assert!(!is_proposable(&observation_with_cursor(
@@ -1316,7 +1332,7 @@ fn replaying_a_superseded_deposit_cannot_rewind_a_key_rotation() {
 			CardanoTxPosition::new(12, 0)
 		)));
 
-		let after = Registrations::<Test>::get(operator.pool_id()).unwrap();
+		let after = record_of(operator.pool_id()).unwrap();
 		assert_eq!(after.observed_at(), CardanoTxPosition::new(11, 0));
 		assert_eq!(after, rotated);
 	});
@@ -1402,7 +1418,7 @@ fn an_admitted_registration_keeps_the_keys_it_verified() {
 		assert_ok!(apply(vec![observed(operator.register(), CardanoTxPosition::new(10, 0))]));
 
 		let RegistrationRecord::Active { session_keys: stored, .. } =
-			Registrations::<Test>::get(operator.pool_id()).unwrap()
+			record_of(operator.pool_id()).unwrap()
 		else {
 			panic!("an admitted registration is Active and carries its keys");
 		};
@@ -1458,8 +1474,7 @@ fn a_refused_registration_carries_no_session_keys() {
 		broken.cross_chain_signature = CrossChainSignatureBytes([0u8; 64]);
 		assert_ok!(apply(vec![observed(broken, CardanoTxPosition::new(10, 0))]));
 
-		let RegistrationRecord::Invalid { reason, .. } =
-			Registrations::<Test>::get(operator.pool_id()).unwrap()
+		let RegistrationRecord::Invalid { reason, .. } = record_of(operator.pool_id()).unwrap()
 		else {
 			panic!("a refused registration is Invalid");
 		};
@@ -1648,7 +1663,7 @@ fn an_admitted_registration_stores_the_pool_terms() {
 		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
 
 		let Some(RegistrationRecord::Active { reward_address, fixed_cost, .. }) =
-			Registrations::<Test>::get(operator.pool_id())
+			record_of(operator.pool_id())
 		else {
 			panic!("not active")
 		};
@@ -1743,12 +1758,80 @@ fn the_newest_node_state_replaces_the_registration_whatever_produced_it() {
 		assert_ok!(apply(vec![observed(moved.register(), CardanoTxPosition::new(11, 0))]));
 
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
-		assert_eq!(
-			Registrations::<Test>::get(operator.pool_id()).unwrap().crch_hash(),
-			moved.crch_hash()
-		);
+		assert_eq!(record_of(operator.pool_id()).unwrap().crch_hash(), moved.crch_hash());
 		assert_eq!(pallet::PoolOfCrch::<Test>::get(operator.crch_hash()), None);
 		assert_eq!(pallet::PoolOfCrch::<Test>::get(moved.crch_hash()), Some(operator.pool_id()));
 		assert_eq!(RegistrationCount::<Test>::get(), 1);
+	});
+}
+
+/// Pools selection for Cardano epoch `for_epoch` takes, with their session keys.
+fn candidates_for(for_epoch: u32) -> Vec<(MainchainKeyHash, MockSessionKeys)> {
+	pallet::Pallet::<Test>::active_candidates_for(McEpochNumber(for_epoch))
+		.into_iter()
+		.map(|(pool_id, _, keys)| (pool_id, keys))
+		.collect()
+}
+
+#[test]
+fn selection_takes_registrations_as_they_stood_three_epochs_before() {
+	// MIP rule 16: selection for epoch E reads the start of E - 3.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(251);
+		assert_ok!(apply(vec![observed_in(
+			operator.register(),
+			CardanoTxPosition::new(100, 0),
+			McEpochNumber(10)
+		)]));
+
+		assert!(candidates_for(13).is_empty(), "registered after the start of epoch 10");
+		assert_eq!(candidates_for(14).len(), 1);
+		assert_eq!(candidates_for(14)[0].0, operator.pool_id());
+	});
+}
+
+#[test]
+fn a_deactivation_reaches_selection_from_its_own_snapshot_on() {
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(252);
+		assert_ok!(apply(vec![observed_in(
+			operator.register(),
+			CardanoTxPosition::new(100, 0),
+			McEpochNumber(10)
+		)]));
+		assert_ok!(apply(vec![observed_in(
+			inactive_deposit_of(&operator),
+			CardanoTxPosition::new(120, 0),
+			McEpochNumber(12)
+		)]));
+
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Inactive);
+		assert_eq!(candidates_for(14).len(), 1, "the snapshot of epoch 11 predates it");
+		assert_eq!(candidates_for(15).len(), 1, "so does the snapshot of epoch 12");
+		assert!(candidates_for(16).is_empty());
+	});
+}
+
+#[test]
+fn rotated_keys_reach_selection_from_their_own_snapshot_on() {
+	new_test_ext().execute_with(|| {
+		let mut operator = Operator::from_seed(253);
+		assert_ok!(apply(vec![observed_in(
+			operator.register(),
+			CardanoTxPosition::new(100, 0),
+			McEpochNumber(10)
+		)]));
+		let original = candidates_for(14)[0].1.clone();
+
+		operator.aura = sr25519::Pair::from_seed(&[254u8; 32]);
+		assert_ok!(apply(vec![observed_in(
+			operator.register(),
+			CardanoTxPosition::new(120, 0),
+			McEpochNumber(12)
+		)]));
+
+		assert_eq!(candidates_for(15)[0].1, original);
+		assert_eq!(candidates_for(16)[0].1.aura, operator.aura.public());
+		assert_eq!(pallet::Pallet::<Test>::active_candidates()[0].2.aura, operator.aura.public());
 	});
 }

@@ -252,7 +252,12 @@ fn assemble_observation(
 			UtxoId { tx_hash: McTxHash(row.utxo_tx_hash), index: UtxoIndex(row.utxo_index.0) };
 
 		match registration_event(&row) {
-			Ok(Some(event)) => registrations.push(ObservedRegistration { position, utxo, event }),
+			Ok(Some(event)) => registrations.push(ObservedRegistration {
+				position,
+				mc_epoch: McEpochNumber(row.epoch_no.0),
+				utxo,
+				event,
+			}),
 			// Not a registration: nothing for the runtime, but the cursor
 			// passes it.
 			Ok(None) => {},

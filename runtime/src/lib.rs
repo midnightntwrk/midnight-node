@@ -2058,8 +2058,10 @@ impl_runtime_apis! {
 			CandidateRegistrations::validate_registration(&datum)
 		}
 
-		fn active_registrations() -> Vec<midnight_primitives_candidate_registrations::ActiveRegistration> {
-			CandidateRegistrations::active_registrations()
+		fn active_registrations(
+			for_mc_epoch: sidechain_domain::McEpochNumber,
+		) -> Vec<midnight_primitives_candidate_registrations::ActiveRegistration> {
+			CandidateRegistrations::active_registrations(for_mc_epoch)
 		}
 	}
 

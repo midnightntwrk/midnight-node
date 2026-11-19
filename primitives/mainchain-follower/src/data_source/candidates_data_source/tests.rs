@@ -87,6 +87,7 @@ fn datum(pool_byte: u8, crch_byte: u8, keys: Vec<CandidateKey>) -> RegistrationD
 fn pool_a_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(100, 0),
+		mc_epoch: McEpochNumber(19),
 		utxo: utxo(0xe8, 0),
 		event: RegistrationEvent::Registered(RegistrationNode::Readable(datum(
 			0x0a,
@@ -101,15 +102,17 @@ fn pool_a_activates() -> ObservedRegistration {
 fn pool_b_inactivates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(101, 3),
+		mc_epoch: McEpochNumber(19),
 		utxo: utxo(0xeb, 0),
 		event: RegistrationEvent::Deactivated { crch_hash: CrchHash::of(&[0x3b; 33]) },
 	}
 }
 
-/// `Update`.
+/// `Update`, in the first block of epoch 20.
 fn pool_c_activates() -> ObservedRegistration {
 	ObservedRegistration {
 		position: position(103, 2),
+		mc_epoch: McEpochNumber(20),
 		utxo: utxo(0xed, 0),
 		event: RegistrationEvent::Registered(RegistrationNode::Readable(datum(
 			0x0c,
@@ -517,6 +520,7 @@ mod interpretation {
 	fn row(tx_index_in_block: u32, output: PlutusData) -> RegistrationDepositRow {
 		RegistrationDepositRow {
 			block_no: BlockNumber(100),
+			epoch_no: EpochNumber(19),
 			tx_index_in_block: TxIndexInBlock(tx_index_in_block),
 			utxo_tx_hash: [tx_index_in_block as u8; 32],
 			utxo_index: TxIndex(0),
