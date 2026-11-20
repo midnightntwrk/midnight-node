@@ -62,8 +62,8 @@ pub trait SessionKeyAuthority<AccountId> {
 		+ TypeInfo
 		+ MaxEncodedLen;
 
-	/// Checks every session key's proof of possession, each over its own
-	/// [`SessionKeyMessage`](crate::SessionKeyMessage) in the node of
+	/// Checks every session key's proof of possession over the
+	/// [`SessionKeyMessage`](crate::SessionKeyMessage) of the node of
 	/// `cross_chain_pub_key`, and assembles them.
 	///
 	/// Reports [`RegistrationInvalidReason::MissingKeyProof`] for a session

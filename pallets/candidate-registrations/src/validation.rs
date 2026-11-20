@@ -97,8 +97,8 @@ pub fn verify_ecdsa(
 	verify_proof_of_possession::<ecdsa::Pair>(key, cross_chain_pub_key)
 }
 
-/// Verifies a key's proof of possession over its own message in the node of
-/// `cross_chain_pub_key` (rule 21, Signature).
+/// Verifies a key's proof of possession over the session key message of the
+/// node of `cross_chain_pub_key` (rule 21, Signature).
 fn verify_proof_of_possession<P>(
 	key: &CandidateKey,
 	cross_chain_pub_key: &CrossChainPublicKeyBytes,
@@ -115,7 +115,7 @@ where
 	let proof = P::ProofOfPossession::from_slice(key.proof.as_slice())
 		.map_err(|_| RegistrationInvalidReason::InvalidKeyProof(key.id))?;
 
-	let message = SessionKeyMessage::new(*cross_chain_pub_key, key.id).to_signed_bytes();
+	let message = SessionKeyMessage::new(*cross_chain_pub_key).to_signed_bytes();
 	if P::verify_proof_of_possession(&message, &proof, &public) {
 		Ok(public)
 	} else {

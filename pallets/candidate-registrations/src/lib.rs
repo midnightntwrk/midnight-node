@@ -848,7 +848,7 @@ pub mod pallet {
 			// A key of a type this runtime does not define is ignored, not
 			// rejected (MIP rule 13, Datum validation), so a registration can
 			// carry a key a later runtime will require. It is carried, not
-			// verified: each key's proof covers only its own message.
+			// verified: each key's proof stands on its own.
 			//
 			// A registration is admitted once, when it is applied, and never
 			// re-read. One admitted by a runtime that does not yet define a key
@@ -859,9 +859,9 @@ pub mod pallet {
 
 			// Phase B — one proof of possession per key, plus one ECDSA
 			// verification, over messages rebuilt here from the node (rule 21,
-			// Signature). Each key's proof covers the node's crch and the
-			// key's id; `crch_signature` covers only what an Update cannot
-			// change, and the network.
+			// Signature). Each key's proof covers the node's crch, hashed as
+			// the candidate's account is; `crch_signature` covers only what an
+			// Update cannot change, and the network.
 			let session_keys = T::SessionKeyAuthority::verify_and_assemble(
 				&datum.keys,
 				&datum.cross_chain_pub_key,

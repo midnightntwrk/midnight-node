@@ -106,7 +106,7 @@ pub struct CandidateKey {
 	pub id: KeyTypeIdBytes,
 	/// The public key.
 	pub bytes: KeyBytes,
-	/// Proof of possession of `bytes` over its own
+	/// Proof of possession of `bytes` over the node's
 	/// [`SessionKeyMessage`](crate::SessionKeyMessage).
 	pub proof: KeyProofBytes,
 }
