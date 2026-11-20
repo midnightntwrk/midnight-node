@@ -282,6 +282,45 @@ pub(crate) async fn get_registration_deposits(
 		.await?)
 }
 
+/// The first block of each Cardano epoch with a block in `from..=to`; the first
+/// row starts at `from` itself when db-sync has that block.
+#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
+pub(crate) struct EpochStartRow {
+	pub epoch_no: EpochNumber,
+	pub block_no: BlockNumber,
+}
+
+pub(crate) async fn get_epoch_starts(
+	pool: &Pool<Postgres>,
+	from: BlockNumber,
+	to: BlockNumber,
+) -> Result<Vec<EpochStartRow>, SqlxError> {
+	let sql = "SELECT epoch_no, MIN(block_no) AS block_no
+		FROM block
+		WHERE block_no >= $1 AND block_no <= $2
+		GROUP BY epoch_no
+		ORDER BY block_no";
+	Ok(sqlx::query_as::<_, EpochStartRow>(sql)
+		.bind(from)
+		.bind(to)
+		.fetch_all(pool)
+		.await?)
+}
+
+/// The epoch of the Cardano block numbered `block_no`, if db-sync has it.
+pub(crate) async fn get_block_epoch(
+	pool: &Pool<Postgres>,
+	block_no: BlockNumber,
+) -> Result<Option<EpochNumber>, SqlxError> {
+	let sql = "SELECT epoch_no FROM block WHERE block_no = $1";
+	#[allow(deprecated)]
+	Ok(sqlx::query_as::<_, db_sync_sqlx::EpochNumberRow>(sql)
+		.bind(block_no)
+		.fetch_optional(pool)
+		.await?
+		.map(EpochNumber::from))
+}
+
 /// Returns the stake delegated to each of `pool_ids` in `epoch`.
 ///
 /// Pools Cardano states no stake for are absent from the result rather than

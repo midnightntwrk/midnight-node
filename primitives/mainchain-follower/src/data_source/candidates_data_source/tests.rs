@@ -149,6 +149,7 @@ async fn reads_deposits_in_cardano_order_ignoring_everything_else() {
 		vec![pool_a_activates(), pool_b_inactivates(), pool_c_activates()]
 	);
 	assert_eq!(observed.next_position, position(104, 0));
+	assert_eq!(observed.read_through_epoch, Some(McEpochNumber(20)), "block 103 opens epoch 20");
 }
 
 #[tokio::test]
@@ -179,6 +180,7 @@ async fn stops_at_the_requested_block() {
 
 	assert_eq!(observed.registrations, vec![pool_a_activates(), pool_b_inactivates()]);
 	assert_eq!(observed.next_position, position(102, 0));
+	assert_eq!(observed.read_through_epoch, Some(McEpochNumber(19)));
 }
 
 #[tokio::test]
@@ -188,6 +190,8 @@ async fn a_full_batch_advances_only_past_what_it_carries() {
 
 	assert_eq!(observed.registrations, vec![pool_a_activates(), pool_b_inactivates()]);
 	assert_eq!(observed.next_position, position(101, 4));
+	// Block 101 may hold more deposits, so only block 100 has been read in full.
+	assert_eq!(observed.read_through_epoch, Some(McEpochNumber(19)));
 }
 
 #[tokio::test]
@@ -328,6 +332,27 @@ async fn cached_source(pool: PgPool) -> cached::CandidateDataSourceCached {
 }
 
 #[tokio::test]
+async fn the_read_ahead_buffer_reports_the_epoch_read_through_like_the_query() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	let cached = cached_source(pool.clone()).await;
+	let direct = source(pool).await;
+
+	for (start, up_to) in [(position(0, 0), 101), (position(102, 0), TIP)] {
+		let from_buffer = cached
+			.get_registrations(VALIDATOR_ADDRESS, start, &block_hash(up_to), NO_LIMIT)
+			.await
+			.unwrap();
+		let from_query = direct
+			.get_registrations(VALIDATOR_ADDRESS, start, &block_hash(up_to), NO_LIMIT)
+			.await
+			.unwrap();
+
+		assert_eq!(from_buffer, from_query);
+		assert!(from_buffer.read_through_epoch.is_some());
+	}
+}
+
+#[tokio::test]
 async fn a_replay_reads_past_the_blocks_it_is_replaying() {
 	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
 	// A node replaying history asks about Cardano references that are far
@@ -369,6 +394,7 @@ async fn a_replay_reads_past_the_blocks_it_is_replaying() {
 	let second = replayed(first.next_position, 102).await;
 	assert_eq!(second.registrations, vec![pool_b_inactivates()]);
 	assert_eq!(second.next_position, position(103, 0));
+	assert_eq!(second.read_through_epoch, Some(McEpochNumber(19)), "from the buffer, too");
 
 	let third = replayed(second.next_position, 103).await;
 	assert_eq!(third.registrations, vec![pool_c_activates()]);

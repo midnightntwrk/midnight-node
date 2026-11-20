@@ -137,7 +137,20 @@ impl<'a> RegisteredCandidatesForSelection<'a> {
 				if !has_api {
 					return Ok(Vec::new());
 				}
-				Ok(client.runtime_api().active_registrations(parent_hash, for_epoch)?)
+				match client.runtime_api().active_registrations(parent_hash, for_epoch)? {
+					Some(active) => Ok(active),
+					// Every node reads the same parent state, so they agree on
+					// no registered candidates. What selection should do
+					// instead is MIP Open Question 5.
+					None => {
+						log::warn!(
+							"The registrations snapshot for Cardano epoch {for_epoch} is not \
+							 complete: Cardano has not been read through to its start. \
+							 Selecting no registered candidates."
+						);
+						Ok(Vec::new())
+					},
+				}
 			},
 			data_source,
 		))
