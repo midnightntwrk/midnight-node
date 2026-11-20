@@ -92,7 +92,7 @@ impl Operator {
 
 	/// A registration signed end to end, exactly as the off-chain tool builds
 	/// one: `crch_signature` over the pool and the network, and each key's
-	/// proof over its own message in this node.
+	/// proof over this node's session key message.
 	fn register(&self) -> RegistrationDatum {
 		self.register_with_keys(self.candidate_keys())
 	}
@@ -124,7 +124,7 @@ impl Operator {
 				bytes: material.public_bytes().try_into().unwrap(),
 				proof: material
 					.proof_of_possession(
-						&SessionKeyMessage::new(cross_chain_pub_key, *id).to_signed_bytes(),
+						&SessionKeyMessage::new(cross_chain_pub_key).to_signed_bytes(),
 					)
 					.try_into()
 					.unwrap(),
@@ -1634,7 +1634,7 @@ fn replacing_one_key_leaves_the_other_keys_proofs_valid() {
 		keys[0].bytes = new_aura.public().to_raw_vec().try_into().unwrap();
 		keys[0].proof = KeyMaterial::Sr25519(new_aura.clone())
 			.proof_of_possession(
-				&SessionKeyMessage::new(created.cross_chain_pub_key, AURA.0).to_signed_bytes(),
+				&SessionKeyMessage::new(created.cross_chain_pub_key).to_signed_bytes(),
 			)
 			.try_into()
 			.unwrap();
@@ -1649,9 +1649,9 @@ fn replacing_one_key_leaves_the_other_keys_proofs_valid() {
 }
 
 #[test]
-fn a_proof_does_not_stand_for_its_key_under_another_id() {
-	// Rule 21: the key's id is in its message. One sr25519 key in two slots
-	// needs a proof for each; the proof made for one id fails under the other.
+fn a_key_in_two_slots_proves_possession_once_for_both() {
+	// The key's id is not in its message, so one sr25519 key placed in two
+	// slots carries the same proof in both.
 	new_test_ext().execute_with(|| {
 		let mut operator = Operator::from_seed(245);
 		operator.babe = operator.aura.clone();
@@ -1663,10 +1663,7 @@ fn a_proof_does_not_stand_for_its_key_under_another_id() {
 
 		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
 
-		assert_eq!(
-			state_of(operator.pool_id()),
-			RegistrationState::Invalid(RegistrationInvalidReason::InvalidKeyProof(BABE.0))
-		);
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
 	});
 }
 

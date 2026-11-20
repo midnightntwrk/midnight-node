@@ -90,6 +90,24 @@ mod tests {
 	/// that has already registered to a different account, while their session
 	/// keys stay bound to the old one. Pinned against the formula rather than
 	/// against a second call to the code under test.
+	/// Session keys prove possession over the same transformation of the
+	/// cross-chain key the candidate's account is derived with.
+	#[test]
+	fn the_session_key_message_is_the_candidate_account() {
+		for seed in 1u8..9 {
+			let crch = CrossChainPublicKeyBytes(ecdsa::Pair::from_seed(&[seed; 32]).public().0);
+
+			let account = CrossChainAccountId::account_id(&crch);
+
+			assert_eq!(
+				midnight_primitives_candidate_registrations::SessionKeyMessage::new(crch)
+					.to_signed_bytes(),
+				<AccountId as AsRef<[u8]>>::as_ref(&account).to_vec(),
+				"seed {seed}"
+			);
+		}
+	}
+
 	#[test]
 	fn a_candidate_account_is_blake2_256_of_the_compressed_cross_chain_key() {
 		for seed in 1u8..9 {

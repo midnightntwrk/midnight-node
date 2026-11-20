@@ -17,7 +17,7 @@
 //! It signs the messages `pallet-candidate-registrations` rebuilds to verify,
 //! built from the same types, so the two cannot drift apart: `crch_signature`
 //! over [`CrossChainKeyMessage`] and each session key's proof of possession
-//! over its own [`SessionKeyMessage`].
+//! over [`SessionKeyMessage`].
 
 use std::path::{Path, PathBuf};
 
@@ -86,8 +86,8 @@ pub struct RegistrationSignatures {
 	pub keys: Vec<SignedKey>,
 }
 
-/// A session key and its proof of possession over its own message in the node
-/// of `cross_chain_pub_key`.
+/// A session key and its proof of possession over the session key message of
+/// the node of `cross_chain_pub_key`.
 fn sign_key<P>(
 	id: KeyTypeIdBytes,
 	mut pair: P,
@@ -97,7 +97,7 @@ where
 	P: ProofOfPossessionGenerator,
 	P::ProofOfPossession: ByteArray,
 {
-	let message = SessionKeyMessage::new(cross_chain_pub_key, id).to_signed_bytes();
+	let message = SessionKeyMessage::new(cross_chain_pub_key).to_signed_bytes();
 	SignedKey {
 		id: hex::encode(id),
 		public: hex::encode(pair.public().to_raw_vec()),
