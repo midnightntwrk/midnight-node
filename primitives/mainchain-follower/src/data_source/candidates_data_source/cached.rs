@@ -85,9 +85,27 @@ struct DepositBuffer {
 	/// one and at or after `from` is in `rows`.
 	below: CardanoTxPosition,
 	rows: Vec<db_model::RegistrationDepositRow>,
+	/// The first block of each Cardano epoch, ascending, for the blocks from
+	/// just before `from` through `epochs_through`: what the epoch read through
+	/// is answered from without db-sync.
+	epoch_starts: Vec<(u32, McEpochNumber)>,
+	/// The last block `epoch_starts` covers.
+	epochs_through: u32,
 }
 
 impl DepositBuffer {
+	/// The epoch of block `block_no`, if the buffer covers it.
+	fn epoch_of(&self, block_no: u32) -> Option<McEpochNumber> {
+		if block_no > self.epochs_through {
+			return None;
+		}
+		self.epoch_starts
+			.iter()
+			.rev()
+			.find(|(start, _)| *start <= block_no)
+			.map(|(_, epoch)| *epoch)
+	}
+
 	/// Whether this buffer was filled from the place `request` is asking about.
 	fn answers_for(&self, request: &DepositRequest<'_>) -> bool {
 		self.validator_address == request.validator_address
@@ -237,18 +255,29 @@ impl CandidateRegistrationsDataSource for CandidateDataSourceCached {
 		};
 
 		self.discard_deposits_from_elsewhere(&request);
-		if let Some(observation) = self.serve_buffered_deposits(&request) {
-			return Ok(observation);
-		}
-
-		let buffer = self.read_deposits_ahead(&request).await?;
-		let observation = buffer.serve(&request);
-		if let Ok(mut cached) = self.deposit_buffer.lock() {
-			*cached = Some(buffer);
-		}
+		let observation = match self.serve_buffered_deposits(&request) {
+			Some(observation) => Some(observation),
+			None => {
+				let buffer = self.read_deposits_ahead(&request).await?;
+				let observation = buffer.serve(&request);
+				if let Ok(mut cached) = self.deposit_buffer.lock() {
+					*cached = Some(buffer);
+				}
+				observation
+			},
+		};
 
 		match observation {
-			Some(observation) => Ok(observation),
+			Some(mut observation) => {
+				let next = observation.next_position;
+				observation.read_through_epoch =
+					match next.block_no.checked_sub(1).and_then(|block| self.buffered_epoch(block))
+					{
+						Some(epoch) => Some(epoch),
+						None => self.inner.read_through_epoch(next).await?,
+					};
+				Ok(observation)
+			},
 			// Unreachable: a buffer filled from this very request either
 			// reaches past its tip or holds more rows than its limit. Asking
 			// db-sync again is a wasted query; panicking on the authoring path
@@ -340,6 +369,10 @@ impl CandidateDataSourceCached {
 		}
 	}
 
+	fn buffered_epoch(&self, block_no: u32) -> Option<McEpochNumber> {
+		self.deposit_buffer.lock().ok()?.as_ref()?.epoch_of(block_no)
+	}
+
 	fn serve_buffered_deposits(
 		&self,
 		request: &DepositRequest<'_>,
@@ -388,11 +421,16 @@ impl CandidateDataSourceCached {
 			request.start_position,
 		);
 
+		let epochs_from = request.start_position.block_no.saturating_sub(1);
+		let epoch_starts = self.inner.epoch_starts(epochs_from, end_block_no).await?;
+
 		Ok(DepositBuffer {
 			validator_address: request.validator_address.to_string(),
 			from: request.start_position,
 			below,
 			rows,
+			epoch_starts,
+			epochs_through: end_block_no,
 		})
 	}
 

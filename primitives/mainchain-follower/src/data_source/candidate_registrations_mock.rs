@@ -35,7 +35,11 @@ impl CandidateRegistrationsDataSource for CandidateRegistrationsDataSourceMock {
 		_up_to_block: &McBlockHash,
 		_limit: u32,
 	) -> Result<RegistrationsObservation, Box<dyn std::error::Error + Send + Sync>> {
-		Ok(RegistrationsObservation { registrations: Vec::new(), next_position: start_position })
+		Ok(RegistrationsObservation {
+			registrations: Vec::new(),
+			next_position: start_position,
+			read_through_epoch: None,
+		})
 	}
 
 	async fn get_registered_candidate_stake(

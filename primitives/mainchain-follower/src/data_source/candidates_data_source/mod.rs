@@ -61,6 +61,9 @@ pub struct CandidatesDataSourceImpl {
 	multi_asset_cache: MultiAssetCache,
 	/// Cache for resolving a Cardano block hash to its block number
 	block_numbers: Mutex<HashMap<McBlockHash, BlockNumber>>,
+	/// The last block whose epoch was asked for: a caught-up node asks about
+	/// the same block for every Midnight block until Cardano moves on.
+	last_block_epoch: Mutex<Option<(u32, McEpochNumber)>>,
 }
 
 observed_async_trait!(
@@ -166,7 +169,9 @@ impl CandidateRegistrationsDataSource for CandidatesDataSourceImpl {
 			.await?
 		};
 
-		Ok(assemble_observation(rows, start_position, tip_block_no, limit))
+		let mut observation = assemble_observation(rows, start_position, tip_block_no, limit);
+		observation.read_through_epoch = self.read_through_epoch(observation.next_position).await?;
+		Ok(observation)
 	}
 
 	async fn get_registered_candidate_stake(
@@ -283,7 +288,8 @@ fn assemble_observation(
 	// already have been applied past it. The cursor never moves backwards.
 	let next_position = next_position.max(start_position);
 
-	RegistrationsObservation { registrations, next_position }
+	// The epoch read through needs db-sync; the caller fills it in.
+	RegistrationsObservation { registrations, next_position, read_through_epoch: None }
 }
 
 /// What one transaction at the registration set means for the runtime, read
@@ -338,7 +344,39 @@ impl CandidatesDataSourceImpl {
 		db_model::create_idx_ma_tx_out_id_ident(&pool).await?;
 		let multi_asset_cache = MultiAssetCache::new(pool.clone());
 		let block_numbers = Mutex::new(HashMap::new());
-		Ok(Self { pool, metrics_opt, multi_asset_cache, block_numbers })
+		let last_block_epoch = Mutex::new(None);
+		Ok(Self { pool, metrics_opt, multi_asset_cache, block_numbers, last_block_epoch })
+	}
+
+	/// The epoch of the last Cardano block read in full once the cursor is at
+	/// `next_position`: the block before its. `None` when there is no such
+	/// block, or db-sync does not have it.
+	pub(crate) async fn read_through_epoch(
+		&self,
+		next_position: CardanoTxPosition,
+	) -> Result<Option<McEpochNumber>, Box<dyn Error + Send + Sync>> {
+		let Some(block_no) = next_position.block_no.checked_sub(1) else {
+			return Ok(None);
+		};
+		if let Ok(last) = self.last_block_epoch.lock()
+			&& let Some((cached_block_no, epoch)) = *last
+			&& cached_block_no == block_no
+		{
+			return Ok(Some(epoch));
+		}
+
+		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "registrations_get_block_epoch");
+		let epoch = db_model::get_block_epoch(&self.pool, BlockNumber(block_no))
+			.await?
+			.map(|epoch| McEpochNumber(epoch.0));
+		drop(_sq_timer);
+
+		if let Some(epoch) = epoch
+			&& let Ok(mut last) = self.last_block_epoch.lock()
+		{
+			*last = Some((block_no, epoch));
+		}
+		Ok(epoch)
 	}
 
 	/// The deposits query itself, bounded by a block number rather than by a
@@ -361,6 +399,20 @@ impl CandidatesDataSourceImpl {
 			limit,
 		)
 		.await?)
+	}
+
+	/// The first block of each Cardano epoch with a block in `from..=to`.
+	async fn epoch_starts(
+		&self,
+		from: u32,
+		to: u32,
+	) -> Result<Vec<(u32, McEpochNumber)>, Box<dyn Error + Send + Sync>> {
+		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "registrations_get_epoch_starts");
+		Ok(db_model::get_epoch_starts(&self.pool, BlockNumber(from), BlockNumber(to))
+			.await?
+			.into_iter()
+			.map(|row| (row.block_no.0, McEpochNumber(row.epoch_no.0)))
+			.collect())
 	}
 
 	/// The newest Cardano block that cannot be rolled back, or `None` if

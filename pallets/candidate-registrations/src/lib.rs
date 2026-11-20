@@ -32,6 +32,12 @@
 //! as an inherent. The cursor is a Cardano transaction position; one
 //! transaction is at most one event, so nothing finer is needed.
 //!
+//! Each pool's state is kept per Cardano epoch, and committee selection for
+//! epoch `E` reads the states at the start of `E - 3` (MIP rule 16). Selection
+//! is served only once that snapshot is complete: once a Cardano block of
+//! `E - 3` or later has been read in full, which the observation reports with
+//! each batch (rule 17).
+//!
 //! What is upstream of this pallet is Cardano's: the validator admits a
 //! registration only with the pool's cold key signing the transaction and a
 //! delegation to that pool, keeps one active registration per pool and one
@@ -128,7 +134,7 @@ pub mod pallet {
 		KeyTypeIdBytes, ObservedRegistration, RegistrationDatum, RegistrationEntry,
 		RegistrationEvent, RegistrationEventKind, RegistrationHistory, RegistrationInvalidReason,
 		RegistrationNode, RegistrationRecord, RegistrationState, SNAPSHOT_EPOCH_OFFSET,
-		SessionKeyAuthority,
+		SessionKeyAuthority, snapshot_complete,
 	};
 	use sidechain_domain::{
 		MainchainKeyHash, McEpochNumber, cardano_address::validate_enterprise_script_address,
@@ -239,6 +245,13 @@ pub mod pallet {
 			/// The output that carried the registration.
 			utxo: sidechain_domain::UtxoId,
 		},
+		/// Cardano has been read in full through a block of `mc_epoch`, so the
+		/// registrations snapshots of every Cardano epoch up to
+		/// `mc_epoch + SNAPSHOT_EPOCH_OFFSET` are complete.
+		ReadThrough {
+			/// The epoch of the last Cardano block read in full.
+			mc_epoch: McEpochNumber,
+		},
 	}
 
 	#[pallet::error]
@@ -291,6 +304,13 @@ pub mod pallet {
 	/// The first Cardano transaction not yet applied.
 	#[pallet::storage]
 	pub type NextCardanoPosition<T: Config> = StorageValue<_, CardanoTxPosition, ValueQuery>;
+
+	/// The Cardano epoch of the last block whose registrations have all been
+	/// applied; decides which snapshots are complete (see
+	/// [`snapshot_complete`]).
+	/// Never moves backwards.
+	#[pallet::storage]
+	pub type ReadThroughEpoch<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
 	/// Bech32 enterprise script address of the candidates validator on
 	/// Cardano. Empty while unconfigured.
@@ -365,12 +385,15 @@ pub mod pallet {
 				},
 			};
 
-			let (registrations, next_position) = Self::proposable_batch(observation)?;
-			Some(Call::apply_registrations { registrations, next_position })
+			let (registrations, next_position, read_through_epoch) =
+				Self::proposable_batch(observation)?;
+			Some(Call::apply_registrations { registrations, next_position, read_through_epoch })
 		}
 
 		fn check_inherent(call: &Self::Call, data: &InherentData) -> Result<(), Self::Error> {
-			let Call::apply_registrations { registrations, next_position } = call else {
+			let Call::apply_registrations { registrations, next_position, read_through_epoch } =
+				call
+			else {
 				return Ok(());
 			};
 
@@ -380,11 +403,12 @@ pub mod pallet {
 			// Compare against what this node would itself have proposed, not
 			// against the raw observation: an observation this node would not
 			// propose is one it will not accept either.
-			let (expected, expected_position) =
+			let (expected, expected_position, expected_read_through) =
 				Self::proposable_batch(observation).ok_or(InherentError::Unexpected)?;
 
 			if expected.as_slice() != registrations.as_slice()
 				|| expected_position != *next_position
+				|| expected_read_through != *read_through_epoch
 			{
 				return Err(InherentError::Mismatch);
 			}
@@ -423,7 +447,8 @@ pub mod pallet {
 	#[pallet::call]
 	impl<T: Config> Pallet<T> {
 		/// Applies one block's worth of observed registration deposits and
-		/// advances the cursor.
+		/// advances the cursor, and with it the epoch Cardano has been read
+		/// through.
 		#[pallet::call_index(0)]
 		#[pallet::weight((
 			T::WeightInfo::apply_registrations(registrations.len() as u32),
@@ -433,6 +458,7 @@ pub mod pallet {
 			origin: OriginFor<T>,
 			registrations: RegistrationBatch<T>,
 			next_position: CardanoTxPosition,
+			read_through_epoch: Option<McEpochNumber>,
 		) -> DispatchResultWithPostInfo {
 			ensure_none(origin)?;
 
@@ -452,15 +478,26 @@ pub mod pallet {
 			// past it.
 			let mut applied = 0u32;
 			let mut cursor = next_position;
+			let mut halted = false;
 			for registration in registrations.iter() {
 				if Self::apply_one(registration) == Applied::Halt {
 					cursor = registration.position.max(prev_position);
+					halted = true;
 					break;
 				}
 				applied += 1;
 			}
 
 			NextCardanoPosition::<T>::set(cursor);
+			// A halt leaves the cursor short of `next_position`, so the epoch
+			// read through stays where it was.
+			if !halted
+				&& let Some(mc_epoch) = read_through_epoch
+				&& ReadThroughEpoch::<T>::get().is_none_or(|stored| mc_epoch > stored)
+			{
+				ReadThroughEpoch::<T>::put(mc_epoch);
+				Self::deposit_event(Event::<T>::ReadThrough { mc_epoch });
+			}
 
 			Ok(PostDispatchInfo {
 				actual_weight: Some(T::WeightInfo::apply_registrations(applied)),
@@ -499,9 +536,10 @@ pub mod pallet {
 		/// to build.
 		fn proposable_batch(
 			observation: RegistrationsObservation,
-		) -> Option<(RegistrationBatch<T>, CardanoTxPosition)> {
+		) -> Option<(RegistrationBatch<T>, CardanoTxPosition, Option<McEpochNumber>)> {
 			let count = observation.registrations.len();
 			let next_position = observation.next_position;
+			let read_through_epoch = observation.read_through_epoch;
 			let Ok(registrations) = RegistrationBatch::<T>::try_from(observation.registrations)
 			else {
 				log::error!(
@@ -542,7 +580,17 @@ pub mod pallet {
 				return None;
 			}
 
-			Some((registrations, next_position))
+			let stored = ReadThroughEpoch::<T>::get();
+			if stored.is_some_and(|stored| read_through_epoch.is_none_or(|read| read < stored)) {
+				log::error!(
+					target: "candidate-registrations",
+					"Observation reports Cardano read through epoch {read_through_epoch:?}, behind \
+					 the {stored:?} already applied. Refusing the observation.",
+				);
+				return None;
+			}
+
+			Some((registrations, next_position, read_through_epoch))
 		}
 
 		/// The record a pool currently holds, valid or not.
@@ -565,6 +613,7 @@ pub mod pallet {
 		/// Every pool that held an active registration at the snapshot committee
 		/// selection for Cardano epoch `for_mc_epoch` reads: the start of epoch
 		/// `for_mc_epoch - SNAPSHOT_EPOCH_OFFSET` (MIP rule 16, Snapshot point).
+		/// `None` while that snapshot is not complete.
 		///
 		/// Stake is not here. It is Cardano's, it changes every epoch, and the
 		/// node joins it to these when it builds the selection inputs.
@@ -572,9 +621,12 @@ pub mod pallet {
 		/// reading of the datum's bytes.
 		pub fn active_candidates_for(
 			for_mc_epoch: McEpochNumber,
-		) -> Vec<(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>)> {
+		) -> Option<Vec<(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>)>> {
+			if !snapshot_complete(for_mc_epoch, ReadThroughEpoch::<T>::get()) {
+				return None;
+			}
 			let snapshot = McEpochNumber(for_mc_epoch.0.saturating_sub(SNAPSHOT_EPOCH_OFFSET));
-			Self::candidates(|history| history.at_start_of(snapshot))
+			Some(Self::candidates(|history| history.at_start_of(snapshot)))
 		}
 
 		fn candidates(
@@ -592,18 +644,22 @@ pub mod pallet {
 
 		/// [`Self::active_candidates_for`] with the session keys as raw bytes by
 		/// key type id, as the runtime API hands them to the node.
-		pub fn active_registrations(for_mc_epoch: McEpochNumber) -> Vec<ActiveRegistration> {
-			Self::active_candidates_for(for_mc_epoch)
-				.into_iter()
-				.map(|(pool_id, cross_chain_pub_key, session_keys)| ActiveRegistration {
-					pool_id,
-					cross_chain_pub_key,
-					keys: KeysOf::<T>::key_ids()
-						.iter()
-						.map(|id| (id.0, session_keys.get_raw(*id).to_vec()))
-						.collect(),
-				})
-				.collect()
+		pub fn active_registrations(
+			for_mc_epoch: McEpochNumber,
+		) -> Option<Vec<ActiveRegistration>> {
+			Some(
+				Self::active_candidates_for(for_mc_epoch)?
+					.into_iter()
+					.map(|(pool_id, cross_chain_pub_key, session_keys)| ActiveRegistration {
+						pool_id,
+						cross_chain_pub_key,
+						keys: KeysOf::<T>::key_ids()
+							.iter()
+							.map(|id| (id.0, session_keys.get_raw(*id).to_vec()))
+							.collect(),
+					})
+					.collect(),
+			)
 		}
 
 		/// Runs admission against current state without changing it.

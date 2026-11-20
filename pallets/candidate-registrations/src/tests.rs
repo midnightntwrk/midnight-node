@@ -19,8 +19,8 @@ use midnight_primitives_candidate_registrations::{
 	CrossChainKeyMessage, CrossChainPublicKeyBytes, CrossChainSignatureBytes, INHERENT_IDENTIFIER,
 	InherentError, KeyBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent,
 	RegistrationEventKind, RegistrationInvalidReason, RegistrationNode, RegistrationRecord,
-	RegistrationState, RegistrationsObservation, RewardAddressBytes, SessionKeyAuthority,
-	SessionKeyMessage,
+	RegistrationState, RegistrationsObservation, RewardAddressBytes, SNAPSHOT_EPOCH_OFFSET,
+	SessionKeyAuthority, SessionKeyMessage,
 };
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, StakePoolPublicKey, UtxoId};
 use sp_core::{
@@ -204,6 +204,12 @@ impl IntoEvent for RegistrationDatum {
 	}
 }
 
+/// The epoch read through once the cursor is at `next`: the epoch of the block
+/// before it, numbered like its block as in [`observed`].
+fn read_through(next: CardanoTxPosition) -> Option<McEpochNumber> {
+	next.block_no.checked_sub(1).map(McEpochNumber)
+}
+
 /// An event at `position`, in a Cardano epoch numbered like its block, so later
 /// blocks are always later epochs.
 fn observed(event: impl IntoEvent, position: CardanoTxPosition) -> ObservedRegistration {
@@ -257,6 +263,7 @@ fn submit(
 		frame_system::RawOrigin::None.into(),
 		RegistrationBatch::<Test>::try_from(events).expect("batch is within the per-block limit"),
 		next,
+		read_through(next),
 	);
 	assert_count_matches_the_map();
 	result
@@ -837,12 +844,14 @@ fn only_one_inherent_runs_per_block() {
 			frame_system::RawOrigin::None.into(),
 			RegistrationBatch::<Test>::default(),
 			CardanoTxPosition::new(10, 0),
+			None,
 		));
 		assert_noop!(
 			pallet::Pallet::<Test>::apply_registrations(
 				frame_system::RawOrigin::None.into(),
 				RegistrationBatch::<Test>::default(),
 				CardanoTxPosition::new(10, 1),
+				None,
 			),
 			Error::<Test>::InherentAlreadyExecuted
 		);
@@ -1007,14 +1016,18 @@ fn unverified_datum(seed: u8) -> RegistrationDatum {
 
 fn observation(events: Vec<ObservedRegistration>) -> RegistrationsObservation {
 	let next_position = events.last().map(|event| event.position.next()).unwrap_or_default();
-	RegistrationsObservation { registrations: events, next_position }
+	observation_with_cursor(events, next_position)
 }
 
 fn observation_with_cursor(
 	events: Vec<ObservedRegistration>,
 	next_position: CardanoTxPosition,
 ) -> RegistrationsObservation {
-	RegistrationsObservation { registrations: events, next_position }
+	RegistrationsObservation {
+		registrations: events,
+		next_position,
+		read_through_epoch: read_through(next_position),
+	}
 }
 
 /// Whether the inherent functions will have anything to do with this
@@ -1055,9 +1068,14 @@ fn an_inherent_carries_exactly_what_was_observed() {
 
 		assert!(pallet::Pallet::<Test>::is_inherent(&call));
 		match call {
-			pallet::Call::apply_registrations { registrations, next_position } => {
+			pallet::Call::apply_registrations {
+				registrations,
+				next_position,
+				read_through_epoch,
+			} => {
 				assert_eq!(registrations.to_vec(), observed_batch.registrations);
 				assert_eq!(next_position, observed_batch.next_position);
+				assert_eq!(read_through_epoch, observed_batch.read_through_epoch);
 			},
 			_ => panic!("create_inherent produced the wrong call"),
 		}
@@ -1768,6 +1786,7 @@ fn the_newest_node_state_replaces_the_registration_whatever_produced_it() {
 /// Pools selection for Cardano epoch `for_epoch` takes, with their session keys.
 fn candidates_for(for_epoch: u32) -> Vec<(MainchainKeyHash, MockSessionKeys)> {
 	pallet::Pallet::<Test>::active_candidates_for(McEpochNumber(for_epoch))
+		.expect("the snapshot is complete")
 		.into_iter()
 		.map(|(pool_id, _, keys)| (pool_id, keys))
 		.collect()
@@ -1833,5 +1852,124 @@ fn rotated_keys_reach_selection_from_their_own_snapshot_on() {
 		assert_eq!(candidates_for(15)[0].1, original);
 		assert_eq!(candidates_for(16)[0].1.aura, operator.aura.public());
 		assert_eq!(pallet::Pallet::<Test>::active_candidates()[0].2.aura, operator.aura.public());
+	});
+}
+
+/// Applies `events` in a new block, reporting Cardano read through `read_through`.
+fn submit_reading_through(
+	events: Vec<ObservedRegistration>,
+	next: CardanoTxPosition,
+	read_through: u32,
+) -> DispatchResultWithPostInfo {
+	start_block();
+	pallet::Pallet::<Test>::apply_registrations(
+		frame_system::RawOrigin::None.into(),
+		RegistrationBatch::<Test>::try_from(events).unwrap(),
+		next,
+		Some(McEpochNumber(read_through)),
+	)
+}
+
+#[test]
+fn a_snapshot_is_served_only_once_cardano_is_read_through_its_start() {
+	// Snapshot E is the state at the start of E - SNAPSHOT_EPOCH_OFFSET: complete once a
+	// block of that epoch has been read in full (MIP rule 17).
+	let snapshot_of = |epoch: u32| epoch + SNAPSHOT_EPOCH_OFFSET;
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(249);
+		assert_ok!(submit_reading_through(
+			vec![observed_in(
+				operator.register(),
+				CardanoTxPosition::new(100, 0),
+				McEpochNumber(10)
+			)],
+			CardanoTxPosition::new(101, 0),
+			10,
+		));
+
+		assert_eq!(
+			pallet::Pallet::<Test>::active_candidates_for(McEpochNumber(snapshot_of(10))),
+			Some(vec![]),
+			"complete, and the pool registered only after it"
+		);
+		assert_eq!(
+			pallet::Pallet::<Test>::active_candidates_for(McEpochNumber(snapshot_of(11))),
+			None,
+			"epoch 10 may still hold events"
+		);
+
+		assert_ok!(submit_reading_through(vec![], CardanoTxPosition::new(130, 0), 11));
+
+		assert_eq!(candidates_for(snapshot_of(11)).len(), 1);
+		System::assert_has_event(
+			pallet::Event::<Test>::ReadThrough { mc_epoch: McEpochNumber(11) }.into(),
+		);
+	});
+}
+
+#[test]
+fn a_halt_does_not_advance_the_epoch_read_through() {
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(15);
+		assert_ok!(submit_reading_through(
+			vec![
+				observed_in(operator.register(), CardanoTxPosition::new(100, 0), McEpochNumber(10)),
+				observed_in(
+					inactive_deposit_of(&operator),
+					CardanoTxPosition::new(101, 0),
+					McEpochNumber(10)
+				),
+			],
+			CardanoTxPosition::new(102, 0),
+			10,
+		));
+
+		// A second deactivation halts, short of the cursor the batch reported.
+		assert_ok!(submit_reading_through(
+			vec![observed_in(
+				inactive_deposit_of(&operator),
+				CardanoTxPosition::new(110, 0),
+				McEpochNumber(11)
+			)],
+			CardanoTxPosition::new(200, 0),
+			12,
+		));
+
+		assert_eq!(NextCardanoPosition::<Test>::get(), CardanoTxPosition::new(110, 0));
+		assert_eq!(pallet::ReadThroughEpoch::<Test>::get(), Some(McEpochNumber(10)));
+	});
+}
+
+#[test]
+fn an_observation_reading_through_an_earlier_epoch_is_refused() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(submit_reading_through(vec![], CardanoTxPosition::new(100, 0), 12));
+
+		let behind = RegistrationsObservation {
+			registrations: vec![],
+			next_position: CardanoTxPosition::new(101, 0),
+			read_through_epoch: Some(McEpochNumber(11)),
+		};
+		assert!(!is_proposable(&behind));
+		let none = RegistrationsObservation { read_through_epoch: None, ..behind };
+		assert!(!is_proposable(&none));
+	});
+}
+
+#[test]
+fn check_inherent_rejects_a_misreported_epoch_read_through() {
+	new_test_ext().execute_with(|| {
+		let observed_batch = observation_of(2);
+		let mut call = pallet::Pallet::<Test>::create_inherent(&inherent_data(&observed_batch))
+			.expect("an observation should be proposed");
+		let pallet::Call::apply_registrations { read_through_epoch, .. } = &mut call else {
+			panic!("create_inherent produced the wrong call");
+		};
+		*read_through_epoch = read_through_epoch.map(|epoch| McEpochNumber(epoch.0 + 1));
+
+		assert_eq!(
+			pallet::Pallet::<Test>::check_inherent(&call, &inherent_data(&observed_batch)),
+			Err(InherentError::Mismatch)
+		);
 	});
 }
