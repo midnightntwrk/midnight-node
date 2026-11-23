@@ -594,9 +594,8 @@ fn block_5_hash() -> McBlockHash {
 
 // The latest block is 5. With security parameter 2 and stability window [5000s, 1667s] before
 // the current time, the stable tip is block 3.
-#[tokio::test]
-async fn cache_resolves_latest_stable_block_from_current_time() {
-	let (pool, _db) = crate::test_db::test_db("./testdata/migrations-tx-in-consumed").await;
+#[sqlx::test(migrations = "./testdata/migrations-tx-in-consumed")]
+async fn cache_resolves_latest_stable_block_from_current_time(pool: PgPool) {
 	let blocks = blocks_source(
 		pool.clone(),
 		main_chain_epoch_config(),
@@ -616,9 +615,8 @@ async fn cache_resolves_latest_stable_block_from_current_time() {
 // The latest block, 9, is at 17:52:50. At 18:00:00 the 3001s stability window admits block 6
 // (17:02:50), which measuring from the latest block's time would not. The lookahead from block 4
 // therefore reaches block 6.
-#[tokio::test]
-async fn cache_lookahead_is_measured_from_current_time() {
-	let (pool, _db) = crate::test_db::test_db("./testdata/bridge/migrations-tx-in-consumed").await;
+#[sqlx::test(migrations = "./testdata/bridge/migrations-tx-in-consumed")]
+async fn cache_lookahead_is_measured_from_current_time(pool: PgPool) {
 	let blocks = blocks_source(
 		pool.clone(),
 		bridge_fixture_epoch_config(),
@@ -646,9 +644,8 @@ async fn cache_lookahead_is_measured_from_current_time() {
 
 // The latest block is 9. With security parameter 3 the stable tip is block 6, whatever the
 // stability margin, so the lookahead from block 4 reaches block 6.
-#[tokio::test]
-async fn cache_lookahead_ignores_stability_margin() {
-	let (pool, _db) = crate::test_db::test_db("./testdata/bridge/migrations-tx-in-consumed").await;
+#[sqlx::test(migrations = "./testdata/bridge/migrations-tx-in-consumed")]
+async fn cache_lookahead_ignores_stability_margin(pool: PgPool) {
 	let blocks = blocks_source(
 		pool.clone(),
 		bridge_fixture_epoch_config(),
@@ -665,9 +662,8 @@ async fn cache_lookahead_ignores_stability_margin() {
 
 // The latest block is 9, so with security parameter 5 the stable tip is block 4. A requested block
 // above it, such as a parent's reference not verified against this node's Db-Sync, is still served.
-#[tokio::test]
-async fn cache_serves_a_requested_block_above_the_stable_tip() {
-	let (pool, _db) = crate::test_db::test_db("./testdata/bridge/migrations-tx-in-consumed").await;
+#[sqlx::test(migrations = "./testdata/bridge/migrations-tx-in-consumed")]
+async fn cache_serves_a_requested_block_above_the_stable_tip(pool: PgPool) {
 	let blocks = blocks_source(
 		pool.clone(),
 		bridge_fixture_epoch_config(),
