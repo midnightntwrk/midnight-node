@@ -106,6 +106,7 @@ CREATE TABLE datum (
     hash hash32type NOT NULL,
     tx_id bigint NOT NULL,
     value JSONB,
+    bytes bytea NOT NULL,
     CONSTRAINT datum_id PRIMARY KEY (id)
 );
 

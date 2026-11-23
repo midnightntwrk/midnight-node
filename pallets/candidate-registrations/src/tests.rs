@@ -138,6 +138,7 @@ impl Operator {
 			keys: CandidateKeys::try_from(proven).unwrap(),
 			reward_address: self.reward_address(),
 			fixed_cost: 340_000_000,
+			attributes: Default::default(),
 		};
 
 		// `crch_signature` as `r || s`: the recovery id is dropped.
@@ -1011,6 +1012,7 @@ fn unverified_datum(seed: u8) -> RegistrationDatum {
 		keys: CandidateKeys::default(),
 		reward_address: RewardAddressBytes([seed; 32]),
 		fixed_cost: 0,
+		attributes: Default::default(),
 	}
 }
 

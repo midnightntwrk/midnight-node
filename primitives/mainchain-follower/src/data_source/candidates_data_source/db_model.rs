@@ -218,6 +218,8 @@ pub(crate) struct RegistrationDepositRow {
 	/// reads but does not decode.
 	#[sqlx(try_from = "DbDatumIfValid")]
 	pub datum: Option<DbDatum>,
+	/// The same datum's CBOR, as it is on Cardano.
+	pub datum_bytes: Option<Vec<u8>>,
 }
 
 impl RegistrationDepositRow {
@@ -257,7 +259,8 @@ pub(crate) async fn get_registration_deposits(
 			tx.block_index     AS tx_index_in_block,
 			tx.hash            AS utxo_tx_hash,
 			tx_out.index       AS utxo_index,
-			datum.value        AS datum
+			datum.value        AS datum,
+			datum.bytes        AS datum_bytes
 		FROM tx_out
 		INNER JOIN tx                  ON tx.id = tx_out.tx_id
 		INNER JOIN block               ON block.id = tx.block_id

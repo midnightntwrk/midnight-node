@@ -80,6 +80,8 @@ fn datum(pool_byte: u8, crch_byte: u8, keys: Vec<CandidateKey>) -> RegistrationD
 		keys: keys.try_into().unwrap(),
 		reward_address: RewardAddressBytes([0x0f; 32]),
 		fixed_cost: 340_000_000,
+		// The CBOR of the empty map every fixture node carries.
+		attributes: vec![0xa0].try_into().unwrap(),
 	}
 }
 
@@ -550,6 +552,7 @@ mod interpretation {
 			tx_index_in_block: TxIndexInBlock(tx_index_in_block),
 			utxo_tx_hash: [tx_index_in_block as u8; 32],
 			utxo_index: TxIndex(0),
+			datum_bytes: Some(output.to_bytes()),
 			datum: Some(DbDatum(output)),
 		}
 	}

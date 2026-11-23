@@ -41,15 +41,15 @@
 //! Stopping on it instead would let any one registrant stall registration
 //! processing for everyone.
 //!
-//! The list links, `owner`, `reward_address`, `fixed_cost` and `attributes` are
-//! Cardano's bookkeeping and are not read.
+//! The list links and `owner` are Cardano's bookkeeping and are not read.
+//! `attributes` is carried as its CBOR without being read ([`attributes_bytes`]).
 
 use cardano_serialization_lib::{PlutusData, PlutusList, PlutusMap};
 use midnight_primitives_candidate_registrations::{
-	CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey, CandidateKeys,
-	CrossChainPublicKeyBytes, CrossChainSignatureBytes, KeyTypeIdBytes, MAX_KEY_LENGTH,
-	MAX_KEY_PROOF_LENGTH, MAX_KEYS_PER_REGISTRATION, REWARD_ADDRESS_LEN, RegistrationDatum,
-	RewardAddressBytes,
+	AttributesBytes, CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey,
+	CandidateKeys, CrossChainPublicKeyBytes, CrossChainSignatureBytes, KeyTypeIdBytes,
+	MAX_KEY_LENGTH, MAX_KEY_PROOF_LENGTH, MAX_KEYS_PER_REGISTRATION, NODE_DATUM_MAX,
+	REWARD_ADDRESS_LEN, RegistrationDatum, RewardAddressBytes,
 };
 use sidechain_domain::MainchainKeyHash;
 
@@ -141,6 +141,44 @@ pub enum RegistrationDecodeError {
 	/// An active node's `fixed_cost` is negative.
 	#[error("registration fixed_cost {0} is negative")]
 	NegativeFixedCost(String),
+	/// The datum's bytes are not the CBOR of a constructor with an `attributes`
+	/// field to cut out.
+	#[error("registration attributes cannot be cut out of the datum's CBOR: {0}")]
+	UnreadableAttributes(String),
+	/// `attributes` is longer than any datum the contract admits.
+	#[error("registration attributes are {found} bytes, at most {NODE_DATUM_MAX} expected")]
+	AttributesTooLong {
+		/// How long they were.
+		found: usize,
+	},
+}
+
+/// The CBOR of a `Registration` node's `attributes`, its last field, cut out
+/// of the datum's bytes as they are on Cardano.
+///
+/// Nothing is decoded or re-encoded: the bytes are the chain's own, so they
+/// cannot depend on this node's libraries, and a later node reads an old
+/// block the same way. The contract fixes the datum's shape and bounds its
+/// size, so bytes that do not cut are not the contract's data.
+pub fn attributes_bytes(datum: &[u8]) -> Result<AttributesBytes, RegistrationDecodeError> {
+	let unreadable =
+		|e: minicbor::decode::Error| RegistrationDecodeError::UnreadableAttributes(e.to_string());
+	let mut decoder = minicbor::Decoder::new(datum);
+	// Plutus data encodes a constructor as a tag: 121 to 127 and 1280 to 1400
+	// before its field list, or 102 before `[alternative, fields]`.
+	if decoder.tag().map_err(unreadable)?.as_u64() == 102 {
+		decoder.array().map_err(unreadable)?;
+		decoder.skip().map_err(unreadable)?;
+	}
+	decoder.array().map_err(unreadable)?;
+	for _ in 0..REGISTRATION_FIELDS - 1 {
+		decoder.skip().map_err(unreadable)?;
+	}
+	let start = decoder.position();
+	decoder.skip().map_err(unreadable)?;
+	let attributes = &datum[start..decoder.position()];
+	AttributesBytes::try_from(attributes.to_vec())
+		.map_err(|_| RegistrationDecodeError::AttributesTooLong { found: attributes.len() })
 }
 
 /// Decodes a node's datum.
@@ -208,6 +246,8 @@ fn decode_registration(fields: &[PlutusData]) -> Result<Node, RegistrationDecode
 					keys,
 					reward_address,
 					fixed_cost: fixed_cost?,
+					// Cut out of the datum's bytes by the caller: `attributes_bytes`.
+					attributes: AttributesBytes::default(),
 				})
 			});
 
@@ -433,6 +473,7 @@ mod tests {
 			keys: keys.try_into().unwrap(),
 			reward_address: RewardAddressBytes([0x0f; 32]),
 			fixed_cost: 340_000_000,
+			attributes: Default::default(),
 		}
 	}
 
@@ -613,5 +654,69 @@ mod tests {
 			decode_node(&with_field(3, byte_string(&[1; 32]))),
 			Err(RegistrationDecodeError::WrongPoolIdLength { found: 32 })
 		);
+	}
+
+	#[test]
+	fn attributes_are_cut_out_of_the_datum_bytes_as_they_are() {
+		let mut fields = registration_fields(&registration(vec![]));
+		let attributes = map(&[(b"name", &[1, 2, 3]), (b"more", &[9; 70])]);
+		fields[11] = attributes.clone();
+
+		let cut = attributes_bytes(&constr(2, &fields).to_bytes()).unwrap();
+
+		assert_eq!(cut.to_vec(), attributes.to_bytes());
+	}
+
+	#[test]
+	fn attributes_holding_any_data_are_cut_out() {
+		// The contract types attributes as `Pairs<ByteArray, Data>`: a value may be
+		// any Plutus data, nested.
+		let mut fields = registration_fields(&registration(vec![]));
+		let mut entries = cardano_serialization_lib::PlutusMap::new();
+		let mut values = cardano_serialization_lib::PlutusMapValues::new();
+		values.add(&constr(5, &[byte_string(&[1]), constr(0, &[])]));
+		entries.insert(&byte_string(b"nested"), &values);
+		let attributes = PlutusData::new_map(&entries);
+		fields[11] = attributes.clone();
+
+		let cut = attributes_bytes(&constr(2, &fields).to_bytes()).unwrap();
+
+		assert_eq!(cut.to_vec(), attributes.to_bytes());
+	}
+
+	#[test]
+	fn attributes_are_cut_out_of_the_general_constructor_form() {
+		// Tag 102 before `[alternative, fields]`, the form for any alternative.
+		let mut bytes = Vec::new();
+		let mut encoder = minicbor::Encoder::new(&mut bytes);
+		encoder
+			.tag(minicbor::data::Tag::new(102))
+			.unwrap()
+			.array(2)
+			.unwrap()
+			.u8(2)
+			.unwrap();
+		encoder.array(12).unwrap();
+		for _ in 0..11 {
+			encoder.u8(0).unwrap();
+		}
+		encoder.map(1).unwrap().bytes(b"k").unwrap().bytes(b"v").unwrap();
+
+		let cut = attributes_bytes(&bytes).unwrap();
+
+		assert_eq!(cut.to_vec(), vec![0xa1, 0x41, b'k', 0x41, b'v']);
+	}
+
+	#[test]
+	fn bytes_that_are_not_a_registration_have_no_attributes_to_cut() {
+		assert!(matches!(
+			attributes_bytes(&[0xff, 0x00]),
+			Err(RegistrationDecodeError::UnreadableAttributes(_))
+		));
+		// A constructor with too few fields.
+		assert!(matches!(
+			attributes_bytes(&constr(2, &[byte_string(b"")]).to_bytes()),
+			Err(RegistrationDecodeError::UnreadableAttributes(_))
+		));
 	}
 }
