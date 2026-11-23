@@ -35,8 +35,8 @@ pub use frame_support::{
 	parameter_types, storage,
 	traits::{
 		ConstBool, ConstU8, ConstU32, ConstU64, ConstU128, Contains, EitherOfDiverse,
-		EqualPrivilegeOnly, InsideBoth, KeyOwnerProofSystem, NeverEnsureOrigin, Nothing,
-		Randomness, StorageInfo,
+		EqualPrivilegeOnly, InsideBoth, KeyOwnerProofSystem, NeverEnsureOrigin, Randomness,
+		StorageInfo,
 	},
 	weights::{
 		IdentityFee, Weight,
@@ -707,7 +707,8 @@ impl pallet_tx_pause::Config for Runtime {
 	type RuntimeCall = RuntimeCall;
 	type PauseOrigin = EnsureRoot<AccountId>;
 	type UnpauseOrigin = EnsureRoot<AccountId>;
-	type WhitelistedCalls = Nothing;
+	// Inherents are required in every block, so they cannot be paused.
+	type WhitelistedCalls = check_call_filter::InherentCalls;
 	type MaxNameLen = ConstU32<256>;
 	type WeightInfo = weights::pallet_tx_pause::WeightInfo<Runtime>;
 }
@@ -920,6 +921,7 @@ impl pallet_federated_authority_observation::Config for Runtime {
 
 impl pallet_system_parameters::Config for Runtime {
 	type SystemOrigin = EnsureRoot<AccountId>;
+	type MaxCommitteeSize = MaxAuthorities;
 	type WeightInfo = weights::pallet_system_parameters::WeightInfo<Runtime>;
 }
 
@@ -1441,6 +1443,28 @@ impl_runtime_apis! {
 			block: <Block as BlockT>::LazyBlock,
 			data: sp_inherents::InherentData,
 		) -> sp_inherents::CheckInherentsResult {
+			// Verifiers check the first block after a runtime upgrade with this, the new,
+			// runtime (the node calls this API in the on-chain context, which resolves the
+			// upgrade staged in `:pending_code`), against the parent state the old runtime
+			// left behind. Apply the pending migrations first, so the checks read storage in
+			// the layout they expect. The runtime storage writes are discarded with the
+			// runtime API call; the block's own execution runs the migrations again, for real.
+			//
+			// Host-side effects are NOT discarded: anything a migration does through a host
+			// function (e.g. the ledger v8->v9 translation persisting the translated state in
+			// the ledger arena) happens once per run, and a verifying node runs the migrations
+			// twice for the first post-upgrade block (here, then in `execute_block`). Every
+			// migration must therefore be deterministic and idempotent on the host side. This
+			// was already required (competing children of the upgrade block, abandoned
+			// proposals and resyncs re-run them on the same host state), but it is now the
+			// normal path rather than an edge case.
+			let upgraded = frame_system::LastRuntimeUpgrade::<Runtime>::get()
+				.map(|last| last.was_upgraded(&VERSION))
+				.unwrap_or(true);
+			if upgraded {
+				Executive::execute_on_runtime_upgrade();
+			}
+
 			data.check_extrinsics(&block)
 		}
 	}
@@ -2038,6 +2062,35 @@ mod tests {
 		})
 	}
 
+	#[test]
+	// Writes storage directly: a D-Parameter stored before validation existed can still request zero
+	// seats, and selection must then fail so the inherent keeps the existing committee.
+	fn empty_committee_selection_is_reported_as_failure() {
+		new_test_ext().execute_with(|| {
+			let permissioned_validators = vec![alice_mock_validator(), bob_mock_validator()];
+			let inputs = create_authority_selection_inputs(
+				&permissioned_validators,
+				&[],
+				DParameter { num_permissioned_candidates: 1, num_registered_candidates: 0 },
+			);
+
+			for (num_permissioned, num_registered) in [(0, 0), (1, u16::MAX)] {
+				pallet_system_parameters::DParameterStorage::<crate::Runtime>::put((
+					num_permissioned,
+					num_registered,
+				));
+				assert_eq!(
+					pallet_session_validator_management::Pallet::<crate::Runtime>::calculate_committee(
+						inputs.clone(),
+						ScEpochNumber::zero(),
+					),
+					None,
+					"D-Parameter ({num_permissioned}, {num_registered}) must not select a committee"
+				);
+			}
+		})
+	}
+
 	pub fn set_committee_through_inherent_data(
 		expected_authorities: &[TestKeys],
 	) -> PostDispatchInfo {
@@ -2469,5 +2522,102 @@ mod tests {
 			crate::VERSION.api_version(&<dyn CNightObservationApi<crate::Block>>::ID),
 			Some(FRONTIER_HOLDS_API_VERSION)
 		);
+	}
+
+	/// Inherents are required in every block, so `TxPause` must not be able to pause them.
+	mod tx_pause_inherents {
+		use crate::check_call_filter::InherentCalls;
+		use crate::{Runtime, RuntimeCall, RuntimeOrigin, TxPause, UncheckedExtrinsic};
+		use frame_support::{
+			assert_noop, assert_ok,
+			traits::{CallMetadata, Contains, GetCallMetadata, IsInherent},
+		};
+		use pallet_tx_pause::RuntimeCallNameOf;
+		use parity_scale_codec::Decode;
+		use sp_runtime::BuildStorage;
+
+		type Filter = <Runtime as frame_system::Config>::BaseCallFilter;
+
+		fn name(call: &RuntimeCall) -> RuntimeCallNameOf<Runtime> {
+			let CallMetadata { pallet_name, function_name } = call.get_call_metadata();
+			(
+				pallet_name.as_bytes().to_vec().try_into().unwrap(),
+				function_name.as_bytes().to_vec().try_into().unwrap(),
+			)
+		}
+
+		/// One instance of every call in the runtime, decoded from zeroed arguments.
+		fn every_call() -> Vec<RuntimeCall> {
+			let mut calls = Vec::new();
+			for pallet in 0..=u8::MAX {
+				for call in 0..=u8::MAX {
+					let mut input = vec![pallet, call];
+					input.resize(4096, 0);
+					if let Ok(call) = RuntimeCall::decode(&mut &input[..]) {
+						calls.push(call);
+					}
+				}
+			}
+			calls
+		}
+
+		fn is_inherent(call: &RuntimeCall) -> bool {
+			<Runtime as IsInherent<_>>::is_inherent(&UncheckedExtrinsic::new_bare(call.clone()))
+		}
+
+		fn new_ext() -> sp_io::TestExternalities {
+			let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+			let mut ext = sp_io::TestExternalities::from(t);
+			ext.execute_with(|| frame_system::Pallet::<Runtime>::set_block_number(1));
+			ext
+		}
+
+		/// Both `InherentCalls` lists must cover exactly the runtime's inherents, so a new
+		/// inherent or a renamed call fails here.
+		#[test]
+		fn whitelists_match_runtime_inherents() {
+			let calls = every_call();
+			let inherents = calls.iter().filter(|c| is_inherent(c)).count();
+			assert_eq!(inherents, 5, "inherent set changed, update `InherentCalls`");
+			for call in &calls {
+				let CallMetadata { pallet_name, function_name } = call.get_call_metadata();
+				let expected = is_inherent(call);
+				assert_eq!(
+					<InherentCalls as Contains<RuntimeCall>>::contains(call),
+					expected,
+					"{pallet_name}::{function_name}"
+				);
+				assert_eq!(
+					<InherentCalls as Contains<RuntimeCallNameOf<Runtime>>>::contains(&name(call)),
+					expected,
+					"{pallet_name}::{function_name}"
+				);
+			}
+		}
+
+		#[test]
+		fn inherents_cannot_be_paused() {
+			new_ext().execute_with(|| {
+				for call in every_call().iter().filter(|c| is_inherent(c)) {
+					assert_noop!(
+						TxPause::pause(RuntimeOrigin::root(), name(call)),
+						pallet_tx_pause::Error::<Runtime>::Unpausable
+					);
+					assert!(Filter::contains(call));
+				}
+			});
+		}
+
+		#[test]
+		fn other_calls_can_still_be_paused() {
+			new_ext().execute_with(|| {
+				let send_tx = RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction {
+					midnight_tx: vec![],
+				});
+				assert!(Filter::contains(&send_tx));
+				assert_ok!(TxPause::pause(RuntimeOrigin::root(), name(&send_tx)));
+				assert!(!Filter::contains(&send_tx));
+			});
+		}
 	}
 }
