@@ -9074,6 +9074,7 @@ dependencies = [
  "midnight-primitives-candidate-registrations",
  "midnight-primitives-cnight-observation",
  "midnight-primitives-federated-authority-observation",
+ "minicbor 2.2.1",
  "parity-scale-codec",
  "partner-chains-db-sync-data-sources",
  "partner-chains-plutus-data",

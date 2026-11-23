@@ -20,6 +20,7 @@ sp-core.workspace = true
 sp-keyring.workspace = true
 thiserror = { workspace = true, optional = true }
 cardano-serialization-lib = { workspace = true, optional = true }
+minicbor = { workspace = true, optional = true }
 sqlx = { version = "0.8.5",  optional = true,  default-features = false, features = ["runtime-tokio-rustls", "postgres", "macros", "chrono", "migrate", "bigdecimal", "json"]}
 db-sync-sqlx = { workspace = true, optional = true }
 partner-chains-db-sync-data-sources = { default-features = false, workspace = true, optional = true }
@@ -55,6 +56,7 @@ std = [
     "sp-keyring/std",
     "thiserror",
     "cardano-serialization-lib",
+    "minicbor",
     "sqlx",
     "db-sync-sqlx",
     "log/std",

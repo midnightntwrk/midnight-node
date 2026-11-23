@@ -22,7 +22,7 @@ use midnight_primitives_candidate_registrations::{
 	RegistrationsObservation,
 };
 use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
-use registration_datum::{ActiveNode, Node, decode_node};
+use registration_datum::{ActiveNode, Node, attributes_bytes, decode_node};
 use sidechain_domain::*;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap};
@@ -309,7 +309,10 @@ fn registration_event(
 		// `Init` leaves the Reserved nodes first, then the Tail; a Reserved
 		// node is a permissioned candidate's crch, which Midnight does not read.
 		Node::Tail | Node::Reserved => Ok(None),
-		Node::Active(node) => Ok(Some(RegistrationEvent::Registered(registration_node(node)))),
+		Node::Active(node) => Ok(Some(RegistrationEvent::Registered(registration_node(
+			node,
+			row.datum_bytes.as_deref(),
+		)?))),
 		// The deactivated node keeps only its crch, which is unique across the
 		// set; the runtime knows which pool registered it.
 		Node::Inactive { crch: deactivated } => {
@@ -323,14 +326,23 @@ fn registration_event(
 /// `crch` may be any length that fits a node (MIP rule 9, Nodes); the runtime
 /// keeps its hash, so a key Midnight cannot read is recorded against its pool
 /// like any other malformed node.
-fn registration_node(node: Box<ActiveNode>) -> RegistrationNode {
-	match node.registration {
-		Some(datum) => RegistrationNode::Readable(datum),
+///
+/// A readable node carries its `attributes` cut out of the datum's bytes.
+fn registration_node(
+	node: Box<ActiveNode>,
+	datum_bytes: Option<&[u8]>,
+) -> Result<RegistrationNode, String> {
+	Ok(match node.registration {
+		Some(mut datum) => {
+			let datum_bytes = datum_bytes.ok_or("output 0's datum has no bytes")?;
+			datum.attributes = attributes_bytes(datum_bytes).map_err(|e| e.to_string())?;
+			RegistrationNode::Readable(datum)
+		},
 		None => RegistrationNode::Malformed {
 			pool_id: node.pool_id,
 			crch_hash: CrchHash::of(&node.crch),
 		},
-	}
+	})
 }
 
 impl CandidatesDataSourceImpl {
