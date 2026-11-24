@@ -341,6 +341,39 @@ impl<S: SignatureKind<D>, D: DB> Transaction<S, D> {
 		})
 	}
 
+	/// Whether a guaranteed input spends a NIGHT output that an earlier intent of this
+	/// transaction both creates and registers for DUST.
+	pub(crate) fn has_registered_intra_tx_spend(&self) -> bool {
+		let Tx::Standard(tx) = &self.0 else {
+			return false;
+		};
+		let mut registered_outputs = HashSet::new();
+		for intent in tx.intents.values() {
+			let Some(actions) = intent.dust_actions.as_ref() else {
+				continue;
+			};
+			let owners: HashSet<UserAddress> = actions
+				.registrations
+				.iter_deref()
+				.filter(|reg| reg.dust_address.is_some())
+				.map(|reg| UserAddress::from(reg.night_key.clone()))
+				.collect();
+			if owners.is_empty() {
+				continue;
+			}
+			let intent_hash = intent.erase_proofs().erase_signatures().intent_hash(0).0.0;
+			for (output_no, output) in intent.guaranteed_outputs().into_iter().enumerate() {
+				if output.type_ == NIGHT && owners.contains(&output.owner) {
+					registered_outputs.insert((intent_hash, output_no as u64));
+				}
+			}
+		}
+		!registered_outputs.is_empty()
+			&& tx.intents.values().flat_map(|intent| intent.guaranteed_inputs()).any(|input| {
+				registered_outputs.contains(&(input.intent_hash.0.0, u64::from(input.output_no)))
+			})
+	}
+
 	pub(crate) fn unshielded_utxos(&self) -> UnshieldedUtxos {
 		let mut outputs: BTreeMap<u16, Vec<UtxoInfo>> = BTreeMap::new();
 		let mut inputs: BTreeMap<u16, Vec<UtxoInfo>> = BTreeMap::new();
