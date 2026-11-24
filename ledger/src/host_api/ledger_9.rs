@@ -164,7 +164,7 @@ fn validate_transaction_inner(
 	.map(|(hash, _)| hash)
 }
 
-/// Shared body of both `validate_guaranteed_execution` host-function versions.
+/// Shared body of every `validate_guaranteed_execution` host-function version.
 #[cfg(feature = "std")]
 fn validate_guaranteed_execution_inner(
 	ext: &mut dyn Externalities,
@@ -173,6 +173,7 @@ fn validate_guaranteed_execution_inner(
 	block_context: BlockContext,
 	runtime_version: u32,
 	check_utxos: bool,
+	reject_registered_intra_tx_spend: bool,
 ) -> Result<(), LedgerApiError> {
 	with_bridge!(
 		Bridge<Signature>,
@@ -186,6 +187,7 @@ fn validate_guaranteed_execution_inner(
 			runtime_version,
 			/* skew_tblock */ false,
 			check_utxos,
+			reject_registered_intra_tx_spend,
 		)
 	)
 }
@@ -465,6 +467,10 @@ pub trait Ledger9Bridge {
 	 * v2 also runs the guaranteed-segment UTXO integrity check. A pre_dispatch rejection
 	 * decides block validity, so this is consensus state like `apply_transaction` v3, and
 	 * runtimes bound to v1 keep their verdict on replay.
+	 *
+	 * v3 also rejects a guaranteed input spending a NIGHT output that an earlier intent of the
+	 * same tx creates and registers for DUST, which `validate_transaction` already keeps out
+	 * of the pool. Runtimes bound to v2 keep admitting it on replay.
 	 */
 	fn validate_guaranteed_execution(
 		&mut self,
@@ -480,6 +486,7 @@ pub trait Ledger9Bridge {
 			block_context,
 			runtime_version,
 			/* check_utxos */ false,
+			/* reject_registered_intra_tx_spend */ false,
 		)
 	}
 
@@ -498,6 +505,26 @@ pub trait Ledger9Bridge {
 			block_context,
 			runtime_version,
 			/* check_utxos */ true,
+			/* reject_registered_intra_tx_spend */ false,
+		)
+	}
+
+	#[version(3)]
+	fn validate_guaranteed_execution(
+		&mut self,
+		state_key: PassFatPointerAndRead<&[u8]>,
+		tx: PassFatPointerAndRead<&[u8]>,
+		block_context: PassFatPointerAndDecode<BlockContext>,
+		runtime_version: u32,
+	) -> AllocateAndReturnByCodec<Result<(), LedgerApiError>> {
+		validate_guaranteed_execution_inner(
+			*self,
+			state_key,
+			tx,
+			block_context,
+			runtime_version,
+			/* check_utxos */ true,
+			/* reject_registered_intra_tx_spend */ true,
 		)
 	}
 
