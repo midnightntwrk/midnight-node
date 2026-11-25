@@ -28,6 +28,7 @@
 #     -v local-env_cardano-node-1-data:/data -v local-env_shared-volume:/shared \
 #     -v "$PWD/runtime-values:/runtime-values" \
 #     -v "$PWD/configurations/cardano/keys:/keys:ro" \
+#     -v "$PWD/../../../../res:/res:ro" \
 #     -v "$PWD/configurations/midnight-nodes/midnight-node-5/keys:/pool:ro" \
 #     -v "$PWD/configurations/init-night-registration:/scripts-registration:ro" \
 #     -v "$PWD/configurations/init-night-staking:/scripts:ro" \
@@ -64,6 +65,15 @@ STAKING_HASH=$(jq -r --arg title "$STAKING_TITLE" '.validators[] | select(.title
 LOCK_ADDR=$(cardano-cli latest address build --payment-script-file "$STAKING_SCRIPT" --testnet-magic "$NETWORK_MAGIC")
 STAKING_STAKE_ADDR=$(cardano-cli latest stake-address build --stake-script-file "$STAKING_SCRIPT" --testnet-magic "$NETWORK_MAGIC")
 CNIGHT_POLICY=$(jq -r '.validators[] | select(.title == "test_cnight_no_audit.tcnight_mint_infinite.else") | .hash' "$PLUTUS_JSON")
+# cNIGHT's asset name is whatever res/local/cnight-config.json says the node observes, as
+# mint-cnight-supply.sh mints it.
+CNIGHT_ASSET_NAME_HEX=$(jq -r '
+  # Keep in sync with the copy in mint-cnight-supply/mint-cnight-supply.sh.
+  def hexdigit: "0123456789abcdef"[.:.+1];
+  .addresses.cnight_asset_name | explode
+  | if any(. > 127) then error("cnight_asset_name must be ASCII") else . end
+  | map((. / 16 | floor | hexdigit) + (. % 16 | hexdigit)) | join("")' /res/local/cnight-config.json)
+CNIGHT_UNIT="${CNIGHT_POLICY}.${CNIGHT_ASSET_NAME_HEX}"
 OWNER_HASH=$(cardano-cli latest address key-hash --payment-verification-key-file /keys/funded_address.vkey)
 
 # DelegationLock { owner, pool_id, reward_address, return_address, unbond_at: None,
@@ -83,11 +93,11 @@ echo '{"constructor": 0, "fields": []}' > /tmp/lock-action.json # StakingAction:
 LOCK_VALUE="1 ${STAKING_HASH}"
 CNIGHT_INPUT=()
 if [ "$CNIGHT_STARS" -gt 0 ]; then
-  LOCK_VALUE="${LOCK_VALUE} + ${CNIGHT_STARS} ${CNIGHT_POLICY}"
+  LOCK_VALUE="${LOCK_VALUE} + ${CNIGHT_STARS} ${CNIGHT_UNIT}"
   CNIGHT_INPUT=(--tx-in "$(cardano-cli latest query utxo --testnet-magic "$NETWORK_MAGIC" \
       --address "$WALLET_ADDR" --output-json \
-    | jq -r --arg p "$CNIGHT_POLICY" --argjson n "$CNIGHT_STARS" \
-      '[to_entries[] | select((.value.value[$p][""] // 0) >= $n)][0].key // error("no cNIGHT UTxO large enough")')")
+    | jq -r --arg p "$CNIGHT_POLICY" --arg name "$CNIGHT_ASSET_NAME_HEX" --argjson n "$CNIGHT_STARS" \
+      '[to_entries[] | select((.value.value[$p][$name] // 0) >= $n)][0].key // error("no cNIGHT UTxO large enough")')")
 fi
 MIN=$(cardano-cli latest transaction calculate-min-required-utxo \
   --protocol-params-file /tmp/pparams.json --tx-out "${LOCK_ADDR}+0 + ${LOCK_VALUE}" \
