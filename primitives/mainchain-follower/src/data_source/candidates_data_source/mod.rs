@@ -38,6 +38,7 @@ use std::sync::Mutex;
 
 pub mod cached;
 mod db_model;
+pub mod night_staking;
 pub mod registration_datum;
 
 #[cfg(test)]

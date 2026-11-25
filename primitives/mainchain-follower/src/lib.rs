@@ -35,8 +35,8 @@ pub use {
 		CNightObservationDataSourceMock, CandidateDataSourceCached,
 		CandidateRegistrationsDataSourceMock, CandidatesDataSourceImpl,
 		FederatedAuthorityObservationDataSourceImpl, FederatedAuthorityObservationDataSourceMock,
-		MidnightCNightObservationDataSourceImpl, get_epoch_for_block_hash,
-		metrics::MidnightDataSourceMetrics,
+		MidnightCNightObservationDataSourceImpl, NightStakingDataSourceMock,
+		get_epoch_for_block_hash, metrics::MidnightDataSourceMetrics,
 	},
 	inherent_provider::*,
 };
@@ -90,6 +90,29 @@ pub mod inherent_provider {
 	/// clocks. The registration itself is observed once, as an event, and from
 	/// then on lives in runtime state. Its stake is Cardano's and changes every
 	/// epoch, so it is the only part still read per selection.
+	/// Reads NIGHT delegation lock transactions from Cardano.
+	#[async_trait::async_trait]
+	pub trait NightStakingDataSource {
+		/// Lock events of the `night_staking` script at `validator_address` from
+		/// `start_position` on, in Cardano order, up to and including the block
+		/// `up_to_block`, from at most `limit` transactions.
+		///
+		/// A lock transaction is one with a withdrawal from the script's stake
+		/// credential (MIP rule 12); it holds at most one event. The returned
+		/// `next_position` does not advance past a transaction that does not read
+		/// as the contract guarantees, and never moves backwards.
+		async fn get_lock_events(
+			&self,
+			validator_address: &str,
+			start_position: midnight_primitives_night_staking::CardanoTxPosition,
+			up_to_block: &McBlockHash,
+			limit: u32,
+		) -> Result<
+			midnight_primitives_night_staking::LockObservation,
+			Box<dyn std::error::Error + Send + Sync>,
+		>;
+	}
+
 	#[async_trait::async_trait]
 	pub trait CandidateRegistrationsDataSource {
 		/// Registration events of the NIGHT registration set at

@@ -471,6 +471,7 @@ pub fn new_partial(
 		data_sources.cnight_observation.clone(),
 		data_sources.federated_authority_observation.clone(),
 		data_sources.bridge.clone(),
+		data_sources.night_staking.clone(),
 	);
 
 	let aura_verifier =
@@ -975,6 +976,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 				data_sources.cnight_observation.clone(),
 				data_sources.federated_authority_observation.clone(),
 				data_sources.bridge.clone(),
+				data_sources.night_staking.clone(),
 			)
 		};
 

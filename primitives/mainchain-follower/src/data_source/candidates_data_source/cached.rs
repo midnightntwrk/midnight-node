@@ -487,3 +487,27 @@ impl CandidateDataSourceCached {
 		}
 	}
 }
+
+/// Lock events are not buffered: they are read straight from db-sync.
+#[async_trait]
+impl crate::NightStakingDataSource for CandidateDataSourceCached {
+	async fn get_lock_events(
+		&self,
+		validator_address: &str,
+		start_position: midnight_primitives_night_staking::CardanoTxPosition,
+		up_to_block: &McBlockHash,
+		limit: u32,
+	) -> Result<
+		midnight_primitives_night_staking::LockObservation,
+		Box<dyn std::error::Error + Send + Sync>,
+	> {
+		crate::NightStakingDataSource::get_lock_events(
+			&self.inner,
+			validator_address,
+			start_position,
+			up_to_block,
+			limit,
+		)
+		.await
+	}
+}
