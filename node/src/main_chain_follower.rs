@@ -44,6 +44,7 @@ use midnight_primitives_mainchain_follower::{
 	CandidateRegistrationsDataSourceMock, FederatedAuthorityObservationDataSource,
 	FederatedAuthorityObservationDataSourceImpl, FederatedAuthorityObservationDataSourceMock,
 	MidnightCNightObservationDataSource, MidnightCNightObservationDataSourceImpl,
+	NightStakingDataSource, NightStakingDataSourceMock,
 };
 
 #[derive(Clone)]
@@ -56,6 +57,7 @@ pub struct DataSources {
 	pub federated_authority_observation:
 		Arc<dyn FederatedAuthorityObservationDataSource + Send + Sync>,
 	pub bridge: Arc<dyn TokenBridgeDataSource<BridgeRecipient> + Send + Sync>,
+	pub night_staking: Arc<dyn NightStakingDataSource + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -106,6 +108,7 @@ pub async fn create_mock_data_sources(
 		mc_hash: Arc::new(McHashDataSourceMock::new(block)),
 		authority_selection: Arc::new(authority_selection_data_source_mock),
 		candidate_registrations: Arc::new(CandidateRegistrationsDataSourceMock::new()),
+		night_staking: Arc::new(NightStakingDataSourceMock::new()),
 		cnight_observation: Arc::new(CNightObservationDataSourceMock::new()),
 		federated_authority_observation: Arc::new(
 			FederatedAuthorityObservationDataSourceMock::new(),
@@ -272,13 +275,18 @@ pub async fn create_cached_data_sources(
 		slot_duration_millis: Duration::from_millis(cfg.mc_slot_duration_millis),
 	};
 
-	// One cached source serves both: committee selection and registration
+	// One cached source serves all three: committee selection, registration and lock
 	// observation read the same db-sync tables.
-	let (authority_selection, candidate_registrations): (
+	let (authority_selection, candidate_registrations, night_staking): (
 		Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
 		Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
+		Arc<dyn NightStakingDataSource + Send + Sync>,
 	) = if let Some(mock) = &mock_sources {
-		(mock.authority_selection.clone(), mock.candidate_registrations.clone())
+		(
+			mock.authority_selection.clone(),
+			mock.candidate_registrations.clone(),
+			mock.night_staking.clone(),
+		)
 	} else {
 		let candidates_pool =
 			get_connection(postgres_uri, CANDIDATES_POOL_CFG, cfg.ssl_root_cert.as_deref())
@@ -305,7 +313,11 @@ pub async fn create_cached_data_sources(
 			})?;
 
 		let candidates_data_source_cached = Arc::new(candidates_data_source_cached);
-		(candidates_data_source_cached.clone(), candidates_data_source_cached)
+		(
+			candidates_data_source_cached.clone(),
+			candidates_data_source_cached.clone(),
+			candidates_data_source_cached,
+		)
 	};
 
 	let sidechain_pool =
@@ -398,6 +410,7 @@ pub async fn create_cached_data_sources(
 		mc_hash: Arc::new(mc_hash),
 		authority_selection,
 		candidate_registrations,
+		night_staking,
 		cnight_observation: Arc::new(cnight_observation),
 		bridge: Arc::new(bridge),
 		federated_authority_observation,

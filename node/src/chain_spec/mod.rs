@@ -18,12 +18,14 @@ use serde_valid::Validate as _;
 
 use midnight_node_ledger_helpers::BlockContext;
 
+#[cfg(feature = "decentralization")]
+use midnight_node_runtime::CandidateRegistrationsConfig;
 use midnight_node_runtime::{
 	AccountId, Block, BridgeConfig, C2MBridgeConfig, CNightObservationCall,
-	CNightObservationConfig, CandidateRegistrationsConfig, CouncilConfig, CouncilMembershipConfig,
-	CrossChainPublic, FederatedAuthorityObservationConfig, MidnightCall, MidnightConfig,
-	MidnightSystemCall, RuntimeCall, RuntimeGenesisConfig, SessionCommitteeManagementConfig,
-	SidechainConfig, Signature, SystemCall, SystemParametersConfig, TechnicalCommitteeConfig,
+	CNightObservationConfig, CouncilConfig, CouncilMembershipConfig, CrossChainPublic,
+	FederatedAuthorityObservationConfig, MidnightCall, MidnightConfig, MidnightSystemCall,
+	RuntimeCall, RuntimeGenesisConfig, SessionCommitteeManagementConfig, SidechainConfig,
+	Signature, SystemCall, SystemParametersConfig, TechnicalCommitteeConfig,
 	TechnicalCommitteeMembershipConfig, TimestampCall, UncheckedExtrinsic, WASM_BINARY,
 	opaque::SessionKeys,
 };
@@ -238,6 +240,8 @@ pub fn block_from_hash(block_hash: &str) -> H256 {
 ///
 /// Observation starts from the beginning of Cardano: the cursor only skips
 /// transactions, and none before the policy existed can carry its token.
+// Without the pallet only its tests use it.
+#[cfg_attr(not(feature = "decentralization"), allow(dead_code))]
 fn candidate_registrations_genesis(
 	validator_address: &str,
 ) -> Result<CandidateRegistrationsGenesis, ChainSpecInitError> {
@@ -293,6 +297,7 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 		ChainSpecInitError::ParseError(format!("failed to validate cnight genesis config: {e}"))
 	})?;
 
+	#[cfg(feature = "decentralization")]
 	let candidate_registrations_genesis = candidate_registrations_genesis(
 		&genesis.night_registrations_addresses().validator_address,
 	)?;
@@ -332,12 +337,14 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 		},
 		tx_pause: Default::default(),
 		safe_mode: Default::default(),
+		#[cfg(feature = "decentralization")]
 		candidate_registrations: CandidateRegistrationsConfig {
 			config: candidate_registrations_genesis,
 			_marker: Default::default(),
 		},
 		// Observation stays off until the `night_staking` script is deployed and its
 		// address is configured.
+		#[cfg(feature = "decentralization")]
 		night_staking: Default::default(),
 		c_night_observation: CNightObservationConfig {
 			config: cnight_genesis,
