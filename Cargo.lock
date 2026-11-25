@@ -8706,6 +8706,7 @@ dependencies = [
  "midnight-primitives-cnight-observation",
  "midnight-primitives-consensus-engine",
  "midnight-primitives-federated-authority-observation",
+ "midnight-primitives-night-staking",
  "midnight-primitives-session-info",
  "pallet-aura",
  "pallet-babe",
@@ -8724,6 +8725,7 @@ dependencies = [
  "pallet-midnight-system",
  "pallet-migrations",
  "pallet-mmr",
+ "pallet-night-staking",
  "pallet-partner-chains-bridge",
  "pallet-preimage",
  "pallet-safe-mode",
@@ -9092,6 +9094,19 @@ dependencies = [
  "testcontainers",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "midnight-primitives-night-staking"
+version = "0.1.0"
+dependencies = [
+ "midnight-primitives-candidate-registrations",
+ "parity-scale-codec",
+ "scale-info",
+ "sidechain-domain",
+ "sp-api",
+ "sp-inherents",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -11199,6 +11214,23 @@ dependencies = [
  "polkadot-sdk-frame",
  "scale-info",
  "sp-mmr-primitives",
+]
+
+[[package]]
+name = "pallet-night-staking"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "log",
+ "midnight-primitives-night-staking",
+ "parity-scale-codec",
+ "scale-info",
+ "serde",
+ "sidechain-domain",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
 ]
 
 [[package]]

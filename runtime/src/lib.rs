@@ -110,6 +110,7 @@ mod mock;
 pub const SLOTS_PER_EPOCH: u32 = 300;
 
 pub mod beefy;
+#[cfg(feature = "decentralization")]
 pub mod candidate_registrations;
 pub mod check_call_filter;
 mod constants;
@@ -963,6 +964,7 @@ impl pallet_federated_authority_observation::Config for Runtime {
 	type WeightInfo = weights::pallet_federated_authority_observation::WeightInfo<Runtime>;
 }
 
+#[cfg(feature = "decentralization")]
 parameter_types! {
 	pub const MaxCandidateRegistrations: u32 =
 		midnight_primitives_candidate_registrations::DEFAULT_MAX_REGISTRATIONS;
@@ -970,6 +972,7 @@ parameter_types! {
 		midnight_primitives_candidate_registrations::MAX_REGISTRATION_EVENTS_PER_BLOCK;
 }
 
+#[cfg(feature = "decentralization")]
 impl pallet_candidate_registrations::Config for Runtime {
 	type SessionKeyAuthority = candidate_registrations::RuntimeSessionKeyAuthority;
 	type MaxRegistrations = MaxCandidateRegistrations;
@@ -977,6 +980,19 @@ impl pallet_candidate_registrations::Config for Runtime {
 	type CrossChainAccount = candidate_registrations::CrossChainAccountId;
 	// Placeholder weights until the pallet is benchmarked.
 	type WeightInfo = pallet_candidate_registrations::weights::SubstrateWeight<Runtime>;
+}
+
+#[cfg(feature = "decentralization")]
+parameter_types! {
+	pub const MaxLockEventsPerBlock: u32 =
+		midnight_primitives_night_staking::MAX_LOCK_EVENTS_PER_BLOCK;
+}
+
+#[cfg(feature = "decentralization")]
+impl pallet_night_staking::Config for Runtime {
+	type MaxLockEventsPerBlock = MaxLockEventsPerBlock;
+	// Placeholder weights until the pallet is benchmarked.
+	type WeightInfo = pallet_night_staking::weights::SubstrateWeight<Runtime>;
 }
 
 impl pallet_system_parameters::Config for Runtime {
@@ -1164,6 +1180,7 @@ mod runtime {
 	#[runtime::pallet_index(13)]
 	pub type CNightObservation = pallet_cnight_observation::Pallet<Runtime>;
 
+	#[cfg(feature = "decentralization")]
 	#[runtime::pallet_index(14)]
 	pub type CandidateRegistrations = pallet_candidate_registrations::Pallet<Runtime>;
 
@@ -1190,6 +1207,10 @@ mod runtime {
 	pub type Mmr = pallet_mmr::Pallet<Runtime>;
 	#[runtime::pallet_index(23)]
 	pub type BeefyMmrLeaf = pallet_beefy_mmr::Pallet<Runtime>;
+
+	#[cfg(feature = "decentralization")]
+	#[runtime::pallet_index(24)]
+	pub type NightStaking = pallet_night_staking::Pallet<Runtime>;
 
 	#[runtime::pallet_index(32)]
 	pub type Bridge = pallet_partner_chains_bridge::Pallet<Runtime>;
@@ -2035,6 +2056,7 @@ impl_runtime_apis! {
 		}
 	}
 
+	#[cfg(feature = "decentralization")]
 	impl midnight_primitives_candidate_registrations::CandidateRegistrationsApi<Block> for Runtime {
 		fn validator_address() -> Vec<u8> {
 			pallet_candidate_registrations::ValidatorAddress::<Runtime>::get().into_inner()
@@ -2058,6 +2080,30 @@ impl_runtime_apis! {
 			for_mc_epoch: sidechain_domain::McEpochNumber,
 		) -> Option<Vec<midnight_primitives_candidate_registrations::ActiveRegistration>> {
 			CandidateRegistrations::active_registrations(for_mc_epoch)
+		}
+	}
+
+	#[cfg(feature = "decentralization")]
+	impl midnight_primitives_night_staking::NightStakingApi<Block> for Runtime {
+		fn validator_address() -> Vec<u8> {
+			pallet_night_staking::ValidatorAddress::<Runtime>::get().into_inner()
+		}
+
+		fn next_cardano_position() -> midnight_primitives_night_staking::CardanoTxPosition {
+			pallet_night_staking::NextCardanoPosition::<Runtime>::get()
+		}
+
+		fn max_lock_events_per_block() -> u32 {
+			MaxLockEventsPerBlock::get()
+		}
+
+		fn locks_of_pool(
+			snapshot: sidechain_domain::McEpochNumber,
+			pool_id: sidechain_domain::MainchainKeyHash,
+			after: Option<sidechain_domain::UtxoId>,
+			max_visited: u32,
+		) -> Option<midnight_primitives_night_staking::LocksPage> {
+			NightStaking::locks_of_pool(snapshot, pool_id, after, max_visited)
 		}
 	}
 
