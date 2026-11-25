@@ -213,6 +213,9 @@ fn as_ledger_9_error(error: crate::ledger_8::types::LedgerApiError) -> LedgerApi
 /// is a ledger-8 arena root, by returning early from the enclosing host function.
 /// Falls through to the ledger-9 body otherwise.
 ///
+/// For reads of ledger state only: never for a call that takes a caller-supplied
+/// transaction, which must not reach the ledger-8 parser from a ledger-9 runtime.
+///
 /// For the ledger 8 -> 9 hard-fork, `system_version == 1` which means runtime code
 /// is applied during the upgrade block rather than queued to be applied in the next
 /// block. This code allows off-chain runtime calls to access historic block data
@@ -575,6 +578,10 @@ pub trait Ledger9Bridge {
 	 * `transaction_byte_limit` before deserialization (so a future governance raise
 	 * isn't clamped by the v1 default), and caps decoded operations/identifiers at
 	 * `max_items` (the runtime's `MaxDecodedTxItems` pallet constant).
+	 *
+	 * No `serve_pre_migration_v8_read!` guard: it would hand the caller's bytes to the
+	 * ledger-8 parser. At the skew block a transaction is v9-format (see
+	 * `get_transaction_cost` below), so nothing decodable is lost.
 	 */
 	// Current Enabled Version
 	#[version(2)]
@@ -584,12 +591,6 @@ pub trait Ledger9Bridge {
 		transaction_bytes: PassFatPointerAndRead<&[u8]>,
 		max_items: u32,
 	) -> AllocateAndReturnByCodec<Result<Tx, LedgerApiError>> {
-		serve_pre_migration_v8_read!(
-			*self,
-			state_key,
-			get_decoded_transaction(state_key, transaction_bytes, max_items)
-		);
-
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
