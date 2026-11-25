@@ -606,7 +606,8 @@ mod interpretation {
 			observed.registrations[0].event,
 			RegistrationEvent::Registered(RegistrationNode::Malformed {
 				pool_id: MainchainKeyHash([1; 28]),
-				crch_hash: pool(1).crch_hash()
+				crch_hash: pool(1).crch_hash(),
+				terms: Some(pool(1).terms()),
 			})
 		);
 	}
@@ -637,7 +638,8 @@ mod interpretation {
 			observed.registrations[0].event,
 			RegistrationEvent::Registered(RegistrationNode::Malformed {
 				pool_id: MainchainKeyHash([1; 28]),
-				crch_hash: CrchHash::of(&[7; 32])
+				crch_hash: CrchHash::of(&[7; 32]),
+				terms: Some(pool(1).terms()),
 			})
 		);
 	}
@@ -661,6 +663,7 @@ mod interpretation {
 				RegistrationEvent::Registered(RegistrationNode::Malformed {
 					pool_id: MainchainKeyHash([1; 28]),
 					crch_hash: CrchHash::of(&long_crch),
+					terms: Some(pool(1).terms()),
 				}),
 				RegistrationEvent::Deactivated { crch_hash: CrchHash::of(&long_crch) },
 			]

@@ -33,6 +33,7 @@ pub mod cached;
 mod db_model;
 pub mod night_staking;
 pub mod registration_datum;
+pub mod snapshot;
 
 #[cfg(test)]
 mod tests;
@@ -342,6 +343,7 @@ fn registration_node(
 		None => RegistrationNode::Malformed {
 			pool_id: node.pool_id,
 			crch_hash: CrchHash::of(&node.crch),
+			terms: node.terms,
 		},
 	})
 }

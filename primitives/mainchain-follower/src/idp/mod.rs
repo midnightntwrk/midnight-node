@@ -24,6 +24,8 @@ pub mod cnight_observation;
 pub mod federated_authority_observation;
 #[cfg(feature = "std")]
 pub mod night_staking;
+#[cfg(feature = "std")]
+pub mod snapshot;
 
 #[cfg(feature = "std")]
 pub use candidate_registrations::{
@@ -38,3 +40,5 @@ pub use cnight_observation::{
 pub use federated_authority_observation::FederatedAuthorityInherentDataProvider;
 #[cfg(feature = "std")]
 pub use night_staking::NightStakingInherentDataProvider;
+#[cfg(feature = "std")]
+pub use snapshot::SnapshotInherentDataProvider;

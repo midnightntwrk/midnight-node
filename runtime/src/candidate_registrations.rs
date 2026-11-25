@@ -80,6 +80,31 @@ impl SessionKeyAuthority<AccountId> for RuntimeSessionKeyAuthority {
 	}
 }
 
+/// The registered candidates of each snapshot, for `pallet_snapshot`: the pools active and
+/// valid at its registration point (MIP rule 18).
+pub struct RegisteredSnapshotCandidates;
+
+impl pallet_snapshot::SnapshotCandidates for RegisteredSnapshotCandidates {
+	fn candidates(
+		snapshot: sidechain_domain::McEpochNumber,
+	) -> Option<alloc::vec::Vec<sidechain_domain::MainchainKeyHash>> {
+		Some(
+			crate::CandidateRegistrations::active_candidates_for(snapshot)?
+				.into_iter()
+				.map(|(pool_id, ..)| pool_id)
+				.collect(),
+		)
+	}
+
+	fn latest_complete() -> Option<sidechain_domain::McEpochNumber> {
+		pallet_candidate_registrations::ReadThroughEpoch::<crate::Runtime>::get().map(|read| {
+			sidechain_domain::McEpochNumber(
+				read.0 + midnight_primitives_candidate_registrations::REGISTRATION_EPOCH_OFFSET,
+			)
+		})
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

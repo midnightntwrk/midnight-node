@@ -20,7 +20,7 @@
 //! ## Specification
 //!
 //! Implemented against the NIGHT Staking on Cardano MIP at
-//! <https://github.com/midnightntwrk/midnight-improvement-proposals/blob/ab25a20dc01cfab0ee39013b06234b3cc077d155/mips/mip-xxxx-night-staking-on-cardano.md>.
+//! <https://github.com/midnightntwrk/midnight-improvement-proposals/blob/774a0503298c2c89be1a1accdf061f50d090abe7/mips/mip-xxxx-night-staking-on-cardano.md>.
 //! Rule numbers in this crate ("rule 20", …) refer to that revision. When the
 //! MIP changes, diff it against this revision to find what to update here.
 //!
@@ -32,11 +32,12 @@
 //! as an inherent. The cursor is a Cardano transaction position; one
 //! transaction is at most one event, so nothing finer is needed.
 //!
-//! Each pool's state is kept per Cardano epoch, and committee selection for
-//! epoch `E` reads the states at the start of `E - 3` (MIP rule 16). Selection
-//! is served only once that snapshot is complete: once a Cardano block of
-//! `E - 3` or later has been read in full, which the observation reports with
-//! each batch (rule 17).
+//! Each pool's state is kept per Cardano epoch. Snapshot `E` reads which pools are
+//! candidates, with their keys, at the registration point, the start of `E - 1`, and
+//! their reward address and fixed cost at the snapshot point, the start of `E - 3`
+//! (MIP rule 16). It is served only once its registrations are complete: once a
+//! Cardano block of `E - 1` or later has been read in full, which the observation
+//! reports with each batch (rule 17).
 //!
 //! What is upstream of this pallet is Cardano's: the validator admits a
 //! registration only with the pool's cold key signing the transaction and a
@@ -133,10 +134,10 @@ pub mod pallet {
 	use midnight_primitives_candidate_registrations::{
 		ActiveRegistration, CARDANO_BECH32_ADDRESS_MAX_LENGTH, CardanoTxPosition, CrchHash,
 		CrossChainAccount, CrossChainKeyMessage, CrossChainPublicKeyBytes, KeyBytes,
-		KeyTypeIdBytes, ObservedRegistration, RegistrationDatum, RegistrationEntry,
+		KeyTypeIdBytes, ObservedRegistration, PoolTerms, RegistrationDatum, RegistrationEntry,
 		RegistrationEvent, RegistrationEventKind, RegistrationHistory, RegistrationInvalidReason,
-		RegistrationNode, RegistrationRecord, RegistrationState, SNAPSHOT_EPOCH_OFFSET,
-		SessionKeyAuthority, snapshot_complete,
+		RegistrationNode, RegistrationRecord, RegistrationState, SessionKeyAuthority,
+		snapshot_complete,
 	};
 	use sidechain_domain::{
 		MainchainKeyHash, McEpochNumber, cardano_address::validate_enterprise_script_address,
@@ -154,6 +155,12 @@ pub mod pallet {
 	pub type KeysOf<T> = <<T as Config>::SessionKeyAuthority as SessionKeyAuthority<
 		<T as frame_system::Config>::AccountId,
 	>>::Keys;
+
+	/// A registered candidate of a snapshot: its pool, cross-chain key and session keys
+	/// at the registration point, and its reward address and fixed cost at the snapshot
+	/// point.
+	pub type SnapshotCandidate<T> =
+		(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>, PoolTerms);
 
 	/// Bech32 Cardano address, bounded for storage.
 	pub type BoundedCardanoAddress = BoundedVec<u8, ConstU32<CARDANO_BECH32_ADDRESS_MAX_LENGTH>>;
@@ -248,8 +255,8 @@ pub mod pallet {
 			utxo: sidechain_domain::UtxoId,
 		},
 		/// Cardano has been read in full through a block of `mc_epoch`, so the
-		/// registrations snapshots of every Cardano epoch up to
-		/// `mc_epoch + SNAPSHOT_EPOCH_OFFSET` are complete.
+		/// registrations of every snapshot up to `mc_epoch + REGISTRATION_EPOCH_OFFSET`
+		/// are complete.
 		ReadThrough {
 			/// The epoch of the last Cardano block read in full.
 			mc_epoch: McEpochNumber,
@@ -612,10 +619,12 @@ pub mod pallet {
 			Self::candidates(|history| Some(history.current()))
 		}
 
-		/// Every pool that held an active registration at the snapshot committee
-		/// selection for Cardano epoch `for_mc_epoch` reads: the start of epoch
-		/// `for_mc_epoch - SNAPSHOT_EPOCH_OFFSET` (MIP rule 16, Snapshot point).
-		/// `None` while that snapshot is not complete.
+		/// Every pool that held an active and valid registration at the registration
+		/// point of snapshot `for_mc_epoch`, the start of Cardano epoch `for_mc_epoch -
+		/// REGISTRATION_EPOCH_OFFSET`, with its cross-chain key and session keys from
+		/// there and its reward address and fixed cost from the snapshot point (MIP rule
+		/// 16, Snapshot points, and rule 18, Pools at the snapshot). `None` while those
+		/// registrations are not complete.
 		///
 		/// Stake is not here. It is Cardano's, it changes every epoch, and the
 		/// node joins it to these when it builds the selection inputs.
@@ -623,12 +632,24 @@ pub mod pallet {
 		/// reading of the datum's bytes.
 		pub fn active_candidates_for(
 			for_mc_epoch: McEpochNumber,
-		) -> Option<Vec<(MainchainKeyHash, CrossChainPublicKeyBytes, KeysOf<T>)>> {
+		) -> Option<Vec<SnapshotCandidate<T>>> {
 			if !snapshot_complete(for_mc_epoch, ReadThroughEpoch::<T>::get()) {
 				return None;
 			}
-			let snapshot = McEpochNumber(for_mc_epoch.0.saturating_sub(SNAPSHOT_EPOCH_OFFSET));
-			Some(Self::candidates(|history| history.at_start_of(snapshot)))
+			Some(
+				Registrations::<T>::iter()
+					.filter_map(|(pool_id, history)| {
+						let RegistrationRecord::Active {
+							cross_chain_pub_key, session_keys, ..
+						} = history.registration_for(for_mc_epoch)?
+						else {
+							return None;
+						};
+						let terms = history.terms_for(for_mc_epoch)?;
+						Some((pool_id, *cross_chain_pub_key, session_keys.clone(), terms))
+					})
+					.collect(),
+			)
 		}
 
 		fn candidates(
@@ -652,13 +673,14 @@ pub mod pallet {
 			Some(
 				Self::active_candidates_for(for_mc_epoch)?
 					.into_iter()
-					.map(|(pool_id, cross_chain_pub_key, session_keys)| ActiveRegistration {
+					.map(|(pool_id, cross_chain_pub_key, session_keys, terms)| ActiveRegistration {
 						pool_id,
 						cross_chain_pub_key,
 						keys: KeysOf::<T>::key_ids()
 							.iter()
 							.map(|id| (id.0, session_keys.get_raw(*id).to_vec()))
 							.collect(),
+						terms,
 					})
 					.collect(),
 			)
@@ -805,7 +827,7 @@ pub mod pallet {
 			// The pool's previous crch no longer leads anywhere, unless the
 			// index already hands it to another pool.
 			if let Some(previous) =
-				current.map(|record| record.crch_hash()).filter(|c| *c != crch_hash)
+				current.as_ref().map(|record| record.crch_hash()).filter(|c| *c != crch_hash)
 			{
 				PoolOfCrch::<T>::mutate_exists(previous, |owner| {
 					if *owner == Some(pool_id) {
@@ -818,7 +840,13 @@ pub mod pallet {
 			Self::store(
 				pool_id,
 				observed,
-				RegistrationRecord::admitted(observed, crch_hash, outcome),
+				RegistrationRecord::admitted(
+					observed,
+					crch_hash,
+					node.terms(),
+					outcome,
+					current.as_ref(),
+				),
 			);
 			if !replaces_existing {
 				RegistrationCount::<T>::mutate(|count| *count = count.saturating_add(1));
