@@ -89,6 +89,8 @@ pallet-c2m-bridge.workspace = true
 pallet-candidate-registrations.workspace = true
 pallet-cnight-observation.workspace = true
 midnight-primitives-candidate-registrations.workspace = true
+pallet-night-staking.workspace = true
+midnight-primitives-night-staking.workspace = true
 midnight-primitives-cnight-observation.workspace = true
 midnight-primitives.workspace = true
 pallet-federated-authority-observation.workspace = true
@@ -142,6 +144,7 @@ std = [
     "pallet-version/std",
     "pallet-c2m-bridge/std",
     "pallet-candidate-registrations/std",
+    "pallet-night-staking/std",
     "pallet-cnight-observation/std",
     "pallet-federated-authority-observation/std",
     "pallet-preimage/std",
@@ -182,6 +185,7 @@ std = [
     "midnight-primitives/std",
     "midnight-primitives-beefy/std",
     "midnight-primitives-candidate-registrations/std",
+    "midnight-primitives-night-staking/std",
     "midnight-primitives-cnight-observation/std",
     "midnight-primitives-session-info/std",
     "midnight-primitives-consensus-engine/std",
@@ -197,6 +201,7 @@ runtime-benchmarks = [
     "pallet-midnight/runtime-benchmarks",
     "pallet-cnight-observation/runtime-benchmarks",
     "pallet-candidate-registrations/runtime-benchmarks",
+    "pallet-night-staking/runtime-benchmarks",
     "pallet-c2m-bridge/runtime-benchmarks",
     "midnight-node-ledger/runtime-benchmarks",
     # TODO: Enable native-token-mgmt benchmarks when available
@@ -248,8 +253,16 @@ try-runtime = [
     "pallet-consensus-engine/try-runtime",
     "pallet-cnight-observation/try-runtime",
     "pallet-candidate-registrations/try-runtime",
+    "pallet-night-staking/try-runtime",
 ]
 experimental = []
+# Permissionless candidates: NIGHT registrations of Cardano stake pools, delegation locks,
+# and the stake snapshot committee selection reads.
+#
+# The pallet crates are always dependencies: `frame_support::runtime` expands every
+# pallet's parts through its crate before it applies the pallet's `#[cfg]`, so a crate
+# missing with the feature off makes the whole runtime vanish without an error.
+decentralization = []
 
 [package.metadata.cargo-shear]
 ignored = ["serde"]

@@ -336,6 +336,9 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 			config: candidate_registrations_genesis,
 			_marker: Default::default(),
 		},
+		// Observation stays off until the `night_staking` script is deployed and its
+		// address is configured.
+		night_staking: Default::default(),
 		c_night_observation: CNightObservationConfig {
 			config: cnight_genesis,
 			_marker: Default::default(),
