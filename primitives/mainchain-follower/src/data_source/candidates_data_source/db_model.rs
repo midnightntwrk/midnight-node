@@ -62,6 +62,12 @@ impl From<SqlxError> for Box<dyn std::error::Error + Send + Sync> {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
+pub(crate) struct StakePoolEntry {
+	pub pool_hash: [u8; 28],
+	pub stake: db_sync_sqlx::StakeDelegation,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
 pub(crate) struct TokenTxOutput {
 	pub origin_tx_hash: [u8; 32],
 	pub utxo_index: TxIndex,
