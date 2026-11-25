@@ -11,12 +11,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#[cfg(feature = "decentralization")]
-use super::{CandidateRegistrations, NightStaking};
 use super::{
 	Bridge, CNightObservation, FederatedAuthorityObservation, Runtime, RuntimeCall, RuntimeOrigin,
 	SessionCommitteeManagement, Timestamp,
 };
+#[cfg(feature = "decentralization")]
+use super::{CandidateRegistrations, NightStaking, Snapshot};
 use frame_support::{
 	pallet_prelude::TransactionSource,
 	traits::{Contains, PalletInfoAccess},
@@ -83,6 +83,7 @@ fn is_decentralization_inherent(call: &RuntimeCall) -> bool {
 		RuntimeCall::CandidateRegistrations(
 			pallet_candidate_registrations::Call::apply_registrations { .. }
 		) | RuntimeCall::NightStaking(pallet_night_staking::Call::apply_lock_events { .. })
+			| RuntimeCall::Snapshot(pallet_snapshot::Call::set_pool_stake { .. })
 	);
 	#[cfg(not(feature = "decentralization"))]
 	return {
@@ -104,6 +105,8 @@ impl Contains<RuntimeCallNameOf<Runtime>> for InherentCalls {
 			(CandidateRegistrations::name(), "apply_registrations"),
 			#[cfg(feature = "decentralization")]
 			(NightStaking::name(), "apply_lock_events"),
+			#[cfg(feature = "decentralization")]
+			(Snapshot::name(), "set_pool_stake"),
 		]
 		.iter()
 		.any(|(p, c)| p.as_bytes() == pallet.as_slice() && c.as_bytes() == call.as_slice())

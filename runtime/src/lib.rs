@@ -999,6 +999,21 @@ impl pallet_night_staking::Config for Runtime {
 	type WeightInfo = pallet_night_staking::weights::SubstrateWeight<Runtime>;
 }
 
+#[cfg(feature = "decentralization")]
+parameter_types! {
+	pub const MaxPoolsPerSnapshot: u32 = midnight_primitives_snapshot::DEFAULT_MAX_POOLS_PER_SNAPSHOT;
+	pub const MaxOwnersPerPool: u32 = midnight_primitives_snapshot::DEFAULT_MAX_OWNERS_PER_POOL;
+}
+
+#[cfg(feature = "decentralization")]
+impl pallet_snapshot::Config for Runtime {
+	type Candidates = candidate_registrations::RegisteredSnapshotCandidates;
+	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
+	type MaxOwnersPerPool = MaxOwnersPerPool;
+	// Placeholder weights until the pallet is benchmarked.
+	type WeightInfo = pallet_snapshot::weights::SubstrateWeight<Runtime>;
+}
+
 impl pallet_system_parameters::Config for Runtime {
 	type SystemOrigin = EnsureRoot<AccountId>;
 	type MaxCommitteeSize = MaxAuthorities;
@@ -1215,6 +1230,10 @@ mod runtime {
 	#[cfg(feature = "decentralization")]
 	#[runtime::pallet_index(24)]
 	pub type NightStaking = pallet_night_staking::Pallet<Runtime>;
+
+	#[cfg(feature = "decentralization")]
+	#[runtime::pallet_index(25)]
+	pub type Snapshot = pallet_snapshot::Pallet<Runtime>;
 
 	#[runtime::pallet_index(32)]
 	pub type Bridge = pallet_partner_chains_bridge::Pallet<Runtime>;
@@ -2108,6 +2127,23 @@ impl_runtime_apis! {
 			max_visited: u32,
 		) -> Option<midnight_primitives_night_staking::LocksPage> {
 			NightStaking::locks_of_pool(snapshot, pool_id, after, max_visited)
+		}
+	}
+
+	#[cfg(feature = "decentralization")]
+	impl midnight_primitives_snapshot::SnapshotApi<Block> for Runtime {
+		fn next_pool_stake() -> Option<(sidechain_domain::McEpochNumber, Vec<sidechain_domain::MainchainKeyHash>)> {
+			Snapshot::next_pool_stake()
+		}
+
+		fn pool_stake_bounds() -> (u32, u32) {
+			(MaxPoolsPerSnapshot::get(), MaxOwnersPerPool::get())
+		}
+
+		fn pool_stake(
+			snapshot: sidechain_domain::McEpochNumber,
+		) -> Option<Vec<midnight_primitives_snapshot::PoolStakeHeader>> {
+			Snapshot::pool_stake(snapshot)
 		}
 	}
 

@@ -44,8 +44,17 @@ use midnight_primitives_mainchain_follower::{
 	CandidateRegistrationsDataSourceMock, FederatedAuthorityObservationDataSource,
 	FederatedAuthorityObservationDataSourceImpl, FederatedAuthorityObservationDataSourceMock,
 	MidnightCNightObservationDataSource, MidnightCNightObservationDataSourceImpl,
-	NightStakingDataSource, NightStakingDataSourceMock,
+	NightStakingDataSource, NightStakingDataSourceMock, SnapshotDataSource, SnapshotDataSourceMock,
 };
+
+/// The sources the candidates data source serves: committee selection, registrations,
+/// locks and the stake snapshot.
+type CandidatesSources = (
+	Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
+	Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
+	Arc<dyn NightStakingDataSource + Send + Sync>,
+	Arc<dyn SnapshotDataSource + Send + Sync>,
+);
 
 #[derive(Clone)]
 pub struct DataSources {
@@ -58,6 +67,7 @@ pub struct DataSources {
 		Arc<dyn FederatedAuthorityObservationDataSource + Send + Sync>,
 	pub bridge: Arc<dyn TokenBridgeDataSource<BridgeRecipient> + Send + Sync>,
 	pub night_staking: Arc<dyn NightStakingDataSource + Send + Sync>,
+	pub snapshot: Arc<dyn SnapshotDataSource + Send + Sync>,
 }
 
 #[derive(Clone)]
@@ -109,6 +119,7 @@ pub async fn create_mock_data_sources(
 		authority_selection: Arc::new(authority_selection_data_source_mock),
 		candidate_registrations: Arc::new(CandidateRegistrationsDataSourceMock::new()),
 		night_staking: Arc::new(NightStakingDataSourceMock::new()),
+		snapshot: Arc::new(SnapshotDataSourceMock::new()),
 		cnight_observation: Arc::new(CNightObservationDataSourceMock::new()),
 		federated_authority_observation: Arc::new(
 			FederatedAuthorityObservationDataSourceMock::new(),
@@ -275,50 +286,49 @@ pub async fn create_cached_data_sources(
 		slot_duration_millis: Duration::from_millis(cfg.mc_slot_duration_millis),
 	};
 
-	// One cached source serves all three: committee selection, registration and lock
-	// observation read the same db-sync tables.
-	let (authority_selection, candidate_registrations, night_staking): (
-		Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
-		Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
-		Arc<dyn NightStakingDataSource + Send + Sync>,
-	) = if let Some(mock) = &mock_sources {
-		(
-			mock.authority_selection.clone(),
-			mock.candidate_registrations.clone(),
-			mock.night_staking.clone(),
-		)
-	} else {
-		let candidates_pool =
-			get_connection(postgres_uri, CANDIDATES_POOL_CFG, cfg.ssl_root_cert.as_deref())
-				.await
-				.map_err(|e| {
-					log::warn!("Failed to connect to database for candidates data source: {e}");
+	// One cached source serves them all: committee selection, registration and lock
+	// observation and the stake snapshot read the same db-sync tables.
+	let (authority_selection, candidate_registrations, night_staking, snapshot): CandidatesSources =
+		if let Some(mock) = &mock_sources {
+			(
+				mock.authority_selection.clone(),
+				mock.candidate_registrations.clone(),
+				mock.night_staking.clone(),
+				mock.snapshot.clone(),
+			)
+		} else {
+			let candidates_pool =
+				get_connection(postgres_uri, CANDIDATES_POOL_CFG, cfg.ssl_root_cert.as_deref())
+					.await
+					.map_err(|e| {
+						log::warn!("Failed to connect to database for candidates data source: {e}");
+						e
+					})?;
+
+			// All these pools are connections to the same database, so we can use any pool to create the index
+			create_index_if_not_exists(&candidates_pool).await;
+
+			let candidates_data_source =
+				CandidatesDataSourceImpl::new(candidates_pool, midnight_metrics_opt.clone())
+					.await
+					.map_err(|e| {
+						log::warn!("Failed to initialise candidates data source: {e}");
+						e
+					})?;
+			let candidates_data_source_cached =
+				candidates_data_source.cached(CANDIDATES_FOR_EPOCH_CACHE_SIZE).map_err(|e| {
+					log::warn!("Failed to create candidates data source cache: {e}");
 					e
 				})?;
 
-		// All these pools are connections to the same database, so we can use any pool to create the index
-		create_index_if_not_exists(&candidates_pool).await;
-
-		let candidates_data_source =
-			CandidatesDataSourceImpl::new(candidates_pool, midnight_metrics_opt.clone())
-				.await
-				.map_err(|e| {
-					log::warn!("Failed to initialise candidates data source: {e}");
-					e
-				})?;
-		let candidates_data_source_cached =
-			candidates_data_source.cached(CANDIDATES_FOR_EPOCH_CACHE_SIZE).map_err(|e| {
-				log::warn!("Failed to create candidates data source cache: {e}");
-				e
-			})?;
-
-		let candidates_data_source_cached = Arc::new(candidates_data_source_cached);
-		(
-			candidates_data_source_cached.clone(),
-			candidates_data_source_cached.clone(),
-			candidates_data_source_cached,
-		)
-	};
+			let candidates_data_source_cached = Arc::new(candidates_data_source_cached);
+			(
+				candidates_data_source_cached.clone(),
+				candidates_data_source_cached.clone(),
+				candidates_data_source_cached.clone(),
+				candidates_data_source_cached,
+			)
+		};
 
 	let sidechain_pool =
 		get_connection(postgres_uri, SIDECHAIN_POOL_CFG, cfg.ssl_root_cert.as_deref())
@@ -411,6 +421,7 @@ pub async fn create_cached_data_sources(
 		authority_selection,
 		candidate_registrations,
 		night_staking,
+		snapshot,
 		cnight_observation: Arc::new(cnight_observation),
 		bridge: Arc::new(bridge),
 		federated_authority_observation,

@@ -91,6 +91,8 @@ pallet-cnight-observation.workspace = true
 midnight-primitives-candidate-registrations.workspace = true
 pallet-night-staking.workspace = true
 midnight-primitives-night-staking.workspace = true
+pallet-snapshot.workspace = true
+midnight-primitives-snapshot.workspace = true
 midnight-primitives-cnight-observation.workspace = true
 midnight-primitives.workspace = true
 pallet-federated-authority-observation.workspace = true
@@ -145,6 +147,7 @@ std = [
     "pallet-c2m-bridge/std",
     "pallet-candidate-registrations/std",
     "pallet-night-staking/std",
+    "pallet-snapshot/std",
     "pallet-cnight-observation/std",
     "pallet-federated-authority-observation/std",
     "pallet-preimage/std",
@@ -186,6 +189,7 @@ std = [
     "midnight-primitives-beefy/std",
     "midnight-primitives-candidate-registrations/std",
     "midnight-primitives-night-staking/std",
+    "midnight-primitives-snapshot/std",
     "midnight-primitives-cnight-observation/std",
     "midnight-primitives-session-info/std",
     "midnight-primitives-consensus-engine/std",
@@ -202,6 +206,7 @@ runtime-benchmarks = [
     "pallet-cnight-observation/runtime-benchmarks",
     "pallet-candidate-registrations/runtime-benchmarks",
     "pallet-night-staking/runtime-benchmarks",
+    "pallet-snapshot/runtime-benchmarks",
     "pallet-c2m-bridge/runtime-benchmarks",
     "midnight-node-ledger/runtime-benchmarks",
     # TODO: Enable native-token-mgmt benchmarks when available
@@ -254,6 +259,7 @@ try-runtime = [
     "pallet-cnight-observation/try-runtime",
     "pallet-candidate-registrations/try-runtime",
     "pallet-night-staking/try-runtime",
+    "pallet-snapshot/try-runtime",
 ]
 experimental = []
 # Permissionless candidates: NIGHT registrations of Cardano stake pools, delegation locks,

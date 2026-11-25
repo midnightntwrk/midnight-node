@@ -8567,6 +8567,7 @@ dependencies = [
  "midnight-primitives-night-staking",
  "midnight-primitives-reserve-observation",
  "midnight-primitives-session-info",
+ "midnight-primitives-snapshot",
  "midnight-primitives-system-parameters",
  "midnight-storage-core",
  "mmr-gadget",
@@ -8861,6 +8862,7 @@ dependencies = [
  "midnight-primitives-federated-authority-observation",
  "midnight-primitives-night-staking",
  "midnight-primitives-session-info",
+ "midnight-primitives-snapshot",
  "pallet-aura",
  "pallet-babe",
  "pallet-beefy",
@@ -8886,6 +8888,7 @@ dependencies = [
  "pallet-session",
  "pallet-session-validator-management",
  "pallet-sidechain",
+ "pallet-snapshot",
  "pallet-system-parameters",
  "pallet-throttle",
  "pallet-timestamp",
@@ -9299,6 +9302,7 @@ dependencies = [
  "midnight-primitives-cnight-observation",
  "midnight-primitives-federated-authority-observation",
  "midnight-primitives-night-staking",
+ "midnight-primitives-snapshot",
  "minicbor 2.2.1",
  "parity-scale-codec",
  "partner-chains-plutus-data",
@@ -9344,6 +9348,18 @@ name = "midnight-primitives-session-info"
 version = "0.1.0"
 dependencies = [
  "sp-api",
+]
+
+[[package]]
+name = "midnight-primitives-snapshot"
+version = "0.1.0"
+dependencies = [
+ "parity-scale-codec",
+ "scale-info",
+ "sidechain-domain",
+ "sp-api",
+ "sp-inherents",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
@@ -11792,6 +11808,22 @@ dependencies = [
  "sp-sidechain",
  "time-source",
  "tokio",
+]
+
+[[package]]
+name = "pallet-snapshot"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "log",
+ "midnight-primitives-snapshot",
+ "parity-scale-codec",
+ "scale-info",
+ "sidechain-domain",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
 ]
 
 [[package]]

@@ -36,7 +36,7 @@ pub use {
 		CandidateRegistrationsDataSourceMock, CandidatesDataSourceImpl,
 		FederatedAuthorityObservationDataSourceImpl, FederatedAuthorityObservationDataSourceMock,
 		MidnightCNightObservationDataSourceImpl, NightStakingDataSourceMock,
-		get_epoch_for_block_hash, metrics::MidnightDataSourceMetrics,
+		SnapshotDataSourceMock, get_epoch_for_block_hash, metrics::MidnightDataSourceMetrics,
 	},
 	inherent_provider::*,
 };
@@ -90,6 +90,26 @@ pub mod inherent_provider {
 	/// clocks. The registration itself is observed once, as an event, and from
 	/// then on lives in runtime state. Its stake is Cardano's and changes every
 	/// epoch, so it is the only part still read per selection.
+	/// Reads what Cardano states for a NIGHT stake snapshot.
+	#[async_trait::async_trait]
+	pub trait SnapshotDataSource {
+		/// Phase 1 of snapshot `snapshot`: one header per pool of `pools`, in that order,
+		/// with its stake in the `epoch_stake` of `snapshot - 2` and its certificate at the
+		/// snapshot point, the end of Cardano epoch `snapshot - 4` (MIP rules 16 and 18).
+		///
+		/// `up_to_block` is the Cardano block the Midnight block names: db-sync must hold
+		/// it, which puts both read points behind db-sync's tip.
+		async fn get_pool_stake_headers(
+			&self,
+			snapshot: McEpochNumber,
+			pools: &[MainchainKeyHash],
+			up_to_block: &McBlockHash,
+		) -> Result<
+			midnight_primitives_snapshot::PoolStakeHeaders,
+			Box<dyn std::error::Error + Send + Sync>,
+		>;
+	}
+
 	/// Reads NIGHT delegation lock transactions from Cardano.
 	#[async_trait::async_trait]
 	pub trait NightStakingDataSource {

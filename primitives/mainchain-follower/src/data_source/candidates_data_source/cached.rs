@@ -511,3 +511,20 @@ impl crate::NightStakingDataSource for CandidateDataSourceCached {
 		.await
 	}
 }
+
+/// Snapshot headers are read once per snapshot, so they are not cached.
+#[async_trait]
+impl crate::SnapshotDataSource for CandidateDataSourceCached {
+	async fn get_pool_stake_headers(
+		&self,
+		snapshot: McEpochNumber,
+		pools: &[MainchainKeyHash],
+		up_to_block: &McBlockHash,
+	) -> Result<
+		midnight_primitives_snapshot::PoolStakeHeaders,
+		Box<dyn std::error::Error + Send + Sync>,
+	> {
+		crate::SnapshotDataSource::get_pool_stake_headers(&self.inner, snapshot, pools, up_to_block)
+			.await
+	}
+}

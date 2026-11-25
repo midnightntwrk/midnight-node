@@ -104,6 +104,7 @@ midnight-primitives = { workspace = true, default-features = true }
 midnight-primitives-mainchain-follower = { workspace = true, default-features = true }
 midnight-primitives-candidate-registrations = { workspace = true, default-features = true }
 midnight-primitives-night-staking = { workspace = true, default-features = true }
+midnight-primitives-snapshot = { workspace = true, default-features = true }
 midnight-primitives-federated-authority-observation = { workspace = true, default-features = true }
 midnight-primitives-system-parameters = { workspace = true, default-features = true }
 midnight-primitives-cnight-observation  = { workspace = true, default-features = true }

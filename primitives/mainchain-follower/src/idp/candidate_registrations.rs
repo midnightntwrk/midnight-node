@@ -210,7 +210,7 @@ impl RegisteredCandidatesSource for RegisteredCandidatesForSelection<'_> {
 mod tests {
 	use super::*;
 	use midnight_primitives_candidate_registrations::{
-		CardanoTxPosition, CrossChainPublicKeyBytes,
+		CardanoTxPosition, CrossChainPublicKeyBytes, PoolTerms, RewardAddressBytes,
 	};
 	use sidechain_domain::StakeDelegation;
 	use std::collections::BTreeMap;
@@ -238,7 +238,8 @@ mod tests {
 			&self,
 			epoch: McEpochNumber,
 			pool_ids: &[MainchainKeyHash],
-		) -> Result<BTreeMap<MainchainKeyHash, StakeDelegation>, Box<dyn Error + Send + Sync>> {
+		) -> Result<BTreeMap<MainchainKeyHash, StakeDelegation>, Box<dyn Error + Send + Sync>>
+		{
 			self.queries.lock().unwrap().push((epoch, pool_ids.to_vec()));
 			Ok(self.stakes.clone())
 		}
@@ -259,6 +260,7 @@ mod tests {
 			pool_id: MainchainKeyHash([pool; 28]),
 			cross_chain_pub_key: CrossChainPublicKeyBytes([pool; 33]),
 			keys: vec![(*b"aura", vec![pool; 32]), (*b"gran", vec![pool | 0x80; 32])],
+			terms: PoolTerms { reward_address: RewardAddressBytes([pool; 32]), fixed_cost: 0 },
 		}
 	}
 

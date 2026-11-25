@@ -162,6 +162,29 @@ pub const REWARD_ADDRESS_LEN: usize = 32;
 )]
 pub struct RewardAddressBytes(pub [u8; REWARD_ADDRESS_LEN]);
 
+/// The part of a registration the rewards of a snapshot read: unlike the keys, taken at
+/// the snapshot point, not the registration point (MIP rule 16, Snapshot points, and
+/// rule 18, Pools at the snapshot).
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct PoolTerms {
+	/// Where Midnight pays the pool's rewards.
+	pub reward_address: RewardAddressBytes,
+	/// STAR per Cardano epoch the pool takes before its margin. The meaning is
+	/// the NIGHT rewards MIP's; this one only carries it.
+	pub fixed_cost: u128,
+}
+
 /// secp256k1 signature over the [`CrossChainKeyMessage`](crate::CrossChainKeyMessage), `r || s`.
 ///
 /// The datum carries no recovery id; the key it was made with is the
@@ -249,6 +272,10 @@ pub enum RegistrationNode {
 		/// The hash of the node's `crch`, kept so its deactivation can be
 		/// attributed.
 		crch_hash: CrchHash,
+		/// The node's reward address and fixed cost, `None` when they too are
+		/// unreadable. A malformed node is still the pool's active node on
+		/// Cardano, so a snapshot point that finds it takes these.
+		terms: Option<PoolTerms>,
 	},
 }
 
@@ -266,6 +293,14 @@ impl RegistrationNode {
 		match self {
 			Self::Readable(datum) => datum.crch_hash(),
 			Self::Malformed { crch_hash, .. } => *crch_hash,
+		}
+	}
+
+	/// The node's reward address and fixed cost, if readable.
+	pub fn terms(&self) -> Option<PoolTerms> {
+		match self {
+			Self::Readable(datum) => Some(datum.terms()),
+			Self::Malformed { terms, .. } => *terms,
 		}
 	}
 }
@@ -299,6 +334,11 @@ impl RegistrationDatum {
 	pub fn crch_hash(&self) -> CrchHash {
 		CrchHash::of(&self.cross_chain_pub_key.0)
 	}
+
+	/// The datum's reward address and fixed cost.
+	pub fn terms(&self) -> PoolTerms {
+		PoolTerms { reward_address: self.reward_address, fixed_cost: self.fixed_cost }
+	}
 }
 
 impl RegistrationEvent {
@@ -319,16 +359,20 @@ impl RegistrationEvent {
 	}
 }
 
-/// A pool's active registration, as committee selection takes it.
+/// A registered candidate of a snapshot, as committee selection and rewards take it.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct ActiveRegistration {
 	/// The pool's id: blake2b-224 of its cold verification key.
 	pub pool_id: MainchainKeyHash,
-	/// The registrant's compressed secp256k1 key: the candidate's authority id.
+	/// The registrant's compressed secp256k1 key: the candidate's authority id. As at
+	/// the registration point.
 	pub cross_chain_pub_key: CrossChainPublicKeyBytes,
 	/// The session keys admission verified, raw, by key type id, in the
-	/// runtime's key order.
+	/// runtime's key order. As at the registration point.
 	pub keys: Vec<(KeyTypeIdBytes, Vec<u8>)>,
+	/// Reward address and fixed cost, as at the snapshot point
+	/// ([`RegistrationHistory::terms_for`]).
+	pub terms: PoolTerms,
 }
 
 /// Position of a Cardano transaction in the chain's total order.
@@ -485,10 +529,11 @@ pub enum RegistrationRecord<Keys> {
 		/// The session keys this registration proved possession of, as they
 		/// were assembled and bound at admission.
 		session_keys: Keys,
-		/// Where Midnight pays the pool's rewards.
-		reward_address: RewardAddressBytes,
-		/// STAR per Cardano epoch the pool takes before its margin.
-		fixed_cost: u128,
+		/// This state's reward address and fixed cost.
+		terms: PoolTerms,
+		/// Those of the `Create` of this node: what a snapshot whose snapshot point
+		/// precedes the node takes (MIP rule 18, Pools at the snapshot).
+		created_with: PoolTerms,
 		/// Where the registration was observed.
 		observed_at: CardanoTxPosition,
 		/// The output that carried it, and still carries the datum.
@@ -500,6 +545,11 @@ pub enum RegistrationRecord<Keys> {
 		crch_hash: CrchHash,
 		/// What was wrong with it. Data is to be read from Cardano.
 		reason: RegistrationInvalidReason,
+		/// This state's reward address and fixed cost, if readable: an invalid
+		/// node is still the pool's active node on Cardano.
+		terms: Option<PoolTerms>,
+		/// Those of the `Create` of this node, if readable.
+		created_with: Option<PoolTerms>,
 		/// Where the registration was observed.
 		observed_at: CardanoTxPosition,
 		/// The output that carried it.
@@ -518,23 +568,38 @@ pub enum RegistrationRecord<Keys> {
 
 impl<Keys> RegistrationRecord<Keys> {
 	/// The record an admitted deposit leaves behind, whichever way it went.
+	///
+	/// `terms` are the node's, readable or not; `previous` is the pool's record before
+	/// this event. A node is new, a `Create`, unless `previous` is a state of the same
+	/// `crch`: a `crch` is never freed (MIP rule 22, Uniqueness), and a deactivated
+	/// node never comes back (rule 10, Changes).
 	pub fn admitted(
 		observed: &ObservedRegistration,
 		crch_hash: CrchHash,
+		terms: Option<PoolTerms>,
 		outcome: Result<(&RegistrationDatum, Keys), RegistrationInvalidReason>,
+		previous: Option<&Self>,
 	) -> Self {
+		let created_with = match previous {
+			Some(previous) if !previous.is_inactive() && previous.crch_hash() == crch_hash => {
+				previous.created_with()
+			},
+			_ => terms,
+		};
 		match outcome {
 			Ok((datum, session_keys)) => Self::Active {
 				cross_chain_pub_key: datum.cross_chain_pub_key,
 				session_keys,
-				reward_address: datum.reward_address,
-				fixed_cost: datum.fixed_cost,
+				terms: datum.terms(),
+				created_with: created_with.unwrap_or(datum.terms()),
 				observed_at: observed.position,
 				utxo: observed.utxo,
 			},
 			Err(reason) => Self::Invalid {
 				crch_hash,
 				reason,
+				terms,
+				created_with,
 				observed_at: observed.position,
 				utxo: observed.utxo,
 			},
@@ -559,6 +624,31 @@ impl<Keys> RegistrationRecord<Keys> {
 	/// Whether this record makes its pool eligible for committee selection.
 	pub fn is_active(&self) -> bool {
 		matches!(self, Self::Active { .. })
+	}
+
+	/// Whether the node behind this record is deactivated on Cardano.
+	pub fn is_inactive(&self) -> bool {
+		matches!(self, Self::Inactive { .. })
+	}
+
+	/// This state's reward address and fixed cost, while the node is active on Cardano
+	/// and they are readable.
+	pub fn terms(&self) -> Option<PoolTerms> {
+		match self {
+			Self::Active { terms, .. } => Some(*terms),
+			Self::Invalid { terms, .. } => *terms,
+			Self::Inactive { .. } => None,
+		}
+	}
+
+	/// The reward address and fixed cost of the `Create` of the node behind this record,
+	/// while the node is active on Cardano and they are readable.
+	pub fn created_with(&self) -> Option<PoolTerms> {
+		match self {
+			Self::Active { created_with, .. } => Some(*created_with),
+			Self::Invalid { created_with, .. } => *created_with,
+			Self::Inactive { .. } => None,
+		}
 	}
 
 	/// The hash of the `crch` of the registration behind this record.
@@ -588,14 +678,20 @@ impl<Keys> RegistrationRecord<Keys> {
 	}
 }
 
-/// How many Cardano epochs before the epoch it selects for committee selection reads the
-/// registrations: selection for epoch `E` takes them as they stood at the start of epoch
-/// `E - 3`, where Cardano fixed the ADA stake Ariadne reads for `E` (MIP rule 16, Snapshot
-/// point).
+/// Where snapshot `E` reads which pools are registered candidates, with their `crch` and
+/// keys: the registration point, the state after the last block of Cardano epoch `E - 2`,
+/// which is the state at the start of `E - 1` (MIP rule 16, Snapshot points). Ariadne reads
+/// ADA candidate registrations there today.
+pub const REGISTRATION_EPOCH_OFFSET: u32 = 1;
+
+/// Where snapshot `E` reads each candidate's reward address and fixed cost: the snapshot
+/// point, the state after the last block of Cardano epoch `E - 4`, which is the state at the
+/// start of `E - 3`, where Cardano fixed the ADA stake Ariadne reads for `E` (MIP rule 16,
+/// Snapshot points).
 pub const SNAPSHOT_EPOCH_OFFSET: u32 = 3;
 
 /// Most past states [`RegistrationHistory`] keeps: the state before the oldest snapshot
-/// still in use, and one per Cardano epoch from that snapshot to the current state's.
+/// point still in use, and one per Cardano epoch from that point to the current state's.
 pub const MAX_PREVIOUS_REGISTRATIONS: u32 = SNAPSHOT_EPOCH_OFFSET + 1;
 
 /// A pool's registration state, and the Cardano epoch of the event that left it.
@@ -610,7 +706,7 @@ pub struct RegistrationEntry<Keys> {
 }
 
 /// A pool's registration now, and as it stood at the starts of the Cardano epochs
-/// committee selection may still read.
+/// a snapshot may still read.
 #[derive(
 	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 )]
@@ -633,8 +729,8 @@ impl<Keys> RegistrationHistory<Keys> {
 	/// A state from the same Cardano epoch as the current one replaces it: only the
 	/// last state of an epoch can be the one at the start of a later epoch. Past states
 	/// no snapshot can read any more are dropped: events arrive in Cardano order, and
-	/// selection reads the snapshot at the start of `E - SNAPSHOT_EPOCH_OFFSET` only
-	/// while Cardano is in epoch `E - 1` or `E`, so no later read needs a snapshot older
+	/// snapshot `E` reads the state at the start of `E - SNAPSHOT_EPOCH_OFFSET` only
+	/// while Cardano is in epoch `E - 1` or `E`, so no later read needs a state older
 	/// than `SNAPSHOT_EPOCH_OFFSET` epochs before `entry`'s.
 	pub fn record(&mut self, entry: RegistrationEntry<Keys>) {
 		if entry.mc_epoch <= self.current.mc_epoch {
@@ -670,6 +766,29 @@ impl<Keys> RegistrationHistory<Keys> {
 			.find(|entry| entry.mc_epoch < mc_epoch)
 			.map(|entry| &entry.record)
 	}
+
+	/// The state at the registration point of snapshot `for_mc_epoch`. The pool is a
+	/// registered candidate of the snapshot only if this is active and valid, and Cardano
+	/// holds the pool as registered at the snapshot point (MIP rule 18).
+	pub fn registration_for(
+		&self,
+		for_mc_epoch: McEpochNumber,
+	) -> Option<&RegistrationRecord<Keys>> {
+		self.at_start_of(McEpochNumber(for_mc_epoch.0.saturating_sub(REGISTRATION_EPOCH_OFFSET)))
+	}
+
+	/// The reward address and fixed cost of snapshot `for_mc_epoch`: those of the pool's
+	/// active node at the snapshot point or, when it had none there, those of the
+	/// `Create` of the node at the registration point (MIP rule 18, Pools at the
+	/// snapshot). `None` when the pool is not active at the registration point.
+	///
+	/// A node at the snapshot point whose terms are unreadable is treated as none.
+	pub fn terms_for(&self, for_mc_epoch: McEpochNumber) -> Option<PoolTerms> {
+		let registration = self.registration_for(for_mc_epoch).filter(|r| r.is_active())?;
+		self.at_start_of(McEpochNumber(for_mc_epoch.0.saturating_sub(SNAPSHOT_EPOCH_OFFSET)))
+			.and_then(RegistrationRecord::terms)
+			.or_else(|| registration.created_with())
+	}
 }
 
 /// Everything one block's observation hands to the runtime.
@@ -689,17 +808,17 @@ pub struct RegistrationsObservation {
 	pub read_through_epoch: Option<McEpochNumber>,
 }
 
-/// Whether the registrations snapshot for Cardano epoch `for_mc_epoch` is
-/// complete, given the epoch of the last Cardano block read in full.
+/// Whether the registrations of snapshot `for_mc_epoch` are complete, given the epoch
+/// of the last Cardano block read in full.
 ///
-/// The snapshot is the state at the start of `for_mc_epoch -
-/// SNAPSHOT_EPOCH_OFFSET`; a block of that epoch or a later one having been read
-/// in full means every block before that start has been read (MIP rule 17,
+/// The later of the snapshot's two read points is the registration point, the start of
+/// `for_mc_epoch - REGISTRATION_EPOCH_OFFSET`; a block of that epoch or a later one
+/// having been read in full means every block before it has been read (MIP rule 17,
 /// Snapshot finality, and rule 27, Bounded units).
 pub fn snapshot_complete(
 	for_mc_epoch: McEpochNumber,
 	read_through_epoch: Option<McEpochNumber>,
 ) -> bool {
 	read_through_epoch
-		.is_some_and(|read| read.0 >= for_mc_epoch.0.saturating_sub(SNAPSHOT_EPOCH_OFFSET))
+		.is_some_and(|read| read.0 >= for_mc_epoch.0.saturating_sub(REGISTRATION_EPOCH_OFFSET))
 }

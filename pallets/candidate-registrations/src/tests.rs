@@ -17,9 +17,9 @@ use frame_support::{assert_noop, assert_ok, pallet_prelude::DispatchResultWithPo
 use midnight_primitives_candidate_registrations::{
 	CandidateKey, CandidateKeys, CardanoTxPosition, CrchHash, CrossChainAccount,
 	CrossChainKeyMessage, CrossChainPublicKeyBytes, CrossChainSignatureBytes, INHERENT_IDENTIFIER,
-	InherentError, KeyBytes, ObservedRegistration, RegistrationDatum, RegistrationEvent,
-	RegistrationEventKind, RegistrationInvalidReason, RegistrationNode, RegistrationRecord,
-	RegistrationState, RegistrationsObservation, RewardAddressBytes, SNAPSHOT_EPOCH_OFFSET,
+	InherentError, KeyBytes, ObservedRegistration, REGISTRATION_EPOCH_OFFSET, RegistrationDatum,
+	RegistrationEvent, RegistrationEventKind, RegistrationInvalidReason, RegistrationNode,
+	RegistrationRecord, RegistrationState, RegistrationsObservation, RewardAddressBytes,
 	SessionKeyAuthority, SessionKeyMessage,
 };
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, StakePoolPublicKey, UtxoId};
@@ -1543,6 +1543,7 @@ fn a_malformed_registration_supersedes_and_is_recorded_invalid() {
 		let malformed = RegistrationEvent::Registered(RegistrationNode::Malformed {
 			pool_id: operator.pool_id(),
 			crch_hash: operator.crch_hash(),
+			terms: None,
 		});
 		assert_ok!(apply(vec![observed(malformed, CardanoTxPosition::new(11, 0))]));
 
@@ -1563,6 +1564,7 @@ fn a_malformed_registration_is_deactivated_by_its_crch() {
 		let malformed = RegistrationEvent::Registered(RegistrationNode::Malformed {
 			pool_id: operator.pool_id(),
 			crch_hash: operator.crch_hash(),
+			terms: None,
 		});
 		assert_ok!(apply(vec![
 			observed(malformed, CardanoTxPosition::new(10, 0)),
@@ -1679,13 +1681,11 @@ fn an_admitted_registration_stores_the_pool_terms() {
 		datum.fixed_cost = 12_345;
 		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
 
-		let Some(RegistrationRecord::Active { reward_address, fixed_cost, .. }) =
-			record_of(operator.pool_id())
-		else {
+		let Some(RegistrationRecord::Active { terms, .. }) = record_of(operator.pool_id()) else {
 			panic!("not active")
 		};
-		assert_eq!(reward_address, operator.reward_address());
-		assert_eq!(fixed_cost, 12_345);
+		assert_eq!(terms.reward_address, operator.reward_address());
+		assert_eq!(terms.fixed_cost, 12_345);
 	});
 }
 
@@ -1787,13 +1787,22 @@ fn candidates_for(for_epoch: u32) -> Vec<(MainchainKeyHash, MockSessionKeys)> {
 	pallet::Pallet::<Test>::active_candidates_for(McEpochNumber(for_epoch))
 		.expect("the snapshot is complete")
 		.into_iter()
-		.map(|(pool_id, _, keys)| (pool_id, keys))
+		.map(|(pool_id, _, keys, _)| (pool_id, keys))
+		.collect()
+}
+
+/// The fixed cost snapshot `for_epoch` gives each pool.
+fn fixed_costs_for(for_epoch: u32) -> Vec<u128> {
+	pallet::Pallet::<Test>::active_candidates_for(McEpochNumber(for_epoch))
+		.expect("the snapshot is complete")
+		.into_iter()
+		.map(|(_, _, _, terms)| terms.fixed_cost)
 		.collect()
 }
 
 #[test]
-fn selection_takes_registrations_as_they_stood_three_epochs_before() {
-	// MIP rule 16: selection for epoch E reads the start of E - 3.
+fn selection_takes_registrations_as_they_stood_one_epoch_before() {
+	// MIP rule 16: snapshot E reads registrations at the start of E - 1.
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(251);
 		assert_ok!(apply(vec![observed_in(
@@ -1802,9 +1811,9 @@ fn selection_takes_registrations_as_they_stood_three_epochs_before() {
 			McEpochNumber(10)
 		)]));
 
-		assert!(candidates_for(13).is_empty(), "registered after the start of epoch 10");
-		assert_eq!(candidates_for(14).len(), 1);
-		assert_eq!(candidates_for(14)[0].0, operator.pool_id());
+		assert!(candidates_for(11).is_empty(), "registered after the start of epoch 10");
+		assert_eq!(candidates_for(12).len(), 1);
+		assert_eq!(candidates_for(12)[0].0, operator.pool_id());
 	});
 }
 
@@ -1824,9 +1833,9 @@ fn a_deactivation_reaches_selection_from_its_own_snapshot_on() {
 		)]));
 
 		assert_eq!(state_of(operator.pool_id()), RegistrationState::Inactive);
-		assert_eq!(candidates_for(14).len(), 1, "the snapshot of epoch 11 predates it");
-		assert_eq!(candidates_for(15).len(), 1, "so does the snapshot of epoch 12");
-		assert!(candidates_for(16).is_empty());
+		assert_eq!(candidates_for(12).len(), 1, "the start of epoch 11 predates it");
+		assert_eq!(candidates_for(13).len(), 1, "so does the start of epoch 12");
+		assert!(candidates_for(14).is_empty());
 	});
 }
 
@@ -1839,7 +1848,7 @@ fn rotated_keys_reach_selection_from_their_own_snapshot_on() {
 			CardanoTxPosition::new(100, 0),
 			McEpochNumber(10)
 		)]));
-		let original = candidates_for(14)[0].1.clone();
+		let original = candidates_for(12)[0].1.clone();
 
 		operator.aura = sr25519::Pair::from_seed(&[254u8; 32]);
 		assert_ok!(apply(vec![observed_in(
@@ -1848,9 +1857,37 @@ fn rotated_keys_reach_selection_from_their_own_snapshot_on() {
 			McEpochNumber(12)
 		)]));
 
-		assert_eq!(candidates_for(15)[0].1, original);
-		assert_eq!(candidates_for(16)[0].1.aura, operator.aura.public());
+		assert_eq!(candidates_for(13)[0].1, original);
+		assert_eq!(candidates_for(14)[0].1.aura, operator.aura.public());
 		assert_eq!(pallet::Pallet::<Test>::active_candidates()[0].2.aura, operator.aura.public());
+	});
+}
+
+#[test]
+fn a_snapshot_takes_the_fixed_cost_from_its_snapshot_point() {
+	// MIP rule 18: keys come from the registration point, the start of E - 1; the fixed
+	// cost from the snapshot point, the start of E - 3, or the node's Create before it.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(254);
+		let mut created = operator.register();
+		created.fixed_cost = 1;
+		assert_ok!(apply(vec![observed_in(
+			created,
+			CardanoTxPosition::new(100, 0),
+			McEpochNumber(10)
+		)]));
+		let mut updated = operator.register();
+		updated.fixed_cost = 2;
+		assert_ok!(apply(vec![observed_in(
+			updated,
+			CardanoTxPosition::new(120, 0),
+			McEpochNumber(12)
+		)]));
+
+		assert_eq!(fixed_costs_for(12), vec![1], "no node at the start of 9: its Create's");
+		assert_eq!(fixed_costs_for(14), vec![1], "keys are the update's, the cost is not yet");
+		assert_eq!(fixed_costs_for(15), vec![1]);
+		assert_eq!(fixed_costs_for(16), vec![2], "the update stands at the start of 13");
 	});
 }
 
@@ -1871,9 +1908,9 @@ fn submit_reading_through(
 
 #[test]
 fn a_snapshot_is_served_only_once_cardano_is_read_through_its_start() {
-	// Snapshot E is the state at the start of E - SNAPSHOT_EPOCH_OFFSET: complete once a
-	// block of that epoch has been read in full (MIP rule 17).
-	let snapshot_of = |epoch: u32| epoch + SNAPSHOT_EPOCH_OFFSET;
+	// Snapshot E's registrations are the state at the start of E - REGISTRATION_EPOCH_OFFSET:
+	// complete once a block of that epoch has been read in full (MIP rule 17).
+	let snapshot_of = |epoch: u32| epoch + REGISTRATION_EPOCH_OFFSET;
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(249);
 		assert_ok!(submit_reading_through(

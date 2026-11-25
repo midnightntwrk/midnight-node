@@ -1,0 +1,25 @@
+[package]
+name = "midnight-primitives-snapshot"
+version = "0.1.0"
+edition = "2024"
+description = "Types shared by the node and the runtime for the NIGHT stake snapshot"
+license-file.workspace = true
+
+[dependencies]
+sp-api.workspace = true
+sp-inherents.workspace = true
+parity-scale-codec.workspace = true
+scale-info.workspace = true
+thiserror = { workspace = true, optional = true }
+sidechain-domain.workspace = true
+
+[features]
+default = ["std"]
+std = [
+    "parity-scale-codec/std",
+    "scale-info/std",
+    "sidechain-domain/std",
+    "sp-api/std",
+    "sp-inherents/std",
+    "thiserror",
+]

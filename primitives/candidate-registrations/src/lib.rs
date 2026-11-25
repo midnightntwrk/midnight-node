@@ -127,12 +127,15 @@ decl_runtime_apis! {
 		/// `None` means it would be admitted as valid.
 		fn validate_registration(datum: RegistrationDatum) -> Option<RegistrationInvalidReason>;
 
-		/// Every pool that held an active registration at the snapshot committee
-		/// selection for Cardano epoch `for_mc_epoch` reads: the start of epoch
-		/// `for_mc_epoch - SNAPSHOT_EPOCH_OFFSET`.
+		/// Every pool that held an active and valid registration at the registration
+		/// point of snapshot `for_mc_epoch`, the start of Cardano epoch `for_mc_epoch -
+		/// REGISTRATION_EPOCH_OFFSET`, with its keys from there and its reward address
+		/// and fixed cost from the snapshot point (MIP rule 16, Snapshot points). Whether
+		/// Cardano still held the pool as registered at the snapshot point is not checked
+		/// here.
 		///
-		/// `None` while that snapshot is not complete: Cardano has not yet been
-		/// read through to its start.
+		/// `None` while those registrations are not complete: Cardano has not yet
+		/// been read through to the registration point.
 		fn active_registrations(for_mc_epoch: McEpochNumber) -> Option<Vec<ActiveRegistration>>;
 	}
 }

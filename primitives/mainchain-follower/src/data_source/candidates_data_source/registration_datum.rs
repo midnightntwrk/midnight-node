@@ -48,7 +48,7 @@ use cardano_serialization_lib::{PlutusData, PlutusList, PlutusMap};
 use midnight_primitives_candidate_registrations::{
 	AttributesBytes, CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey,
 	CandidateKeys, CrossChainPublicKeyBytes, CrossChainSignatureBytes, KeyTypeIdBytes,
-	MAX_KEY_LENGTH, MAX_KEY_PROOF_LENGTH, MAX_KEYS_PER_REGISTRATION, NODE_DATUM_MAX,
+	MAX_KEY_LENGTH, MAX_KEY_PROOF_LENGTH, MAX_KEYS_PER_REGISTRATION, NODE_DATUM_MAX, PoolTerms,
 	REWARD_ADDRESS_LEN, RegistrationDatum, RewardAddressBytes,
 };
 use sidechain_domain::MainchainKeyHash;
@@ -84,6 +84,9 @@ pub struct ActiveNode {
 	/// What the runtime admits, or `None` when the registrant's fields are not
 	/// in a shape Midnight reads.
 	pub registration: Option<RegistrationDatum>,
+	/// The node's reward address and fixed cost, which read even when its keys do not;
+	/// `None` for a fixed cost above `u128`.
+	pub terms: Option<PoolTerms>,
 }
 
 /// Why on-chain data at the NIGHT registration set is not what the contract
@@ -235,6 +238,7 @@ fn decode_registration(fields: &[PlutusData]) -> Result<Node, RegistrationDecode
 		return Err(RegistrationDecodeError::NegativeFixedCost(fixed_cost));
 	}
 	let fixed_cost = fixed_cost.parse::<u128>().ok();
+	let terms = fixed_cost.map(|fixed_cost| PoolTerms { reward_address, fixed_cost });
 
 	let registration =
 		registrant_fields(&crch, &bytes(&fields[6], "crch_signature")?, &fields[7], &fields[8])
@@ -251,7 +255,7 @@ fn decode_registration(fields: &[PlutusData]) -> Result<Node, RegistrationDecode
 				})
 			});
 
-	Ok(Node::Active(Box::new(ActiveNode { pool_id, crch, registration })))
+	Ok(Node::Active(Box::new(ActiveNode { pool_id, crch, registration, terms })))
 }
 
 /// The fields the validator leaves to the registrant, or `None` when they are
@@ -499,6 +503,7 @@ mod tests {
 			Ok(Node::Active(Box::new(ActiveNode {
 				pool_id: datum.pool_id,
 				crch: datum.cross_chain_pub_key.0.to_vec(),
+				terms: Some(datum.terms()),
 				registration: Some(datum),
 			})))
 		);

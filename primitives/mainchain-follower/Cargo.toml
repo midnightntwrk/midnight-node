@@ -10,6 +10,7 @@ parity-scale-codec.workspace = true
 midnight-primitives-candidate-registrations.workspace = true
 midnight-primitives-cnight-observation.workspace = true
 midnight-primitives-night-staking.workspace = true
+midnight-primitives-snapshot.workspace = true
 midnight-primitives-federated-authority-observation.workspace = true
 async-trait = { workspace = true, optional = true }
 sidechain-domain.workspace = true
@@ -49,6 +50,7 @@ std = [
     "midnight-primitives-federated-authority-observation/std",
     "midnight-primitives-cnight-observation/std",
     "midnight-primitives-night-staking/std",
+    "midnight-primitives-snapshot/std",
     "async-trait",
     "sp-inherents/std",
     "sp-api/std",
