@@ -8438,6 +8438,7 @@ dependencies = [
  "pallet-cnight-observation-mock",
  "pallet-midnight",
  "pallet-midnight-rpc",
+ "pallet-night-staking",
  "pallet-session-validator-management-rpc",
  "pallet-sidechain-rpc",
  "pallet-staking",
