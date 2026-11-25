@@ -90,7 +90,7 @@ services:
     environment:
       # Cardano's permissioned candidates: the first four of the chain spec's (nodes 1-4).
       # Node 5 starts the chain as permissioned, then holds its seat as a registered pool.
-      - CARDANO_PERMISSIONED_CANDIDATES=4
+      - CARDANO_PERMISSIONED_CANDIDATES=3
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -651,6 +651,8 @@ services:
         condition: service_completed_successfully
       init-night-registration:
         condition: service_completed_successfully
+      init-night-staking:
+        condition: service_completed_successfully
       mint-cnight-supply:
         condition: service_completed_successfully
     security_opt:
@@ -744,10 +746,36 @@ services:
       - LANG=C.UTF-8
       # The permissioned candidates on Cardano (CARDANO_PERMISSIONED_CANDIDATES of
       # contract-compiler), whose crch Init reserves.
-      - NIGHT_RESERVED_NODES=midnight-node-1 midnight-node-2 midnight-node-3 midnight-node-4
+      - NIGHT_RESERVED_NODES=midnight-node-1 midnight-node-2 midnight-node-3
     entrypoint: ["/bin/bash", "/init-night-registration.sh"]
 
-  # Signs the local pool's (node 5) NIGHT registration with its node's keys, once the chain
+  # Deploys NIGHT staking (night_staking): registers its stake credential, which every lock
+  # transaction withdraws from. After init-night-registration and before
+  # mint-cnight-supply, which spend UTxOs of the same wallet.
+  init-night-staking:
+    container_name: init-night-staking
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      init-night-registration:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/init-night-staking/init-night-staking.sh:/init-night-staking.sh
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+    entrypoint: ["/bin/bash", "/init-night-staking.sh"]
+
+  # Signs the local pools' (nodes 4 and 5) NIGHT registrations with their nodes' keys, once the chain
   # has started and its genesis hash, which the signatures name, is known.
   sign-night-registrations:
     container_name: sign-night-registrations
@@ -766,11 +794,11 @@ services:
       - ./configurations/midnight-nodes:/pools:ro
       - ./configurations/init-night-registration:/scripts:ro
     environment:
-      - NIGHT_REGISTRATION_POOLS=midnight-node-5
+      - NIGHT_REGISTRATION_POOLS=midnight-node-4 midnight-node-5
     entrypoint: ["/bin/bash", "/scripts/sign-night-registrations.sh"]
     restart: "no"
 
-  # Registers the local pool (node 5) in the NIGHT registration set, one Create, once the
+  # Registers the local pools (nodes 4 and 5) in the NIGHT registration set, one Create each, once the
   # chain has started with its permissioned candidates.
   register-night-candidates:
     container_name: register-night-candidates
@@ -796,7 +824,7 @@ services:
     environment:
       - CARDANO_NODE_SOCKET_PATH=/data/node.socket
       - LANG=C.UTF-8
-      - NIGHT_REGISTRATION_POOLS=midnight-node-5
+      - NIGHT_REGISTRATION_POOLS=midnight-node-4 midnight-node-5
     entrypoint: ["/bin/bash", "/scripts/register-night-candidates.sh"]
     restart: "no"
 
@@ -810,6 +838,8 @@ services:
       contract-compiler:
         condition: service_completed_successfully
       init-night-registration:
+        condition: service_completed_successfully
+      init-night-staking:
         condition: service_completed_successfully
     security_opt:
       - no-new-privileges:true

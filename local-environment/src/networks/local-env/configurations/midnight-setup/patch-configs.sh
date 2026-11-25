@@ -104,12 +104,17 @@ section "night_registrations_addresses.json"
 # The validator address of the NIGHT registration set that init-night-registration
 # deployed. The chain spec derives the Registration Token's policy from it, so this is
 # all the node needs to observe registrations.
+# init-night-staking deployed the delegation locks' script, which the node observes the
+# same way.
 NIGHT_REGISTRATION_ADDRESS=$(cat /runtime-values/night-registration-address)
+NIGHT_STAKING_ADDRESS=$(cat /runtime-values/night-staking-address)
 echo "Patching night_registrations_addresses.json with:"
 echo "  validator_address: $NIGHT_REGISTRATION_ADDRESS"
+echo "  staking_validator_address: $NIGHT_STAKING_ADDRESS"
 patch_json /res/local/night_registrations_addresses.json \
    --arg validator_addr "$NIGHT_REGISTRATION_ADDRESS" \
-   '.validator_address = $validator_addr'
+   --arg staking_addr "$NIGHT_STAKING_ADDRESS" \
+   '.validator_address = $validator_addr | .staking_validator_address = $staking_addr'
 echo "Patched night_registrations_addresses.json:"
 cat /res/local/night_registrations_addresses.json
 

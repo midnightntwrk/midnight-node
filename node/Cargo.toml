@@ -117,6 +117,7 @@ pallet-system-parameters = { workspace = true, default-features = true }
 pallet-system-parameters-rpc = { workspace = true, default-features = true }
 pallet-throttle = { workspace = true, default-features = true }
 pallet-candidate-registrations = { workspace = true, default-features = true }
+pallet-night-staking = { workspace = true, default-features = true }
 pallet-cnight-observation = { workspace = true, default-features = true}
 pallet-cnight-observation-mock = { workspace = true, default-features = true}
 

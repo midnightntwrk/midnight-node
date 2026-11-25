@@ -261,6 +261,28 @@ fn candidate_registrations_genesis(
 	})
 }
 
+/// Where the node observes delegation locks: the `night_staking` script's address, from
+/// `night_registrations_addresses.json`. An empty address leaves observation off.
+/// Observation starts from the beginning of Cardano: no lock transaction precedes the
+/// script.
+#[cfg_attr(not(feature = "decentralization"), allow(dead_code))]
+fn night_staking_genesis(
+	validator_address: &str,
+) -> Result<pallet_night_staking::config::NightStakingGenesis, ChainSpecInitError> {
+	if !validator_address.is_empty() {
+		validate_enterprise_script_address(validator_address.as_bytes()).map_err(|e| {
+			ChainSpecInitError::ParseError(format!(
+				"night_registrations_addresses staking_validator_address {validator_address:?} \
+				 is invalid: {e}"
+			))
+		})?;
+	}
+	Ok(pallet_night_staking::config::NightStakingGenesis {
+		validator_address: validator_address.to_string(),
+		next_cardano_position: Default::default(),
+	})
+}
+
 pub fn chain_config<T: MidnightNetwork>(genesis: T) -> Result<ChainSpec, ChainSpecInitError> {
 	let chain_spec_builder = ChainSpec::builder(runtime_wasm(), Default::default())
 		.with_name(genesis.name())
@@ -301,6 +323,9 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 	let candidate_registrations_genesis = candidate_registrations_genesis(
 		&genesis.night_registrations_addresses().validator_address,
 	)?;
+	#[cfg(feature = "decentralization")]
+	let night_staking_genesis =
+		night_staking_genesis(&genesis.night_registrations_addresses().staking_validator_address)?;
 
 	let config = RuntimeGenesisConfig {
 		system: Default::default(),
@@ -342,10 +367,11 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 			config: candidate_registrations_genesis,
 			_marker: Default::default(),
 		},
-		// Observation stays off until the `night_staking` script is deployed and its
-		// address is configured.
 		#[cfg(feature = "decentralization")]
-		night_staking: Default::default(),
+		night_staking: midnight_node_runtime::NightStakingConfig {
+			config: night_staking_genesis,
+			_marker: Default::default(),
+		},
 		c_night_observation: CNightObservationConfig {
 			config: cnight_genesis,
 			_marker: Default::default(),
@@ -545,6 +571,22 @@ mod tests {
 	}
 
 	#[test]
+	fn a_staking_address_configures_lock_observation_and_a_bad_one_is_rejected() {
+		let genesis = night_staking_genesis(SCRIPT_ADDRESS).unwrap_or_else(|e| panic!("{e}"));
+		assert_eq!(genesis.validator_address, SCRIPT_ADDRESS);
+		assert!(
+			night_staking_genesis("")
+				.unwrap_or_else(|e| panic!("{e}"))
+				.validator_address
+				.is_empty()
+		);
+		assert!(matches!(
+			night_staking_genesis(KEY_HASH_ADDRESS),
+			Err(ChainSpecInitError::ParseError(_))
+		));
+	}
+
+	#[test]
 	fn every_network_configures_a_usable_validator_address() {
 		let res = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../res");
 		let mut checked = 0;
@@ -562,6 +604,8 @@ mod tests {
 				serde_json::from_str(&config_str).unwrap();
 
 			candidate_registrations_genesis(&config.validator_address)
+				.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+			night_staking_genesis(&config.staking_validator_address)
 				.unwrap_or_else(|e| panic!("{}: {e}", path.display()));
 			checked += 1;
 		}

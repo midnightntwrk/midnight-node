@@ -134,6 +134,12 @@ pub struct NightRegistrationsAddresses {
 	/// one script, so this address also determines the policy id: the script
 	/// hash in its payment credential.
 	pub validator_address: String,
+	/// Bech32 enterprise script address of the `night_staking` script delegation locks
+	/// sit at. Empty or absent while it is not deployed, which leaves lock observation
+	/// off. The script is also the lock token's policy and the stake credential lock
+	/// transactions withdraw from.
+	#[serde(default)]
+	pub staking_validator_address: String,
 }
 
 /// Config loaded from `permissioned-candidates-config.json` (or `permissioned-candidates-addresses.json`)

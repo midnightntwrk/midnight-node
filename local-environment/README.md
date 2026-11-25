@@ -315,7 +315,7 @@ chain epochs.
 #### Startup phases
 
 `docker compose up` brings the stack up in dependency order: the one-shot jobs
-(`contract-compiler` → `init-night-registration` → `mint-cnight-supply` →
+(`contract-compiler` → `init-night-registration` → `init-night-staking` → `mint-cnight-supply` →
 `midnight-setup-configs` → `midnight-setup-genesis` → `midnight-setup` →
 `init-mnight-faucet`, `sign-night-registrations` → `register-night-candidates`) each run to
 completion (`exit 0`) before the next phase starts.
@@ -326,14 +326,24 @@ completion (`exit 0`) before the next phase starts.
 |     1 | `ogmios`, `kupo`, `db-sync`           | Cardano API + chain indexing                                                                                                |
 |     2 | `contract-compiler`                   | compile + deploy the Aiken governance contracts                                                                             |
 |   2.5 | `init-night-registration`             | deploy the NIGHT registration set (`night_registration`): register its stake credential, `Init` the set                    |
+|   2.6 | `init-night-staking`                  | deploy NIGHT staking (`night_staking`): register its stake credential, which every lock transaction withdraws from        |
 |     3 | `mint-cnight-supply`                  | mint the cNIGHT supply → Reserve / ICS / faucet pools, then send the c2m bridge transfer funding wallet `0x..01` (1B NIGHT) |
 |     4 | `midnight-setup-configs`              | patch `res/local/*` with the deployed addresses, policy ids and UTxOs (bridge checkpoint + pre-approved faucet tx)          |
 |     5 | `midnight-setup-genesis`              | build the genesis ledger state with `${TOOLKIT_IMAGE}` into `/shared/genesis`                                               |
 |     6 | `midnight-setup`                      | build the chainspec from the patched configs + that genesis, then wait for the D-parameter                                  |
 |     7 | `midnight-node-1` … `midnight-node-6` | nodes 1–5: validators; produce + finalize blocks. node 6: non-validator archive follower                                    |
 |     8 | `init-mnight-faucet`                  | claim the bridged NIGHT + DUST-register wallet `0x..01`                                                                     |
-|     8 | `sign-night-registrations`            | sign node 5's NIGHT registration with its node's keys (`midnight-node night-registration-signatures`)                       |
-|     9 | `register-night-candidates`           | register node 5's pool in the NIGHT registration set (one `Create`)                                                        |
+|     8 | `sign-night-registrations`            | sign nodes 4 and 5's NIGHT registrations with their nodes' keys (`midnight-node night-registration-signatures`)           |
+|     9 | `register-night-candidates`           | register node 4's and node 5's pools in the NIGHT registration set (one `Create` each)                                     |
+
+#### NIGHT staking
+
+`init-night-staking` deploys midnight-reserve-contracts' `night_staking`, the script holding
+delegation locks. `contract-compiler` builds it with the local `night_registration` hash and
+cNIGHT policy; it needs no initialization, only its stake credential registered.
+`midnight-setup-configs` writes its address to
+`res/local/night_registrations_addresses.json` as `staking_validator_address`, from which a node
+built with the `decentralization` feature observes locks.
 
 #### NIGHT registration set
 
@@ -343,11 +353,11 @@ from which the node derives the Registration Token's policy. `register-night-can
 registers the local pools with `configurations/init-night-registration/create-registration.sh`;
 `deregister-registration.sh` next to it deactivates one (`Deactivate`). Both run in
 `${CARDANO_IMAGE}`; their headers show the `docker run` invocation. `Init` reserves the
-`crch` of nodes 1–4, the permissioned candidates on Cardano. The chain spec starts the
+`crch` of nodes 1–3, the permissioned candidates on Cardano. The chain spec starts the
 chain with all five nodes of `res/local/permissioned-candidates-config.json`, but
-`contract-compiler` posts only the first `CARDANO_PERMISSIONED_CANDIDATES` (4) to Cardano, and
-the local D-parameter is 4 permissioned and 1 registered seat. Node 5 holds that seat as a
-registered pool once its registration is observed; until then the permissioned nodes fill it,
+`contract-compiler` posts only the first `CARDANO_PERMISSIONED_CANDIDATES` (3) to Cardano, and
+the local D-parameter is 3 permissioned and 2 registered seats. Nodes 4 and 5 hold those seats
+as registered pools once their registrations are observed; until then the permissioned nodes fill them,
 so the chain starts and finalizes without waiting for the registration.
 `sign-night-registrations` signs each registration with the node's own keys, read from its
 `seeds/` or `keystore/` (a missing BABE key falls back to AURA, a missing BEEFY key to the
