@@ -427,6 +427,7 @@ impl frame_system::Config for Runtime {
 			Runtime,
 			TechnicalCommitteeCollectiveInstance,
 		>,
+		migrations::DecentralizationMigrations,
 	);
 	type MultiBlockMigrator = MultiBlockMigrations;
 	type PreInherents = ();

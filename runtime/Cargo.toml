@@ -268,7 +268,7 @@ experimental = []
 # The pallet crates are always dependencies: `frame_support::runtime` expands every
 # pallet's parts through its crate before it applies the pallet's `#[cfg]`, so a crate
 # missing with the feature off makes the whole runtime vanish without an error.
-decentralization = []
+decentralization = ["pallet-system-parameters/decentralization"]
 
 [package.metadata.cargo-shear]
 ignored = ["serde"]
