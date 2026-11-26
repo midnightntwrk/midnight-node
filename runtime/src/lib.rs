@@ -1015,6 +1015,7 @@ impl pallet_snapshot::Config for Runtime {
 	type Candidates = candidate_registrations::RegisteredSnapshotCandidates;
 	type Locks = candidate_registrations::NightStakingSnapshotLocks;
 	type MaxLocksVisitedPerBlock = MaxLocksVisitedPerBlock;
+	type CnightWeight = candidate_registrations::SystemParametersCnightWeight;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
 	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
@@ -2152,6 +2153,10 @@ impl_runtime_apis! {
 			snapshot: sidechain_domain::McEpochNumber,
 		) -> Option<Vec<midnight_primitives_snapshot::SnapshotPool>> {
 			Snapshot::pool_stake(snapshot)
+		}
+
+		fn cnight_weight(snapshot: sidechain_domain::McEpochNumber) -> Option<(u64, u64)> {
+			Snapshot::cnight_weight(snapshot)
 		}
 
 		fn snapshot_locks(

@@ -37,6 +37,17 @@
 //! Each candidate's reward address and fixed cost are copied from the registrations pallet
 //! when its headers arrive, since that pallet keeps only a few epochs of history.
 //!
+//! ## `cnight_weight`
+//!
+//! Snapshot `S` takes the `cnight_weight` that was in storage at the start of the first block
+//! whose Cardano reference had reached the end of epoch `S - 4` (MIP rule 25), so a change
+//! counts from the next snapshot. Each block notes the weight at its start; when a block finds
+//! Cardano read through a newer epoch, the weight noted at the start of the block that got
+//! there is recorded under that epoch. Snapshot `S` takes the first record at or after epoch
+//! `S - 4`. A record serves the epochs a catch-up skipped, and a snapshot older than every
+//! record takes the oldest. The value is fixed into the snapshot with its headers, and the lock
+//! pass weighs each lock with it into the pool's virtual stake (rule 19).
+//!
 //! Nothing is removed yet: [`Pallet::prune_settled`] is a no-op until settlement exists.
 //!
 //! A block may carry both: Phase 1 of a newer snapshot while the rows of an older one are
@@ -88,6 +99,10 @@ pub trait SnapshotCandidates {
 
 	/// The latest snapshot whose registrations are complete, if any.
 	fn latest_complete() -> Option<McEpochNumber>;
+
+	/// The Cardano epoch of the last block whose registrations have all been read: how far
+	/// the chain's Cardano reference has got.
+	fn read_through() -> Option<McEpochNumber>;
 }
 
 /// The locks of each pool as they stood at a snapshot's snapshot point, as the NIGHT
@@ -116,8 +131,8 @@ pub mod pallet {
 	use crate::weights::WeightInfo;
 	use alloc::vec::Vec;
 	use midnight_primitives_snapshot::{
-		CandidateTerms, PoolStakeHeader, PoolStakeHeaders, PoolStatus, SnapshotLock, SnapshotPool,
-		StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
+		CandidateTerms, PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET,
+		SnapshotLock, SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
 	};
 	use sidechain_domain::UtxoId;
 
@@ -148,6 +163,10 @@ pub mod pallet {
 		/// How many lock entries the lock pass visits per block, counting or not.
 		#[pallet::constant]
 		type MaxLocksVisitedPerBlock: Get<u32>;
+
+		/// The current `cnight_weight` as (numerator, denominator), denominator above 0:
+		/// the lovelace of virtual stake per STAR of staked cNIGHT (MIP rule 25).
+		type CnightWeight: Get<(u64, u64)>;
 
 		/// How many candidates one snapshot may hold: Phase 1 carries them all in one
 		/// inherent.
@@ -324,6 +343,39 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type NextLocksSnapshot<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
+	/// Each pool's lock terms of virtual stake in each snapshot: the sum of
+	/// `floor(cNIGHT(L) × cnight_weight)` over its counting locks.
+	#[pallet::storage]
+	pub type PoolLockStake<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		Blake2_128Concat,
+		MainchainKeyHash,
+		u128,
+		ValueQuery,
+	>;
+
+	/// The `cnight_weight` each snapshot took, fixed with its headers.
+	#[pallet::storage]
+	pub type SnapshotCnightWeight<T: Config> =
+		StorageMap<_, Twox64Concat, McEpochNumber, (u64, u64), OptionQuery>;
+
+	/// `cnight_weight` as it was at the start of the first block that found Cardano read
+	/// through each epoch. Epochs a catch-up skipped have no record of their own.
+	#[pallet::storage]
+	pub type CnightWeightHistory<T: Config> =
+		StorageMap<_, Twox64Concat, McEpochNumber, (u64, u64), OptionQuery>;
+
+	/// The oldest and the newest epoch of [`CnightWeightHistory`].
+	#[pallet::storage]
+	pub type CnightWeightRecorded<T: Config> =
+		StorageValue<_, (McEpochNumber, McEpochNumber), OptionQuery>;
+
+	/// `cnight_weight` at the start of the current block, for the next block to record.
+	#[pallet::storage]
+	pub type CnightWeightAtBlockStart<T: Config> = StorageValue<_, (u64, u64), OptionQuery>;
+
 	/// Whether all of each snapshot's rows are in.
 	#[pallet::storage]
 	pub type StakeRowsComplete<T: Config> =
@@ -423,7 +475,10 @@ pub mod pallet {
 	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
 		fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
 			// Pre-account for the on_finalize write that clears the flag.
-			T::DbWeight::get().writes(1).saturating_add(Self::lock_pass_step())
+			T::DbWeight::get()
+				.writes(1)
+				.saturating_add(Self::record_cnight_weight())
+				.saturating_add(Self::lock_pass_step())
 		}
 
 		fn on_finalize(_n: BlockNumberFor<T>) {
@@ -579,6 +634,7 @@ pub mod pallet {
 
 		fn store_pool_stake(snapshot: McEpochNumber, pools: PoolStakeBatch<T>) {
 			let count = pools.len() as u32;
+			SnapshotCnightWeight::<T>::insert(snapshot, Self::cnight_weight_of(snapshot));
 			// The same candidates `checked_pool_stake` matched the headers against.
 			let candidates: alloc::collections::BTreeMap<_, _> =
 				T::Candidates::candidates(snapshot)
@@ -671,6 +727,18 @@ pub mod pallet {
 			};
 			let written = locks.len() as u64;
 			let cnight: u128 = locks.iter().map(|l| l.cnight).fold(0, u128::saturating_add);
+			// Fixed with the headers, which start the pass.
+			let (numerator, denominator) =
+				SnapshotCnightWeight::<T>::get(cursor.snapshot).unwrap_or((0, 1));
+			let lock_stake: u128 = locks
+				.iter()
+				.map(|l| {
+					l.cnight.saturating_mul(u128::from(numerator)) / u128::from(denominator.max(1))
+				})
+				.fold(0, u128::saturating_add);
+			PoolLockStake::<T>::mutate(cursor.snapshot, pool, |sum| {
+				*sum = sum.saturating_add(lock_stake)
+			});
 			for lock in locks {
 				SnapshotLocks::<T>::insert((cursor.snapshot, pool, lock.utxo), lock);
 			}
@@ -688,6 +756,50 @@ pub mod pallet {
 				CurrentLocks::<T>::put(cursor);
 			}
 			visited.saturating_add(db.writes(written.saturating_add(4)))
+		}
+
+		/// Records the weight noted at the start of the previous block under every epoch that
+		/// block's Cardano reading reached for the first time, then notes this block's. Runs
+		/// before the block's inherents, so a change made in a block counts only from the
+		/// next one.
+		fn record_cnight_weight() -> Weight {
+			let db = T::DbWeight::get();
+			if let (Some(read), Some(weight)) =
+				(T::Candidates::read_through(), CnightWeightAtBlockStart::<T>::get())
+			{
+				match CnightWeightRecorded::<T>::get() {
+					None => {
+						CnightWeightHistory::<T>::insert(read, weight);
+						CnightWeightRecorded::<T>::put((read, read));
+					},
+					Some((oldest, newest)) if read > newest => {
+						CnightWeightHistory::<T>::insert(read, weight);
+						CnightWeightRecorded::<T>::put((oldest, read));
+					},
+					Some(_) => {},
+				}
+			}
+			CnightWeightAtBlockStart::<T>::put(T::CnightWeight::get());
+			db.reads_writes(4, 3)
+		}
+
+		/// The `cnight_weight` snapshot `snapshot` takes: the first record at or after the
+		/// epoch whose end is its snapshot point, `snapshot - SNAPSHOT_POINT_EPOCH_OFFSET`; the oldest when every record
+		/// is newer; the current value when none is old enough yet, which a snapshot whose
+		/// registration point is final never meets.
+		pub(crate) fn cnight_weight_of(snapshot: McEpochNumber) -> (u64, u64) {
+			let Some((oldest, newest)) = CnightWeightRecorded::<T>::get() else {
+				return T::CnightWeight::get();
+			};
+			let target = snapshot.0.saturating_sub(SNAPSHOT_POINT_EPOCH_OFFSET).max(oldest.0);
+			(target..=newest.0)
+				.find_map(|epoch| CnightWeightHistory::<T>::get(McEpochNumber(epoch)))
+				.unwrap_or_else(T::CnightWeight::get)
+		}
+
+		/// The `cnight_weight` `snapshot` took, once its headers are in.
+		pub fn cnight_weight(snapshot: McEpochNumber) -> Option<(u64, u64)> {
+			SnapshotCnightWeight::<T>::get(snapshot)
 		}
 
 		/// Removes what no consumer of snapshots up to `settled` reads any more. A no-op
@@ -865,6 +977,14 @@ pub mod pallet {
 					},
 					terms: stake.terms,
 					cnight: locks_complete.then(|| PoolCnight::<T>::get(snapshot, pool_id)),
+					virtual_stake: locks_complete.then(|| {
+						if stake.status.is_registered() {
+							u128::from(stake.ada)
+								.saturating_add(PoolLockStake::<T>::get(snapshot, pool_id))
+						} else {
+							0
+						}
+					}),
 				})
 				.collect();
 			pools.sort_by_key(|p| p.header.pool_id);

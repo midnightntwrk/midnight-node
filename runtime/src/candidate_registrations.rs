@@ -106,12 +106,25 @@ impl pallet_snapshot::SnapshotCandidates for RegisteredSnapshotCandidates {
 		)
 	}
 
+	fn read_through() -> Option<sidechain_domain::McEpochNumber> {
+		pallet_candidate_registrations::ReadThroughEpoch::<crate::Runtime>::get()
+	}
+
 	fn latest_complete() -> Option<sidechain_domain::McEpochNumber> {
 		pallet_candidate_registrations::ReadThroughEpoch::<crate::Runtime>::get().map(|read| {
 			sidechain_domain::McEpochNumber(
 				read.0 + midnight_primitives_candidate_registrations::REGISTRATION_EPOCH_OFFSET,
 			)
 		})
+	}
+}
+
+/// The current `cnight_weight`, for `pallet_snapshot`.
+pub struct SystemParametersCnightWeight;
+
+impl frame_support::traits::Get<(u64, u64)> for SystemParametersCnightWeight {
+	fn get() -> (u64, u64) {
+		crate::SystemParameters::get_cnight_weight()
 	}
 }
 

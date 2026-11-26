@@ -19,16 +19,12 @@ use crate::SnapshotDataSource;
 use crate::data_source::metrics::start_sub_query_timer;
 use db_sync_sqlx::EpochNumber;
 use midnight_primitives_snapshot::{
-	PoolStakeHeader, PoolStakeHeaders, PoolStatus, STAKE_EPOCH_OFFSET, StakeCredential, StakeRow,
-	StakeRowsRequest,
+	PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET, STAKE_EPOCH_OFFSET,
+	StakeCredential, StakeRow, StakeRowsRequest,
 };
 use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber};
 use sqlx::{Pool, Postgres};
 use std::collections::BTreeMap;
-
-/// How many Cardano epochs before snapshot `S` the snapshot point's epoch ends: the
-/// certificate is read after the last block of `S - 4`.
-const CERTIFICATE_EPOCH_OFFSET: u32 = 4;
 
 observed_async_trait!(
 impl SnapshotDataSource for CandidatesDataSourceImpl {
@@ -186,7 +182,7 @@ pub(crate) async fn read_pool_stake(
 	}
 	let hashes: Vec<Vec<u8>> = pools.iter().map(|p| p.0.to_vec()).collect();
 	let stake_epoch = EpochNumber(snapshot.0.saturating_sub(STAKE_EPOCH_OFFSET));
-	let certificate_epoch = EpochNumber(snapshot.0.saturating_sub(CERTIFICATE_EPOCH_OFFSET));
+	let certificate_epoch = EpochNumber(snapshot.0.saturating_sub(SNAPSHOT_POINT_EPOCH_OFFSET));
 
 	let stake = sqlx::query_as::<_, PoolStakeSumRow>(
 		"SELECT pool_hash.hash_raw AS pool_hash,
@@ -281,7 +277,9 @@ pub(crate) fn assemble_pool_stake_headers(
 			.map_err(|o: Vec<u8>| format!("owner of {} bytes, not 28", o.len()))?;
 		owners.entry(row.update_id).or_default().push(owner);
 	}
-	let effective_by = i64::from(snapshot.0.saturating_sub(3));
+	// The epoch right after the snapshot point: a retirement in effect from its start had
+	// taken effect at the point.
+	let effective_by = i64::from(snapshot.0.saturating_sub(SNAPSHOT_POINT_EPOCH_OFFSET - 1));
 
 	let headers = pools
 		.iter()
