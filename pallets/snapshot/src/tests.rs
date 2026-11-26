@@ -534,3 +534,96 @@ mod cnight_weight {
 		});
 	}
 }
+
+mod selection {
+	use super::*;
+
+	/// Stores the headers of `snapshot` for pools 1 and 2 and runs its lock pass.
+	fn ready(snapshot: u32) {
+		set_registrations(Some(snapshot), &[1, 2]);
+		set_locks(snapshot, &[]);
+		assert_ok!(apply(PoolStakeHeaders {
+			snapshot: McEpochNumber(snapshot),
+			pools: vec![header_with(1, 1), header_with(2, 2)],
+		}));
+		run_lock_pass();
+	}
+
+	#[test]
+	fn a_snapshot_is_ready_once_its_headers_and_lock_pass_are_in() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			set_locks(11, &[]);
+			assert_ok!(apply(headers(12, &[1])));
+			assert!(!Snapshot::is_ready(McEpochNumber(12)), "the lock pass waits");
+			assert_eq!(Snapshot::selection_stake(McEpochNumber(12)), None);
+
+			set_locks(12, &[]);
+			run_lock_pass();
+			assert!(Snapshot::is_ready(McEpochNumber(12)));
+			System::assert_has_event(
+				crate::Event::SnapshotReady { snapshot: McEpochNumber(12) }.into(),
+			);
+		});
+	}
+
+	#[test]
+	fn selection_takes_the_newest_ready_snapshot_until_its_own_is_ready() {
+		new_test_ext().execute_with(|| {
+			ready(12);
+			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(11)), None, "none that old");
+			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(12)), Some(McEpochNumber(12)));
+			assert_eq!(
+				Snapshot::selection_snapshot(McEpochNumber(14)),
+				Some(McEpochNumber(12)),
+				"13 and 14 are not ready yet"
+			);
+
+			ready(13);
+			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(12)), Some(McEpochNumber(12)));
+			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(14)), Some(McEpochNumber(13)));
+		});
+	}
+
+	#[test]
+	fn retired_pools_and_pools_without_virtual_stake_are_left_out() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2, 3]);
+			set_locks(12, &[]);
+			let mut retired = header_with(2, 1);
+			retired.status = PoolStatus::PoolRetiredOnCardano;
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header_with(1, 1), retired, header_with(3, 0)],
+			}));
+			run_lock_pass();
+			assert_eq!(
+				Snapshot::selection_stake(McEpochNumber(12)),
+				Some((McEpochNumber(12), vec![(pool(1), 10)]))
+			);
+		});
+	}
+
+	#[test]
+	fn virtual_stake_above_u64_saturates() {
+		new_test_ext().execute_with(|| {
+			set_cnight_weight((u64::MAX, 1));
+			set_read_through(8);
+			System::set_block_number(2);
+			Snapshot::on_initialize(2);
+			System::set_block_number(3);
+			Snapshot::on_initialize(3);
+			set_registrations(Some(12), &[1]);
+			set_locks(12, &[(1, 0x11, 1_000)]);
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header_with(1, 1)],
+			}));
+			run_lock_pass();
+			assert_eq!(
+				Snapshot::selection_stake(McEpochNumber(12)),
+				Some((McEpochNumber(12), vec![(pool(1), u64::MAX)]))
+			);
+		});
+	}
+}

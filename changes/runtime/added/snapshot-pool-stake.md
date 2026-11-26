@@ -47,8 +47,15 @@ snapshot older than every record takes the oldest, and an epoch a catch-up skipp
 next record. The lock pass adds each lock's `floor(cNIGHT × cnight_weight)` to its pool, and
 each candidate's virtual stake is its ADA stake plus those terms (rule 19).
 
+Ready for selection: a snapshot is ready once its headers are in and its lock pass is
+done. `SnapshotApi::selection_candidates(E)` returns the registered candidates committee
+selection takes for Cardano epoch `E`: those of snapshot `E` once it is ready, or of the
+newest earlier ready snapshot until then, leaving out pools retired on Cardano and pools
+whose virtual stake is 0 (rule 24). Each comes with its keys from that snapshot's
+registration point and its virtual stake saturated to `u64`, selection's stake type.
+
 The headers and rows are stored per snapshot and pool and served by `SnapshotApi::pool_stake`
 and `SnapshotApi::stake_rows`, the locks by `SnapshotApi::snapshot_locks`, the weight by
 `SnapshotApi::cnight_weight`, and each candidate's virtual stake with its header; `SnapshotApi::next_pool_stake` and `next_stake_rows` tell the
-node what is due. Committee selection does not read virtual stake yet, and the snapshot record's
+node what is due. Committee selection does not read these candidates yet, and the snapshot record's
 `snapshot_id` is not computed yet, and nothing is pruned yet. Weights are placeholders until the pallet is benchmarked.
