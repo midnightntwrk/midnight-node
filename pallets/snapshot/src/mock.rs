@@ -110,6 +110,30 @@ pub fn set_locks(through: u32, locks: &[(u8, u8, u128)]) {
 	});
 }
 
+/// As [`set_locks`], each lock with its owner's and its reward address's byte:
+/// (pool, utxo, cNIGHT, owner, reward address).
+pub fn set_owned_locks(through: u32, locks: &[(u8, u8, u128, u8, u8)]) {
+	LOCKS.with(|l| {
+		*l.borrow_mut() = (
+			through,
+			locks
+				.iter()
+				.map(|(pool, utxo, cnight, owner, reward)| {
+					(
+						MainchainKeyHash([*pool; 28]),
+						SnapshotLock {
+							utxo: UtxoId::new([*utxo; 32], 0),
+							owner: StakeCredential::Key([*owner; 28]),
+							cnight: *cnight,
+							reward_address: [*reward; 32],
+						},
+					)
+				})
+				.collect(),
+		)
+	});
+}
+
 /// The terms every mock candidate has.
 pub fn terms(pool: &MainchainKeyHash) -> CandidateTerms {
 	CandidateTerms { reward_address: [pool.0[0]; 32], fixed_cost: u128::from(pool.0[0]) }

@@ -27,7 +27,6 @@ use midnight_primitives_candidate_registrations::{CardanoTxPosition, Registratio
 use serde::Deserialize;
 use sidechain_domain::*;
 use std::{
-	collections::BTreeMap,
 	error::Error,
 	sync::{Arc, Mutex},
 };
@@ -274,15 +273,6 @@ impl CandidateRegistrationsDataSource for CandidateDataSourceCached {
 					.await
 			},
 		}
-	}
-
-	async fn get_registered_candidate_stake(
-		&self,
-		epoch: McEpochNumber,
-		pool_ids: &[MainchainKeyHash],
-	) -> Result<BTreeMap<MainchainKeyHash, StakeDelegation>, Box<dyn std::error::Error + Send + Sync>>
-	{
-		self.inner.get_registered_candidate_stake(epoch, pool_ids).await
 	}
 }
 

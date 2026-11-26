@@ -48,6 +48,18 @@
 //! record takes the oldest. The value is fixed into the snapshot with its headers, and the lock
 //! pass weighs each lock with it into the pool's virtual stake (rule 19).
 //!
+//! ## Where ADA delegators' shares go
+//!
+//! An ADA delegation names no address, so a delegator's share of its pool's reward goes to the
+//! address its stake credential's locks name: the counting locks it owns that name the pool. With
+//! no such lock, or locks naming different addresses, the share goes to escrow under the
+//! credential (NIGHT block rewards MIP, Epoch reward split). The lock pass records, per snapshot,
+//! the address each owner's locks name per pool ([`DelegatorAddresses`]) and across all pools
+//! ([`OwnerAddresses`]); the latter decides where a credential's escrow is released to. The rows
+//! of a pool's certificate owners are its pledge, not delegators.
+//!
+//! [`Escrow`] holds the balances; settlement, which credits and releases them, does not exist yet.
+//!
 //! ## Ready for selection
 //!
 //! A snapshot is ready for committee selection once its headers are in and its lock pass is
@@ -138,8 +150,9 @@ pub mod pallet {
 	use crate::weights::WeightInfo;
 	use alloc::vec::Vec;
 	use midnight_primitives_snapshot::{
-		CandidateTerms, PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET,
-		SnapshotLock, SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
+		CandidateTerms, DelegatorPayee, DelegatorPayout, LockAddresses, PoolPayees,
+		PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET, SnapshotLock,
+		SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
 	};
 	use sidechain_domain::UtxoId;
 
@@ -362,6 +375,37 @@ pub mod pallet {
 		u128,
 		ValueQuery,
 	>;
+
+	/// The address the counting locks of each owner name per pool, in each snapshot: where an
+	/// ADA delegator's share goes when its stake credential is that owner.
+	#[pallet::storage]
+	pub type DelegatorAddresses<T: Config> = StorageNMap<
+		_,
+		(
+			NMapKey<Twox64Concat, McEpochNumber>,
+			NMapKey<Blake2_128Concat, MainchainKeyHash>,
+			NMapKey<Blake2_128Concat, StakeCredential>,
+		),
+		LockAddresses,
+		OptionQuery,
+	>;
+
+	/// The address the counting locks of each owner name across all pools, in each snapshot:
+	/// where the owner's escrow is released to.
+	#[pallet::storage]
+	pub type OwnerAddresses<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		Blake2_128Concat,
+		StakeCredential,
+		LockAddresses,
+		OptionQuery,
+	>;
+
+	/// The STAR held for each stake credential whose share had no address to go to.
+	#[pallet::storage]
+	pub type Escrow<T: Config> = StorageMap<_, Blake2_128Concat, StakeCredential, u128, ValueQuery>;
 
 	/// The `cnight_weight` each snapshot took, fixed with its headers.
 	#[pallet::storage]
@@ -767,6 +811,13 @@ pub mod pallet {
 				*sum = sum.saturating_add(lock_stake)
 			});
 			for lock in locks {
+				let address = lock.reward_address;
+				DelegatorAddresses::<T>::mutate((cursor.snapshot, pool, lock.owner), |seen| {
+					*seen = Some(merge_address(*seen, address))
+				});
+				OwnerAddresses::<T>::mutate(cursor.snapshot, lock.owner, |seen| {
+					*seen = Some(merge_address(*seen, address))
+				});
 				SnapshotLocks::<T>::insert((cursor.snapshot, pool, lock.utxo), lock);
 			}
 			PoolCnight::<T>::mutate(cursor.snapshot, pool, |sum| *sum = sum.saturating_add(cnight));
@@ -857,6 +908,69 @@ pub mod pallet {
 				.collect();
 			stakes.sort_by_key(|(pool_id, _)| *pool_id);
 			Some((snapshot, stakes))
+		}
+
+		/// The ADA delegators of `pool_id` in `snapshot`, each with where its share goes, and
+		/// the pool's pledge: the rows of its certificate owners, who are not paid as
+		/// delegators. `None` until the snapshot's rows and lock pass are both in.
+		pub fn pool_payees(
+			snapshot: McEpochNumber,
+			pool_id: MainchainKeyHash,
+		) -> Option<PoolPayees> {
+			if !LocksComplete::<T>::get(snapshot) {
+				return None;
+			}
+			let stake = PoolStakes::<T>::get(snapshot, pool_id)?;
+			let mut pledge: u64 = 0;
+			let mut delegators = Vec::new();
+			for (credential, lovelace) in Self::stake_rows(snapshot, pool_id)? {
+				if matches!(credential, StakeCredential::Key(hash) if stake.owners.contains(&hash))
+				{
+					pledge = pledge.saturating_add(lovelace);
+					continue;
+				}
+				let payout = match DelegatorAddresses::<T>::get((snapshot, pool_id, credential)) {
+					Some(LockAddresses::Single(address)) => DelegatorPayout::Address(address),
+					Some(LockAddresses::Conflict) | None => DelegatorPayout::Escrow,
+				};
+				delegators.push(DelegatorPayee { credential, lovelace, payout });
+			}
+			Some(PoolPayees { pledge, delegators })
+		}
+
+		/// The address the escrow of `credential` is released to with `snapshot`: the one all
+		/// of its counting locks there name, whatever their pool.
+		pub fn escrow_release_address(
+			snapshot: McEpochNumber,
+			credential: StakeCredential,
+		) -> Option<[u8; 32]> {
+			if !LocksComplete::<T>::get(snapshot) {
+				return None;
+			}
+			match OwnerAddresses::<T>::get(snapshot, credential)? {
+				LockAddresses::Single(address) => Some(address),
+				LockAddresses::Conflict => None,
+			}
+		}
+
+		/// Holds `amount` STAR in escrow under `credential`, for settlement to call when a
+		/// delegator's share has no address.
+		pub fn credit_escrow(credential: StakeCredential, amount: u128) {
+			Escrow::<T>::mutate(credential, |balance| *balance = balance.saturating_add(amount));
+		}
+
+		/// Takes the whole escrow of `credential`, with the address `snapshot` releases it to,
+		/// for settlement to pay; leaves it untouched when there is no address or nothing held.
+		pub fn release_escrow(
+			snapshot: McEpochNumber,
+			credential: StakeCredential,
+		) -> Option<([u8; 32], u128)> {
+			let address = Self::escrow_release_address(snapshot, credential)?;
+			let amount = Escrow::<T>::take(credential);
+			if amount == 0 {
+				return None;
+			}
+			Some((address, amount))
 		}
 
 		/// The `cnight_weight` `snapshot` took, once its headers are in.
@@ -1082,6 +1196,17 @@ pub mod pallet {
 					.flat_map(|i| StakeRows::<T>::get((snapshot, pool_id, i)).unwrap_or_default())
 					.collect(),
 			)
+		}
+	}
+
+	/// One more lock's address on top of what the owner's other locks named.
+	fn merge_address(seen: Option<LockAddresses>, address: [u8; 32]) -> LockAddresses {
+		match seen {
+			None => LockAddresses::Single(address),
+			Some(LockAddresses::Single(previous)) if previous == address => {
+				LockAddresses::Single(address)
+			},
+			Some(_) => LockAddresses::Conflict,
 		}
 	}
 }

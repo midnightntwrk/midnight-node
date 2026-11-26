@@ -627,3 +627,106 @@ mod selection {
 		});
 	}
 }
+
+mod payees {
+	use super::*;
+	use crate::Escrow;
+	use midnight_primitives_snapshot::{DelegatorPayee, DelegatorPayout};
+
+	fn key(byte: u8) -> StakeCredential {
+		StakeCredential::Key([byte; 28])
+	}
+
+	/// Snapshot 12: pool 1 has four delegators, keys 1 to 4, 10 lovelace each; key 1 is its
+	/// owner. Key 2 has one lock on pool 1 and one on pool 2, both naming 0xa0; key 3 has two
+	/// locks on pool 1 naming different addresses; key 4 has none.
+	fn snapshot_12() {
+		set_registrations(Some(12), &[1, 2]);
+		set_owned_locks(
+			12,
+			&[
+				(1, 0x11, 0, 2, 0xa0),
+				(2, 0x12, 0, 2, 0xa0),
+				(1, 0x13, 0, 3, 0xb0),
+				(1, 0x14, 0, 3, 0xb1),
+			],
+		);
+		assert_ok!(apply(PoolStakeHeaders {
+			snapshot: McEpochNumber(12),
+			pools: vec![header_with(1, 4), header_with(2, 0)],
+		}));
+		assert_ok!(apply_rows(page(12, vec![row(1, 1), row(1, 2), row(1, 3)])));
+		assert_ok!(apply_rows(page(12, vec![row(1, 4)])));
+		run_lock_pass();
+	}
+
+	#[test]
+	fn each_delegator_s_share_goes_to_its_locks_address_or_to_escrow() {
+		new_test_ext().execute_with(|| {
+			snapshot_12();
+			let payees = Snapshot::pool_payees(McEpochNumber(12), pool(1)).unwrap();
+			assert_eq!(payees.pledge, 10, "key 1 owns the pool: its row is the pledge");
+			assert_eq!(
+				payees.delegators,
+				vec![
+					DelegatorPayee {
+						credential: key(2),
+						lovelace: 10,
+						payout: DelegatorPayout::Address([0xa0; 32]),
+					},
+					DelegatorPayee {
+						credential: key(3),
+						lovelace: 10,
+						payout: DelegatorPayout::Escrow,
+					},
+					DelegatorPayee {
+						credential: key(4),
+						lovelace: 10,
+						payout: DelegatorPayout::Escrow,
+					},
+				]
+			);
+		});
+	}
+
+	#[test]
+	fn payees_are_known_only_once_rows_and_locks_are_in() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			set_locks(12, &[]);
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header_with(1, 1)],
+			}));
+			run_lock_pass();
+			assert_eq!(Snapshot::pool_payees(McEpochNumber(12), pool(1)), None, "rows pending");
+			assert_ok!(apply_rows(page(12, vec![row(1, 2)])));
+			assert!(Snapshot::pool_payees(McEpochNumber(12), pool(1)).is_some());
+		});
+	}
+
+	#[test]
+	fn escrow_is_released_to_the_one_address_all_of_its_locks_name() {
+		new_test_ext().execute_with(|| {
+			snapshot_12();
+			Snapshot::credit_escrow(key(2), 7);
+			Snapshot::credit_escrow(key(3), 5);
+			Snapshot::credit_escrow(key(4), 3);
+
+			assert_eq!(
+				Snapshot::release_escrow(McEpochNumber(12), key(2)),
+				Some(([0xa0; 32], 7)),
+				"both of its locks, on two pools, name 0xa0"
+			);
+			assert_eq!(Escrow::<Test>::get(key(2)), 0);
+			assert_eq!(
+				Snapshot::release_escrow(McEpochNumber(12), key(3)),
+				None,
+				"its locks disagree"
+			);
+			assert_eq!(Snapshot::release_escrow(McEpochNumber(12), key(4)), None, "it has no lock");
+			assert_eq!((Escrow::<Test>::get(key(3)), Escrow::<Test>::get(key(4))), (5, 3));
+			assert_eq!(Snapshot::release_escrow(McEpochNumber(12), key(2)), None, "nothing left");
+		});
+	}
+}

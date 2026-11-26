@@ -62,12 +62,6 @@ impl From<SqlxError> for Box<dyn std::error::Error + Send + Sync> {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
-pub(crate) struct StakePoolEntry {
-	pub pool_hash: [u8; 28],
-	pub stake: db_sync_sqlx::StakeDelegation,
-}
-
-#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
 pub(crate) struct TokenTxOutput {
 	pub origin_tx_hash: [u8; 32],
 	pub utxo_index: TxIndex,
@@ -328,30 +322,6 @@ pub(crate) async fn get_block_epoch(
 		.fetch_optional(pool)
 		.await?
 		.map(EpochNumber::from))
-}
-
-/// Returns the stake delegated to each of `pool_ids` in `epoch`.
-///
-/// Pools Cardano states no stake for are absent from the result rather than
-/// present with zero: the join against the registration set is an inner one,
-/// and a pool with no stake is not a candidate this epoch.
-pub(crate) async fn get_stake_distribution_for_pools(
-	pool: &Pool<Postgres>,
-	epoch: EpochNumber,
-	pool_ids: &[[u8; 28]],
-) -> Result<Vec<StakePoolEntry>, SqlxError> {
-	let pool_ids: Vec<&[u8]> = pool_ids.iter().map(|id| id.as_slice()).collect();
-	let sql = "
-        SELECT ph.hash_raw as pool_hash, SUM(es.amount) as stake
-        FROM epoch_stake es
-        INNER JOIN pool_hash ph ON es.pool_id = ph.id
-        WHERE es.epoch_no = $1 AND ph.hash_raw = ANY($2)
-        GROUP BY ph.hash_raw";
-	Ok(sqlx::query_as::<_, StakePoolEntry>(sql)
-		.bind(epoch)
-		.bind(pool_ids)
-		.fetch_all(pool)
-		.await?)
 }
 
 /// Returns the number of the newest Cardano block that cannot be rolled back,

@@ -13,8 +13,7 @@
 
 use crate::CandidateRegistrationsDataSource;
 use midnight_primitives_candidate_registrations::{CardanoTxPosition, RegistrationsObservation};
-use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber, StakeDelegation};
-use std::collections::BTreeMap;
+use sidechain_domain::McBlockHash;
 
 /// A Cardano with no registrations on it.
 #[derive(Clone, Debug, Default)]
@@ -40,14 +39,5 @@ impl CandidateRegistrationsDataSource for CandidateRegistrationsDataSourceMock {
 			next_position: start_position,
 			read_through_epoch: None,
 		})
-	}
-
-	async fn get_registered_candidate_stake(
-		&self,
-		_epoch: McEpochNumber,
-		_pool_ids: &[MainchainKeyHash],
-	) -> Result<BTreeMap<MainchainKeyHash, StakeDelegation>, Box<dyn std::error::Error + Send + Sync>>
-	{
-		Ok(BTreeMap::new())
 	}
 }

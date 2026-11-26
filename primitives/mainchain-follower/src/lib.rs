@@ -52,8 +52,7 @@ pub mod inherent_provider {
 	use midnight_primitives_federated_authority_observation::{
 		FederatedAuthorityData, FederatedAuthorityObservationConfig,
 	};
-	use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber, StakeDelegation};
-	use std::collections::BTreeMap;
+	use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber};
 
 	/// How one block's cNIGHT observation batch is bounded.
 	#[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,22 +170,6 @@ pub mod inherent_provider {
 			up_to_block: &McBlockHash,
 			limit: u32,
 		) -> Result<RegistrationsObservation, Box<dyn std::error::Error + Send + Sync>>;
-
-		/// Stake delegated to each of `pool_ids` in the settled epoch backing
-		/// `epoch`.
-		///
-		/// Pools Cardano states no stake for are absent from the result rather
-		/// than present with zero, because the join against the registration
-		/// set is an inner one: a pool with no stake keeps its registration and
-		/// is simply not selected this epoch.
-		async fn get_registered_candidate_stake(
-			&self,
-			epoch: McEpochNumber,
-			pool_ids: &[MainchainKeyHash],
-		) -> Result<
-			BTreeMap<MainchainKeyHash, StakeDelegation>,
-			Box<dyn std::error::Error + Send + Sync>,
-		>;
 	}
 
 	#[async_trait::async_trait]

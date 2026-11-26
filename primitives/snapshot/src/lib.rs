@@ -189,6 +189,71 @@ pub struct SnapshotPool {
 	pub virtual_stake: Option<u128>,
 }
 
+/// Which reward address a stake credential's locks in a snapshot name: one, or several that
+/// disagree.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum LockAddresses {
+	/// Every such lock names this address.
+	Single([u8; 32]),
+	/// They name different addresses, and no rule picks one.
+	Conflict,
+}
+
+/// Where an ADA delegator's share of a pool's reward goes (NIGHT block rewards MIP, Epoch
+/// reward split).
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum DelegatorPayout {
+	/// The address that every counting lock owned by the delegator's stake credential and
+	/// naming the pool names.
+	Address([u8; 32]),
+	/// Escrow under the stake credential: it owns no such lock, or its locks name different
+	/// addresses.
+	Escrow,
+}
+
+/// An ADA delegator of a pool in a snapshot and where its share goes.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+pub struct DelegatorPayee {
+	/// The delegating stake credential.
+	pub credential: StakeCredential,
+	/// Its stake, `s_i`, in lovelace.
+	pub lovelace: u64,
+	/// Where its share goes.
+	pub payout: DelegatorPayout,
+}
+
+/// The ADA side of a pool's payees in a snapshot. The rows of the pool's certificate owners
+/// are not delegators: their lovelace is the pool's pledge, the operator's own stake.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+pub struct PoolPayees {
+	/// `s_operator`: the lovelace of the rows of the pool's owners.
+	pub pledge: u64,
+	/// Every other row, ascending by credential.
+	pub delegators: Vec<DelegatorPayee>,
+}
+
 /// A registered candidate as committee selection takes it (MIP rule 24).
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct SelectionCandidate {
@@ -340,6 +405,22 @@ decl_runtime_apis! {
 		/// newest earlier ready snapshot until then. `None` while no snapshot that old or
 		/// older is ready.
 		fn selection_candidates(for_mc_epoch: McEpochNumber) -> Option<SelectionCandidates>;
+
+		/// The ADA delegators of `pool_id` in `snapshot` and where each one's share goes, and
+		/// the pool's pledge, or `None` until the snapshot's rows and lock pass are both in.
+		fn pool_payees(snapshot: McEpochNumber, pool_id: MainchainKeyHash) -> Option<PoolPayees>;
+
+		/// The address the escrow of `credential` is released to with `snapshot`: the one
+		/// that all of the credential's counting locks in the snapshot name, whatever their
+		/// pool. `None` when it owns none there, or they disagree, or the lock pass of the
+		/// snapshot is not done.
+		fn escrow_release_address(
+			snapshot: McEpochNumber,
+			credential: StakeCredential,
+		) -> Option<[u8; 32]>;
+
+		/// The STAR held in escrow under `credential`.
+		fn escrow_balance(credential: StakeCredential) -> u128;
 
 		/// The `cnight_weight` of `snapshot` as (numerator, denominator), or `None` while
 		/// its headers are not in.

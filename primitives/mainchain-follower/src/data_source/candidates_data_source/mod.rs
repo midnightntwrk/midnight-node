@@ -31,8 +31,7 @@ use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDa
 use registration_datum::{ActiveNode, Node, attributes_bytes, decode_node};
 use sidechain_domain::*;
 use sqlx::PgPool;
-use std::collections::{BTreeMap, HashMap};
-
+use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Mutex;
 
@@ -183,26 +182,6 @@ impl CandidateRegistrationsDataSource for CandidatesDataSourceImpl {
 		Ok(observation)
 	}
 
-	async fn get_registered_candidate_stake(
-		&self,
-		epoch: McEpochNumber,
-		pool_ids: &[MainchainKeyHash],
-	) -> Result<BTreeMap<MainchainKeyHash, StakeDelegation>, Box<dyn std::error::Error + Send + Sync>> {
-		if pool_ids.is_empty() {
-			return Ok(BTreeMap::new());
-		}
-		let epoch = EpochNumber::from(self.get_epoch_of_data_storage(epoch)?);
-		let hashes: Vec<[u8; 28]> = pool_ids.iter().map(|id| id.0).collect();
-
-		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "registrations_get_stake_distribution");
-		let entries = db_model::get_stake_distribution_for_pools(&self.pool, epoch, &hashes).await?;
-		drop(_sq_timer);
-
-		Ok(entries
-			.into_iter()
-			.map(|e| (MainchainKeyHash(e.pool_hash), StakeDelegation(e.stake.0)))
-			.collect())
-	}
 });
 
 /// The policy id of the Registration Token deposited at `validator_address`.
