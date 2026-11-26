@@ -12,13 +12,16 @@
 // limitations under the License.
 
 use crate::mock::*;
-use crate::{CurrentRows, Error, NextSnapshot, PoolStakeCount, StakeRowsComplete};
+use crate::{
+	CurrentLocks, CurrentRows, Error, LocksComplete, NextSnapshot, PoolStakeCount,
+	StakeRowsComplete,
+};
 use frame_support::{
 	assert_noop, assert_ok, inherent::ProvideInherent, pallet_prelude::*, traits::Hooks,
 };
 use midnight_primitives_snapshot::{
-	INHERENT_IDENTIFIER, InherentError, PoolStakeHeader, PoolStakeHeaders, SnapshotObservation,
-	StakeCredential, StakeRow, StakeRowsPage,
+	INHERENT_IDENTIFIER, InherentError, PoolStakeHeader, PoolStakeHeaders, PoolStatus,
+	SnapshotObservation, StakeCredential, StakeRow, StakeRowsPage,
 };
 use sidechain_domain::{MainchainKeyHash, McEpochNumber};
 
@@ -32,7 +35,7 @@ fn header_with(byte: u8, delegators: u32) -> PoolStakeHeader {
 		pool_id: pool(byte),
 		ada: 10 * u64::from(delegators),
 		delegator_count: delegators,
-		retired: false,
+		status: PoolStatus::Registered,
 		margin: (1, 10),
 		owners: vec![[byte; 28]],
 	}
@@ -151,10 +154,12 @@ mod phase_1 {
 		new_test_ext().execute_with(|| {
 			set_registrations(Some(12), &[3, 1, 2]);
 			assert_ok!(apply(headers(12, &[1, 2, 3])));
-			assert_eq!(
-				Snapshot::pool_stake(McEpochNumber(12)),
-				Some(headers(12, &[1, 2, 3]).pools)
-			);
+			let stored: Vec<PoolStakeHeader> = Snapshot::pool_stake(McEpochNumber(12))
+				.unwrap()
+				.into_iter()
+				.map(|p| p.header)
+				.collect();
+			assert_eq!(stored, headers(12, &[1, 2, 3]).pools);
 		});
 	}
 }
@@ -314,6 +319,128 @@ mod inherent {
 			});
 			assert!(Snapshot::create_inherent(&wrong).is_none());
 			assert_eq!(Snapshot::is_inherent_required(&wrong), Ok(None));
+		});
+	}
+}
+
+mod candidates {
+	use super::*;
+
+	#[test]
+	fn a_pool_retired_on_cardano_gets_no_rows_and_no_locks() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2]);
+			set_locks(12, &[(1, 0x10, 5), (2, 0x20, 7)]);
+			let mut retired = header_with(1, 2);
+			retired.status = PoolStatus::PoolRetiredOnCardano;
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![retired, header_with(2, 1)],
+			}));
+
+			assert_eq!(Snapshot::next_stake_rows().unwrap().pools, vec![pool(2)]);
+			run_lock_pass();
+			assert_eq!(Snapshot::snapshot_locks(McEpochNumber(12), pool(1)), Some(vec![]));
+			let stored = Snapshot::pool_stake(McEpochNumber(12)).unwrap();
+			assert_eq!(stored[0].header.status, PoolStatus::PoolRetiredOnCardano);
+			assert_eq!((stored[0].cnight, stored[1].cnight), (Some(0), Some(7)));
+		});
+	}
+
+	#[test]
+	fn each_candidate_keeps_the_terms_the_registrations_gave_it() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2]);
+			assert_ok!(apply(headers(12, &[1, 2])));
+			let stored = Snapshot::pool_stake(McEpochNumber(12)).unwrap();
+			assert_eq!(stored[0].terms, terms(&pool(1)));
+			assert_eq!(stored[1].terms, terms(&pool(2)));
+
+			// They stay, whatever the registrations say later.
+			set_registrations(Some(12), &[]);
+			assert_eq!(Snapshot::pool_stake(McEpochNumber(12)).unwrap()[0].terms, terms(&pool(1)));
+		});
+	}
+}
+
+/// Runs the lock pass block by block until it has nothing left to do.
+fn run_lock_pass() {
+	for _ in 0..20 {
+		if CurrentLocks::<Test>::get().is_none() {
+			return;
+		}
+		System::set_block_number(System::block_number() + 1);
+		Snapshot::on_initialize(System::block_number());
+	}
+	panic!("the lock pass did not finish");
+}
+
+mod lock_pass {
+	use super::*;
+
+	fn utxos(snapshot: u32, byte: u8) -> Option<Vec<u8>> {
+		Snapshot::snapshot_locks(McEpochNumber(snapshot), pool(byte))
+			.map(|locks| locks.into_iter().map(|l| l.utxo.tx_hash.0[0]).collect())
+	}
+
+	#[test]
+	fn walks_every_candidate_s_locks_in_bounded_pages() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2]);
+			// Pool 1 has three locks: two pages of at most two.
+			set_locks(12, &[(1, 0x13, 3), (1, 0x11, 1), (1, 0x12, 2), (2, 0x21, 10)]);
+			assert_ok!(apply(headers(12, &[1, 2])));
+			assert_eq!(utxos(12, 1), None, "not until the pass is done");
+
+			run_lock_pass();
+			assert!(LocksComplete::<Test>::get(McEpochNumber(12)));
+			assert_eq!(utxos(12, 1), Some(vec![0x11, 0x12, 0x13]));
+			assert_eq!(utxos(12, 2), Some(vec![0x21]));
+			let stored = Snapshot::pool_stake(McEpochNumber(12)).unwrap();
+			assert_eq!((stored[0].cnight, stored[1].cnight), (Some(6), Some(10)));
+		});
+	}
+
+	#[test]
+	fn waits_until_lock_events_are_read_through_the_snapshot_point() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			set_locks(11, &[(1, 0x11, 1)]);
+			assert_ok!(apply(headers(12, &[1])));
+			for _ in 0..3 {
+				System::set_block_number(System::block_number() + 1);
+				Snapshot::on_initialize(System::block_number());
+			}
+			assert!(!LocksComplete::<Test>::get(McEpochNumber(12)));
+
+			set_locks(12, &[(1, 0x11, 1)]);
+			run_lock_pass();
+			assert_eq!(utxos(12, 1), Some(vec![0x11]));
+		});
+	}
+
+	#[test]
+	fn locks_count_only_for_a_pool_with_an_active_node_at_the_snapshot_point() {
+		new_test_ext().execute_with(|| {
+			set_registrations_with(Some(12), &[(1, false), (2, true)]);
+			set_locks(12, &[(1, 0x11, 1), (2, 0x21, 2)]);
+			assert_ok!(apply(headers(12, &[1, 2])));
+			run_lock_pass();
+			assert_eq!(utxos(12, 1), Some(vec![]));
+			assert_eq!(utxos(12, 2), Some(vec![0x21]));
+		});
+	}
+
+	#[test]
+	fn snapshots_are_walked_in_order() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(13), &[1]);
+			set_locks(13, &[(1, 0x11, 1)]);
+			assert_ok!(apply(headers(12, &[1])));
+			assert_ok!(apply(headers(13, &[1])));
+			run_lock_pass();
+			assert!(LocksComplete::<Test>::get(McEpochNumber(12)));
+			assert!(LocksComplete::<Test>::get(McEpochNumber(13)));
 		});
 	}
 }

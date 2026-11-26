@@ -12,6 +12,7 @@
 // limitations under the License.
 
 use super::*;
+use midnight_primitives_snapshot::PoolStatus;
 
 const MIGRATIONS: &str = "testdata/snapshot";
 
@@ -60,7 +61,7 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 				pool_id: pool(0xa0),
 				ada: 307,
 				delegator_count: 3,
-				retired: false,
+				status: PoolStatus::Registered,
 				margin: (1, 10),
 				owners: vec![[0x01; 28], [0x02; 28]],
 			},
@@ -68,7 +69,7 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 				pool_id: pool(0xb0),
 				ada: 50,
 				delegator_count: 1,
-				retired: true,
+				status: PoolStatus::PoolRetiredOnCardano,
 				margin: (1, 4),
 				owners: vec![],
 			},
@@ -76,7 +77,7 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 				pool_id: pool(0xc0),
 				ada: 0,
 				delegator_count: 0,
-				retired: false,
+				status: PoolStatus::Registered,
 				margin: (1, 100),
 				owners: vec![],
 			},
@@ -84,7 +85,7 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 				pool_id: pool(0xd0),
 				ada: 0,
 				delegator_count: 0,
-				retired: true,
+				status: PoolStatus::PoolRetiredOnCardano,
 				margin: (0, 1),
 				owners: vec![],
 			},

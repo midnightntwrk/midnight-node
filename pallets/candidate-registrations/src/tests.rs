@@ -2011,3 +2011,33 @@ fn check_inherent_rejects_a_misreported_epoch_read_through() {
 		);
 	});
 }
+
+#[test]
+fn a_pool_has_an_active_node_at_the_snapshot_point_from_registration_to_deactivation() {
+	// MIP rule 14: locks count for snapshot E only if the pool's node was active at the
+	// start of E - 3. An invalid state is still an active node on Cardano.
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(241);
+		let active_at = |snapshot| {
+			pallet::Pallet::<Test>::active_node_at_snapshot_point(
+				&operator.pool_id(),
+				McEpochNumber(snapshot),
+			)
+		};
+		assert_ok!(apply(vec![observed_in(
+			operator.register(),
+			CardanoTxPosition::new(100, 0),
+			McEpochNumber(10)
+		)]));
+		assert_ok!(apply(vec![observed_in(
+			inactive_deposit_of(&operator),
+			CardanoTxPosition::new(120, 0),
+			McEpochNumber(12)
+		)]));
+
+		assert!(!active_at(13), "registered after the start of 10");
+		assert!(active_at(14));
+		assert!(active_at(15), "deactivated after the start of 12");
+		assert!(!active_at(16));
+	});
+}

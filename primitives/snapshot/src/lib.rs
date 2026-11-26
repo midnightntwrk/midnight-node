@@ -36,7 +36,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
-use sidechain_domain::{MainchainKeyHash, McEpochNumber};
+use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
 use sp_api::decl_runtime_apis;
 
 /// Inherent carrying one block's snapshot observation: Phase 1 headers, Phase 2 rows, or
@@ -56,6 +56,9 @@ pub const DEFAULT_MAX_POOLS_PER_SNAPSHOT: u32 = 4_000;
 /// than the hundreds of thousands of rows a snapshot of mainnet's candidates needs.
 pub const DEFAULT_MAX_STAKE_ROWS_PER_BLOCK: u32 = 2_000;
 
+/// Default bound on the lock entries the lock pass visits per block, counting or not.
+pub const DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK: u32 = 1_000;
+
 /// Default bound on a certificate's owners. The ledger sets none; this one is far above
 /// what pools declare.
 pub const DEFAULT_MAX_OWNERS_PER_POOL: u32 = 64;
@@ -71,14 +74,105 @@ pub struct PoolStakeHeader {
 	/// How many stake credentials that distribution delegates to the pool: how many rows
 	/// Phase 2 carries for it.
 	pub delegator_count: u32,
-	/// Whether Cardano no longer held the pool as registered at the snapshot point: a
-	/// retirement certificate announced by then took effect by the start of `S - 3`.
-	pub retired: bool,
+	/// Whether Cardano held the pool as registered at the snapshot point (MIP rule 18).
+	pub status: PoolStatus,
 	/// The margin of the pool's certificate at the snapshot point, as a reduced fraction,
 	/// numerator then denominator.
 	pub margin: (u64, u64),
 	/// The owners of that certificate, stake key hashes, ascending.
 	pub owners: Vec<[u8; 28]>,
+}
+
+/// Whether Cardano held a registered candidate as a registered pool at the snapshot point.
+///
+/// A pool Cardano did not hold keeps its header, which consensus checked, but is not a
+/// registered candidate of the snapshot (MIP rule 18): it gets no stake rows, no locks and
+/// no seat. Its NIGHT registration is untouched; Cardano may hold the pool again later.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum PoolStatus {
+	/// Cardano held the pool as registered.
+	Registered,
+	/// Cardano did not: a retirement announced by the snapshot point took effect by the
+	/// start of `S - 3`, or no certificate registered the pool by then.
+	PoolRetiredOnCardano,
+}
+
+impl PoolStatus {
+	/// Whether the pool is a registered candidate of the snapshot.
+	pub fn is_registered(self) -> bool {
+		self == Self::Registered
+	}
+}
+
+/// A candidate's reward terms in a snapshot: those its registration held at the snapshot
+/// point, or its node's `Create`'s (MIP rule 18).
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct CandidateTerms {
+	/// The Midnight address that claims the pool's rewards.
+	pub reward_address: [u8; 32],
+	/// STAR per Cardano epoch the pool takes before its margin.
+	pub fixed_cost: u128,
+}
+
+/// What the runtime holds of a candidate of a snapshot when its headers arrive.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+pub struct SnapshotCandidate {
+	/// The pool.
+	pub pool_id: MainchainKeyHash,
+	/// Its reward terms.
+	pub terms: CandidateTerms,
+	/// Whether the NIGHT registration set held an active node for the pool at the
+	/// snapshot point. Only then do locks naming it count (MIP rule 14).
+	pub active_at_snapshot_point: bool,
+}
+
+/// A lock that counts for a snapshot (MIP rules 14 and 23, `locks`).
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen)]
+pub struct SnapshotLock {
+	/// The lock's UTXO.
+	pub utxo: UtxoId,
+	/// The lock's owner, a key or a script, encoded as a stake credential is.
+	pub owner: StakeCredential,
+	/// Its cNIGHT, in STAR.
+	pub cnight: u128,
+	/// The Midnight address its datum names.
+	pub reward_address: [u8; 32],
+}
+
+/// A candidate of a snapshot as the runtime holds it: Phase 1's header, the reward terms,
+/// and the cNIGHT the lock pass found.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+pub struct SnapshotPool {
+	/// Phase 1's header.
+	pub header: PoolStakeHeader,
+	/// The pool's reward terms.
+	pub terms: CandidateTerms,
+	/// The sum of the cNIGHT of the locks that count and name the pool, once the lock pass
+	/// has walked it; 0 for a pool not registered on Cardano or without an active node at
+	/// the snapshot point.
+	pub cnight: Option<u128>,
 }
 
 /// Everything Phase 1 hands to the runtime for one snapshot.
@@ -193,9 +287,16 @@ decl_runtime_apis! {
 		/// How many pools Phase 1 may carry, and how many owners each.
 		fn pool_stake_bounds() -> (u32, u32);
 
-		/// The pool stake headers of `snapshot`, ascending by pool, or `None` while the
-		/// runtime does not have them.
-		fn pool_stake(snapshot: McEpochNumber) -> Option<Vec<PoolStakeHeader>>;
+		/// The candidates of `snapshot`, ascending by pool, or `None` while the runtime
+		/// does not have their headers.
+		fn pool_stake(snapshot: McEpochNumber) -> Option<Vec<SnapshotPool>>;
+
+		/// The locks that count for `pool_id` in `snapshot`, ascending by UTXO, or `None`
+		/// until the lock pass has walked all of that snapshot's pools.
+		fn snapshot_locks(
+			snapshot: McEpochNumber,
+			pool_id: MainchainKeyHash,
+		) -> Option<Vec<SnapshotLock>>;
 
 		/// Where Phase 2 stands, or `None` while no snapshot's rows are due.
 		fn next_stake_rows() -> Option<StakeRowsRequest>;

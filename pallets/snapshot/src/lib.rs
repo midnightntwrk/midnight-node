@@ -25,6 +25,19 @@
 //! - **Phase 2**: the delegators' rows of those candidates, in pages that follow a cursor
 //!   (pool, then credential). Each pool's rows must number its header's delegator count
 //!   and add up to its ADA stake.
+//! - **Lock pass**: no inherent. Once a snapshot's headers are in, each block walks a
+//!   bounded number of the locks the NIGHT staking pallet holds, as of the snapshot point,
+//!   and fixes each candidate's counting locks and cNIGHT into the snapshot.
+//!
+//! A candidate Cardano did not hold as a registered pool at the snapshot point
+//! ([`PoolStatus::PoolRetiredOnCardano`]) keeps its checked header but is not a candidate
+//! of the snapshot: it gets no rows and no locks. Locks count only for a candidate the
+//! NIGHT registration set held an active node for at the snapshot point (MIP rule 14).
+//!
+//! Each candidate's reward address and fixed cost are copied from the registrations pallet
+//! when its headers arrive, since that pallet keeps only a few epochs of history.
+//!
+//! Nothing is removed yet: [`Pallet::prune_settled`] is a no-op until settlement exists.
 //!
 //! A block may carry both: Phase 1 of a newer snapshot while the rows of an older one are
 //! still coming in.
@@ -66,12 +79,33 @@ pub mod weights;
 
 /// The registered candidates of each snapshot, as the registrations pallet holds them.
 pub trait SnapshotCandidates {
-	/// The pools that are registered candidates of `snapshot` (MIP rule 18), or `None`
+	/// The pools active and valid at `snapshot`'s registration point (MIP rule 18), with
+	/// their terms and whether they had an active node at the snapshot point, or `None`
 	/// while its registrations are not complete.
-	fn candidates(snapshot: McEpochNumber) -> Option<alloc::vec::Vec<MainchainKeyHash>>;
+	fn candidates(
+		snapshot: McEpochNumber,
+	) -> Option<alloc::vec::Vec<midnight_primitives_snapshot::SnapshotCandidate>>;
 
 	/// The latest snapshot whose registrations are complete, if any.
 	fn latest_complete() -> Option<McEpochNumber>;
+}
+
+/// The locks of each pool as they stood at a snapshot's snapshot point, as the NIGHT
+/// staking pallet holds them.
+pub trait SnapshotLocksSource {
+	/// The locks naming `pool_id` unspent at `snapshot`'s snapshot point, in UTXO order
+	/// after `after`, visiting at most `max_visited` entries, with where the next page
+	/// starts; `None` while lock events have not been read through that point.
+	#[allow(clippy::type_complexity)]
+	fn locks(
+		snapshot: McEpochNumber,
+		pool_id: MainchainKeyHash,
+		after: Option<sidechain_domain::UtxoId>,
+		max_visited: u32,
+	) -> Option<(
+		alloc::vec::Vec<midnight_primitives_snapshot::SnapshotLock>,
+		Option<sidechain_domain::UtxoId>,
+	)>;
 }
 
 #[frame_support::pallet]
@@ -82,9 +116,10 @@ pub mod pallet {
 	use crate::weights::WeightInfo;
 	use alloc::vec::Vec;
 	use midnight_primitives_snapshot::{
-		PoolStakeHeader, PoolStakeHeaders, StakeCredential, StakeRow, StakeRowsPage,
-		StakeRowsRequest,
+		CandidateTerms, PoolStakeHeader, PoolStakeHeaders, PoolStatus, SnapshotLock, SnapshotPool,
+		StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
 	};
+	use sidechain_domain::UtxoId;
 
 	/// One block's Phase 1 batch: every candidate of one snapshot.
 	pub type PoolStakeBatch<T> = BoundedVec<PoolStakeHeader, <T as Config>::MaxPoolsPerSnapshot>;
@@ -106,6 +141,13 @@ pub mod pallet {
 	pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> {
 		/// Who the registered candidates of a snapshot are.
 		type Candidates: SnapshotCandidates;
+
+		/// The locks of each pool as of a snapshot point.
+		type Locks: SnapshotLocksSource;
+
+		/// How many lock entries the lock pass visits per block, counting or not.
+		#[pallet::constant]
+		type MaxLocksVisitedPerBlock: Get<u32>;
 
 		/// How many candidates one snapshot may hold: Phase 1 carries them all in one
 		/// inherent.
@@ -134,12 +176,27 @@ pub mod pallet {
 		pub ada: u64,
 		/// How many stake credentials delegate to the pool.
 		pub delegator_count: u32,
-		/// Whether Cardano no longer held the pool as registered at the snapshot point.
-		pub retired: bool,
+		/// Whether Cardano held the pool as registered at the snapshot point.
+		pub status: PoolStatus,
 		/// The certificate's margin, numerator then denominator.
 		pub margin: (u64, u64),
 		/// The certificate's owners, ascending.
 		pub owners: BoundedVec<[u8; 28], MaxOwners>,
+		/// The pool's reward address and fixed cost in the snapshot.
+		pub terms: CandidateTerms,
+	}
+
+	/// Where the lock pass of one snapshot stands.
+	#[derive(
+		Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+	)]
+	pub struct LockCursor {
+		/// The snapshot.
+		pub snapshot: McEpochNumber,
+		/// The index, in [`LockPools`], of the pool whose locks come next.
+		pub pool_index: u32,
+		/// The UTXO the next page of that pool starts after.
+		pub after: Option<UtxoId>,
 	}
 
 	/// Where Phase 2 of one snapshot stands.
@@ -182,7 +239,8 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type NextSnapshot<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
-	/// Each snapshot's candidates that have delegators, ascending: the pools Phase 2 walks.
+	/// Each snapshot's registered candidates that have delegators, ascending: the pools
+	/// Phase 2 walks.
 	#[pallet::storage]
 	pub type RowsPools<T: Config> = StorageMap<
 		_,
@@ -217,6 +275,55 @@ pub mod pallet {
 		OptionQuery,
 	>;
 
+	/// Each snapshot's candidates whose locks count, ascending: registered on Cardano and
+	/// with an active NIGHT registration node at the snapshot point.
+	#[pallet::storage]
+	pub type LockPools<T: Config> = StorageMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		BoundedVec<MainchainKeyHash, T::MaxPoolsPerSnapshot>,
+		OptionQuery,
+	>;
+
+	/// The locks that count for each candidate of each snapshot.
+	#[pallet::storage]
+	pub type SnapshotLocks<T: Config> = StorageNMap<
+		_,
+		(
+			NMapKey<Twox64Concat, McEpochNumber>,
+			NMapKey<Blake2_128Concat, MainchainKeyHash>,
+			NMapKey<Identity, UtxoId>,
+		),
+		SnapshotLock,
+		OptionQuery,
+	>;
+
+	/// The sum of the cNIGHT of those locks, per candidate the lock pass has walked.
+	#[pallet::storage]
+	pub type PoolCnight<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		Blake2_128Concat,
+		MainchainKeyHash,
+		u128,
+		ValueQuery,
+	>;
+
+	/// Whether the lock pass has walked all of each snapshot's candidates.
+	#[pallet::storage]
+	pub type LocksComplete<T: Config> =
+		StorageMap<_, Twox64Concat, McEpochNumber, bool, ValueQuery>;
+
+	/// The lock pass's position, while some snapshot's locks are due.
+	#[pallet::storage]
+	pub type CurrentLocks<T: Config> = StorageValue<_, LockCursor, OptionQuery>;
+
+	/// The snapshot whose lock pass comes next once its headers are in, while none is due.
+	#[pallet::storage]
+	pub type NextLocksSnapshot<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
+
 	/// Whether all of each snapshot's rows are in.
 	#[pallet::storage]
 	pub type StakeRowsComplete<T: Config> =
@@ -245,6 +352,11 @@ pub mod pallet {
 		},
 		/// All of a snapshot's stake rows are in.
 		StakeRowsCompleted {
+			/// The snapshot.
+			snapshot: McEpochNumber,
+		},
+		/// The lock pass has walked all of a snapshot's candidates.
+		LocksCompleted {
 			/// The snapshot.
 			snapshot: McEpochNumber,
 		},
@@ -311,7 +423,7 @@ pub mod pallet {
 	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
 		fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
 			// Pre-account for the on_finalize write that clears the flag.
-			T::DbWeight::get().writes(1)
+			T::DbWeight::get().writes(1).saturating_add(Self::lock_pass_step())
 		}
 
 		fn on_finalize(_n: BlockNumberFor<T>) {
@@ -413,7 +525,8 @@ pub mod pallet {
 				Some(next) => next,
 				None => T::Candidates::latest_complete()?,
 			};
-			let mut candidates = T::Candidates::candidates(snapshot)?;
+			let mut candidates: Vec<MainchainKeyHash> =
+				T::Candidates::candidates(snapshot)?.into_iter().map(|c| c.pool_id).collect();
 			candidates.sort();
 			Some((snapshot, candidates))
 		}
@@ -438,9 +551,11 @@ pub mod pallet {
 				Some(next) if next != snapshot => return refuse("not the next snapshot"),
 				_ => {},
 			}
-			let Some(mut candidates) = T::Candidates::candidates(snapshot) else {
+			let Some(candidates) = T::Candidates::candidates(snapshot) else {
 				return refuse("its registrations are not complete");
 			};
+			let mut candidates: Vec<MainchainKeyHash> =
+				candidates.into_iter().map(|c| c.pool_id).collect();
 			candidates.sort();
 			if !pools.iter().map(|p| p.pool_id).eq(candidates.iter().copied()) {
 				return refuse("they do not name exactly its candidates, ascending");
@@ -464,9 +579,22 @@ pub mod pallet {
 
 		fn store_pool_stake(snapshot: McEpochNumber, pools: PoolStakeBatch<T>) {
 			let count = pools.len() as u32;
+			// The same candidates `checked_pool_stake` matched the headers against.
+			let candidates: alloc::collections::BTreeMap<_, _> =
+				T::Candidates::candidates(snapshot)
+					.unwrap_or_default()
+					.into_iter()
+					.map(|c| (c.pool_id, c))
+					.collect();
 			let mut with_rows = Vec::new();
+			let mut with_locks = Vec::new();
 			for header in pools {
-				if header.delegator_count > 0 {
+				let Some(candidate) = candidates.get(&header.pool_id) else { continue };
+				if header.status.is_registered() && candidate.active_at_snapshot_point {
+					with_locks.push(header.pool_id);
+				}
+				// A pool Cardano did not hold is not a candidate: its rows are not read.
+				if header.delegator_count > 0 && header.status.is_registered() {
 					with_rows.push(header.pool_id);
 				}
 				PoolStakes::<T>::insert(
@@ -475,25 +603,97 @@ pub mod pallet {
 					PoolStake {
 						ada: header.ada,
 						delegator_count: header.delegator_count,
-						retired: header.retired,
+						status: header.status,
 						margin: header.margin,
 						// Bounded by `checked_pool_stake`.
 						owners: BoundedVec::truncate_from(header.owners),
+						terms: candidate.terms,
 					},
 				);
 			}
+			LockPools::<T>::insert(snapshot, BoundedVec::truncate_from(with_locks));
 			// Ascending, as `checked_pool_stake` requires of the headers.
 			RowsPools::<T>::insert(snapshot, BoundedVec::truncate_from(with_rows));
 			PoolStakeCount::<T>::insert(snapshot, count);
 			NextSnapshot::<T>::put(McEpochNumber(snapshot.0.saturating_add(1)));
 			Self::deposit_event(Event::<T>::PoolStakeStored { snapshot, pools: count });
 
-			// Rows start with the first snapshot that has headers, then follow in order.
+			// Rows and locks start with the first snapshot that has headers, then follow in
+			// order.
 			if CurrentRows::<T>::get().is_none()
 				&& NextRowsSnapshot::<T>::get().is_none_or(|next| next == snapshot)
 			{
 				Self::start_rows(snapshot);
 			}
+			if CurrentLocks::<T>::get().is_none()
+				&& NextLocksSnapshot::<T>::get().is_none_or(|next| next == snapshot)
+			{
+				Self::start_locks(snapshot);
+			}
+		}
+
+		fn start_locks(snapshot: McEpochNumber) {
+			NextLocksSnapshot::<T>::kill();
+			CurrentLocks::<T>::put(LockCursor { snapshot, pool_index: 0, after: None });
+		}
+
+		fn complete_locks(snapshot: McEpochNumber) {
+			CurrentLocks::<T>::kill();
+			LocksComplete::<T>::insert(snapshot, true);
+			Self::deposit_event(Event::<T>::LocksCompleted { snapshot });
+			let next = McEpochNumber(snapshot.0.saturating_add(1));
+			if PoolStakeCount::<T>::contains_key(next) {
+				Self::start_locks(next);
+			} else {
+				NextLocksSnapshot::<T>::put(next);
+			}
+		}
+
+		/// One block's share of the lock pass: one page of one pool's locks, at most
+		/// `MaxLocksVisitedPerBlock` entries visited. Waits while lock events have not been
+		/// read through the snapshot point.
+		fn lock_pass_step() -> Weight {
+			let db = T::DbWeight::get();
+			let Some(mut cursor) = CurrentLocks::<T>::get() else {
+				return db.reads(1);
+			};
+			let pools = LockPools::<T>::get(cursor.snapshot).unwrap_or_default();
+			let Some(pool) = pools.get(cursor.pool_index as usize).copied() else {
+				Self::complete_locks(cursor.snapshot);
+				return db.reads_writes(3, 4);
+			};
+			let max_visited = T::MaxLocksVisitedPerBlock::get();
+			let visited = db.reads(u64::from(max_visited).saturating_add(3));
+			let Some((locks, next)) =
+				T::Locks::locks(cursor.snapshot, pool, cursor.after, max_visited)
+			else {
+				return visited;
+			};
+			let written = locks.len() as u64;
+			let cnight: u128 = locks.iter().map(|l| l.cnight).fold(0, u128::saturating_add);
+			for lock in locks {
+				SnapshotLocks::<T>::insert((cursor.snapshot, pool, lock.utxo), lock);
+			}
+			PoolCnight::<T>::mutate(cursor.snapshot, pool, |sum| *sum = sum.saturating_add(cnight));
+			match next {
+				Some(after) => cursor.after = Some(after),
+				None => {
+					cursor.pool_index += 1;
+					cursor.after = None;
+				},
+			}
+			if cursor.pool_index as usize >= pools.len() {
+				Self::complete_locks(cursor.snapshot);
+			} else {
+				CurrentLocks::<T>::put(cursor);
+			}
+			visited.saturating_add(db.writes(written.saturating_add(4)))
+		}
+
+		/// Removes what no consumer of snapshots up to `settled` reads any more. A no-op
+		/// until settlement exists: until then every snapshot is kept.
+		pub fn prune_settled(_settled: McEpochNumber) -> Weight {
+			Weight::zero()
 		}
 
 		/// Starts Phase 2 of `snapshot`, or completes it at once when no candidate has
@@ -648,21 +848,40 @@ pub mod pallet {
 			}
 		}
 
-		/// The pool stake headers of `snapshot`, ascending by pool, once stored.
-		pub fn pool_stake(snapshot: McEpochNumber) -> Option<Vec<PoolStakeHeader>> {
+		/// The candidates of `snapshot`, ascending by pool, once its headers are stored;
+		/// each one's cNIGHT once the lock pass has walked all of them.
+		pub fn pool_stake(snapshot: McEpochNumber) -> Option<Vec<SnapshotPool>> {
 			PoolStakeCount::<T>::get(snapshot)?;
-			let mut pools: Vec<PoolStakeHeader> = PoolStakes::<T>::iter_prefix(snapshot)
-				.map(|(pool_id, stake)| PoolStakeHeader {
-					pool_id,
-					ada: stake.ada,
-					delegator_count: stake.delegator_count,
-					retired: stake.retired,
-					margin: stake.margin,
-					owners: stake.owners.into_inner(),
+			let locks_complete = LocksComplete::<T>::get(snapshot);
+			let mut pools: Vec<SnapshotPool> = PoolStakes::<T>::iter_prefix(snapshot)
+				.map(|(pool_id, stake)| SnapshotPool {
+					header: PoolStakeHeader {
+						pool_id,
+						ada: stake.ada,
+						delegator_count: stake.delegator_count,
+						status: stake.status,
+						margin: stake.margin,
+						owners: stake.owners.into_inner(),
+					},
+					terms: stake.terms,
+					cnight: locks_complete.then(|| PoolCnight::<T>::get(snapshot, pool_id)),
 				})
 				.collect();
-			pools.sort_by_key(|p| p.pool_id);
+			pools.sort_by_key(|p| p.header.pool_id);
 			Some(pools)
+		}
+
+		/// The locks that count for `pool_id` in `snapshot`, ascending by UTXO, once the
+		/// lock pass has walked all of the snapshot's candidates.
+		pub fn snapshot_locks(
+			snapshot: McEpochNumber,
+			pool_id: MainchainKeyHash,
+		) -> Option<Vec<SnapshotLock>> {
+			if !LocksComplete::<T>::get(snapshot) {
+				return None;
+			}
+			PoolStakes::<T>::get(snapshot, pool_id)?;
+			Some(SnapshotLocks::<T>::iter_prefix_values((snapshot, pool_id)).collect())
 		}
 
 		/// The rows of `pool_id` in `snapshot`, ascending by credential, once all of the

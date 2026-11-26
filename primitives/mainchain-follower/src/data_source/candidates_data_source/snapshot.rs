@@ -19,7 +19,7 @@ use crate::SnapshotDataSource;
 use crate::data_source::metrics::start_sub_query_timer;
 use db_sync_sqlx::EpochNumber;
 use midnight_primitives_snapshot::{
-	PoolStakeHeader, PoolStakeHeaders, STAKE_EPOCH_OFFSET, StakeCredential, StakeRow,
+	PoolStakeHeader, PoolStakeHeaders, PoolStatus, STAKE_EPOCH_OFFSET, StakeCredential, StakeRow,
 	StakeRowsRequest,
 };
 use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber};
@@ -292,7 +292,7 @@ pub(crate) fn assemble_pool_stake_headers(
 					pool_id: *pool_id,
 					ada,
 					delegator_count,
-					retired: true,
+					status: PoolStatus::PoolRetiredOnCardano,
 					margin: (0, 1),
 					owners: Vec::new(),
 				});
@@ -309,7 +309,11 @@ pub(crate) fn assemble_pool_stake_headers(
 				pool_id: *pool_id,
 				ada,
 				delegator_count,
-				retired,
+				status: if retired {
+					PoolStatus::PoolRetiredOnCardano
+				} else {
+					PoolStatus::Registered
+				},
 				margin: parse_margin(&certificate.margin)?,
 				owners,
 			})

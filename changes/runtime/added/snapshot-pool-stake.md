@@ -1,6 +1,6 @@
 #runtime #node #decentralization #staking
 
-# Stake snapshot: each candidate's ADA stake, certificate and delegators
+# Stake snapshot: each candidate's ADA stake, certificate, delegators and locks
 
 Behind the `decentralization` feature, adds `pallet-snapshot` (pallet index 25) and
 `midnight-primitives-snapshot`, which build the NIGHT stake snapshot of each Cardano epoch
@@ -13,7 +13,13 @@ Phase 1: once snapshot `S`'s registration point is final, the inherent carries a
 - its ADA stake and number of delegators in the `epoch_stake` of Cardano epoch `S - 2`,
   the stake distribution Ariadne reads for `S`;
 - the margin and owners of its latest certificate at the snapshot point, the end of
-  `S - 4`, and whether Cardano no longer held it as registered there.
+  `S - 4`, and its status there: `Registered`, or `PoolRetiredOnCardano` when a retirement
+  had taken effect or no certificate registered it. A retired pool keeps its header but is
+  not a candidate of the snapshot: it gets no rows and no locks. Its NIGHT registration is
+  untouched.
+
+The runtime adds each candidate's reward address and fixed cost from the registrations
+pallet, so they outlive that pallet's short history.
 
 The runtime accepts the headers only for the next snapshot, taken in order without gaps
 from the first complete one, and only if they name exactly that snapshot's registered
@@ -28,7 +34,13 @@ accepts a page only if it continues the cursor and fits the headers: each pool's
 number its delegator count and add up to its ADA stake. Snapshots' rows come in order, and
 a newer snapshot's headers may arrive while an older one's rows are still coming in.
 
+Lock pass: once a snapshot's headers are in, each block walks a bounded number of the NIGHT
+staking pallet's lock entries (at most 1,000) as of the snapshot point and fixes each
+candidate's counting locks and cNIGHT into the snapshot. Locks count only for a registered
+candidate whose NIGHT registration node was active at the snapshot point (MIP rule 14). The
+pass waits while lock events are not read through that point.
+
 The headers and rows are stored per snapshot and pool and served by `SnapshotApi::pool_stake`
-and `SnapshotApi::stake_rows`; `SnapshotApi::next_pool_stake` and `next_stake_rows` tell the
+and `SnapshotApi::stake_rows`, the locks by `SnapshotApi::snapshot_locks`; `SnapshotApi::next_pool_stake` and `next_stake_rows` tell the
 node what is due. Committee selection does not read them yet, and the snapshot record's
-`snapshot_id` is not computed yet. Weights are placeholders until the pallet is benchmarked.
+`snapshot_id` is not computed yet, and nothing is pruned yet. Weights are placeholders until the pallet is benchmarked.
