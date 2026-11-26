@@ -87,11 +87,21 @@ pub struct RegisteredSnapshotCandidates;
 impl pallet_snapshot::SnapshotCandidates for RegisteredSnapshotCandidates {
 	fn candidates(
 		snapshot: sidechain_domain::McEpochNumber,
-	) -> Option<alloc::vec::Vec<sidechain_domain::MainchainKeyHash>> {
+	) -> Option<alloc::vec::Vec<midnight_primitives_snapshot::SnapshotCandidate>> {
 		Some(
 			crate::CandidateRegistrations::active_candidates_for(snapshot)?
 				.into_iter()
-				.map(|(pool_id, ..)| pool_id)
+				.map(|(pool_id, _, _, terms)| midnight_primitives_snapshot::SnapshotCandidate {
+					pool_id,
+					terms: midnight_primitives_snapshot::CandidateTerms {
+						reward_address: terms.reward_address.0,
+						fixed_cost: terms.fixed_cost,
+					},
+					active_at_snapshot_point:
+						crate::CandidateRegistrations::active_node_at_snapshot_point(
+							&pool_id, snapshot,
+						),
+				})
 				.collect(),
 		)
 	}
@@ -102,6 +112,39 @@ impl pallet_snapshot::SnapshotCandidates for RegisteredSnapshotCandidates {
 				read.0 + midnight_primitives_candidate_registrations::REGISTRATION_EPOCH_OFFSET,
 			)
 		})
+	}
+}
+
+/// The locks of each pool as of a snapshot point, for `pallet_snapshot`.
+pub struct NightStakingSnapshotLocks;
+
+impl pallet_snapshot::SnapshotLocksSource for NightStakingSnapshotLocks {
+	fn locks(
+		snapshot: sidechain_domain::McEpochNumber,
+		pool_id: sidechain_domain::MainchainKeyHash,
+		after: Option<sidechain_domain::UtxoId>,
+		max_visited: u32,
+	) -> Option<(
+		alloc::vec::Vec<midnight_primitives_snapshot::SnapshotLock>,
+		Option<sidechain_domain::UtxoId>,
+	)> {
+		use midnight_primitives_night_staking::LockOwner;
+		use midnight_primitives_snapshot::{SnapshotLock, StakeCredential};
+		let page = crate::NightStaking::locks_of_pool(snapshot, pool_id, after, max_visited)?;
+		let locks = page
+			.locks
+			.into_iter()
+			.map(|(utxo, terms)| SnapshotLock {
+				utxo,
+				owner: match terms.owner {
+					LockOwner::Key(hash) => StakeCredential::Key(hash),
+					LockOwner::Script(hash) => StakeCredential::Script(hash),
+				},
+				cnight: terms.cnight,
+				reward_address: terms.reward_address.0,
+			})
+			.collect();
+		Some((locks, page.next))
 	}
 }
 

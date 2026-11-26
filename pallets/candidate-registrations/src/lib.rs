@@ -602,6 +602,23 @@ pub mod pallet {
 			Some((registrations, next_position, read_through_epoch))
 		}
 
+		/// Whether the NIGHT registration set held an active node for `pool_id` at the
+		/// snapshot point of `snapshot`, the start of `snapshot - SNAPSHOT_EPOCH_OFFSET`:
+		/// one in a valid or an invalid state alike, since both are active on Cardano.
+		/// Locks naming the pool count for the snapshot only then (MIP rule 14).
+		pub fn active_node_at_snapshot_point(
+			pool_id: &MainchainKeyHash,
+			snapshot: McEpochNumber,
+		) -> bool {
+			Registrations::<T>::get(pool_id).is_some_and(|history| {
+				history
+					.at_start_of(McEpochNumber(snapshot.0.saturating_sub(
+						midnight_primitives_candidate_registrations::SNAPSHOT_EPOCH_OFFSET,
+					)))
+					.is_some_and(|record| !record.is_inactive())
+			})
+		}
+
 		/// The record a pool currently holds, valid or not.
 		pub fn registration(pool_id: &MainchainKeyHash) -> Option<RegistrationRecord<KeysOf<T>>> {
 			Registrations::<T>::get(pool_id).map(|history| history.current.record)

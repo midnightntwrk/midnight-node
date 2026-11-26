@@ -41,7 +41,7 @@ impl SnapshotDataSource for SnapshotDataSourceMock {
 					pool_id: *pool_id,
 					ada: 0,
 					delegator_count: 0,
-					retired: false,
+					status: midnight_primitives_snapshot::PoolStatus::Registered,
 					margin: (0, 1),
 					owners: Vec::new(),
 				})

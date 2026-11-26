@@ -1005,11 +1005,15 @@ parameter_types! {
 	pub const MaxOwnersPerPool: u32 = midnight_primitives_snapshot::DEFAULT_MAX_OWNERS_PER_POOL;
 	pub const MaxStakeRowsPerBlock: u32 =
 		midnight_primitives_snapshot::DEFAULT_MAX_STAKE_ROWS_PER_BLOCK;
+	pub const MaxLocksVisitedPerBlock: u32 =
+		midnight_primitives_snapshot::DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK;
 }
 
 #[cfg(feature = "decentralization")]
 impl pallet_snapshot::Config for Runtime {
 	type Candidates = candidate_registrations::RegisteredSnapshotCandidates;
+	type Locks = candidate_registrations::NightStakingSnapshotLocks;
+	type MaxLocksVisitedPerBlock = MaxLocksVisitedPerBlock;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
 	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
@@ -2145,8 +2149,15 @@ impl_runtime_apis! {
 
 		fn pool_stake(
 			snapshot: sidechain_domain::McEpochNumber,
-		) -> Option<Vec<midnight_primitives_snapshot::PoolStakeHeader>> {
+		) -> Option<Vec<midnight_primitives_snapshot::SnapshotPool>> {
 			Snapshot::pool_stake(snapshot)
+		}
+
+		fn snapshot_locks(
+			snapshot: sidechain_domain::McEpochNumber,
+			pool_id: sidechain_domain::MainchainKeyHash,
+		) -> Option<Vec<midnight_primitives_snapshot::SnapshotLock>> {
+			Snapshot::snapshot_locks(snapshot, pool_id)
 		}
 
 		fn next_stake_rows() -> Option<midnight_primitives_snapshot::StakeRowsRequest> {
