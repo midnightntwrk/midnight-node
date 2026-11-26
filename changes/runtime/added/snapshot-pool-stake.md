@@ -40,7 +40,15 @@ candidate's counting locks and cNIGHT into the snapshot. Locks count only for a 
 candidate whose NIGHT registration node was active at the snapshot point (MIP rule 14). The
 pass waits while lock events are not read through that point.
 
+`cnight_weight`: each snapshot `S` fixes, with its headers, the `cnight_weight` that was in
+storage at the start of the first block whose Cardano reading reached the end of epoch
+`S - 4` (MIP rule 25). The pallet records that value per epoch as the reading advances; a
+snapshot older than every record takes the oldest, and an epoch a catch-up skipped takes the
+next record. The lock pass adds each lock's `floor(cNIGHT × cnight_weight)` to its pool, and
+each candidate's virtual stake is its ADA stake plus those terms (rule 19).
+
 The headers and rows are stored per snapshot and pool and served by `SnapshotApi::pool_stake`
-and `SnapshotApi::stake_rows`, the locks by `SnapshotApi::snapshot_locks`; `SnapshotApi::next_pool_stake` and `next_stake_rows` tell the
-node what is due. Committee selection does not read them yet, and the snapshot record's
+and `SnapshotApi::stake_rows`, the locks by `SnapshotApi::snapshot_locks`, the weight by
+`SnapshotApi::cnight_weight`, and each candidate's virtual stake with its header; `SnapshotApi::next_pool_stake` and `next_stake_rows` tell the
+node what is due. Committee selection does not read virtual stake yet, and the snapshot record's
 `snapshot_id` is not computed yet, and nothing is pruned yet. Weights are placeholders until the pallet is benchmarked.

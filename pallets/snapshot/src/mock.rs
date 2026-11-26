@@ -50,6 +50,25 @@ thread_local! {
 	/// Lock events read through this snapshot's snapshot point, and every pool's locks.
 	static LOCKS: RefCell<(u32, Vec<(MainchainKeyHash, SnapshotLock)>)> =
 		const { RefCell::new((0, Vec::new())) };
+	/// The current `cnight_weight`, and the epoch Cardano is read through.
+	static CNIGHT_WEIGHT: RefCell<((u64, u64), Option<u32>)> = const { RefCell::new(((1, 1), None)) };
+}
+
+/// Sets the current `cnight_weight`, as governance would.
+pub fn set_cnight_weight(weight: (u64, u64)) {
+	CNIGHT_WEIGHT.with(|w| w.borrow_mut().0 = weight);
+}
+
+/// Sets the epoch Cardano is read through, as registrations reading would.
+pub fn set_read_through(epoch: u32) {
+	CNIGHT_WEIGHT.with(|w| w.borrow_mut().1 = Some(epoch));
+}
+
+pub struct MockCnightWeight;
+impl frame_support::traits::Get<(u64, u64)> for MockCnightWeight {
+	fn get() -> (u64, u64) {
+		CNIGHT_WEIGHT.with(|w| w.borrow().0)
+	}
 }
 
 /// Registrations complete through snapshot `through`, each with `pools` as candidates, all
@@ -117,6 +136,10 @@ impl SnapshotCandidates for MockCandidates {
 	fn latest_complete() -> Option<McEpochNumber> {
 		REGISTRATIONS.with(|r| r.borrow().0.map(McEpochNumber))
 	}
+
+	fn read_through() -> Option<McEpochNumber> {
+		CNIGHT_WEIGHT.with(|w| w.borrow().1.map(McEpochNumber))
+	}
 }
 
 /// How the mock orders UTXOs: `UtxoId` is not `Ord`.
@@ -157,6 +180,7 @@ impl pallet_snapshot::Config for Test {
 	type Candidates = MockCandidates;
 	type Locks = MockLocks;
 	type MaxLocksVisitedPerBlock = MaxLocksVisitedPerBlock;
+	type CnightWeight = MockCnightWeight;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
 	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
@@ -166,6 +190,7 @@ impl pallet_snapshot::Config for Test {
 pub fn new_test_ext() -> sp_io::TestExternalities {
 	set_registrations(None, &[]);
 	set_locks(0, &[]);
+	CNIGHT_WEIGHT.with(|w| *w.borrow_mut() = ((1, 1), None));
 	let storage = RuntimeGenesisConfig::default().build_storage().unwrap();
 	let mut ext = sp_io::TestExternalities::new(storage);
 	ext.execute_with(|| System::set_block_number(1));

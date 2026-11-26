@@ -444,3 +444,93 @@ mod lock_pass {
 		});
 	}
 }
+
+mod cnight_weight {
+	use super::*;
+	use crate::CnightWeightHistory;
+
+	/// Starts the next block.
+	fn block() {
+		System::set_block_number(System::block_number() + 1);
+		Snapshot::on_initialize(System::block_number());
+	}
+
+	fn weight_of(snapshot: u32) -> (u64, u64) {
+		Snapshot::cnight_weight_of(McEpochNumber(snapshot))
+	}
+
+	#[test]
+	fn a_change_counts_only_from_the_next_epoch_reached() {
+		new_test_ext().execute_with(|| {
+			set_read_through(8);
+			block();
+			block();
+			assert_eq!(CnightWeightHistory::<Test>::get(McEpochNumber(8)), Some((1, 1)));
+
+			// Governance changes the weight in the block that reaches epoch 9: the value at
+			// that block's start is what epoch 9 records.
+			set_cnight_weight((1, 2));
+			set_read_through(9);
+			block();
+			block();
+			set_read_through(10);
+			block();
+
+			assert_eq!(weight_of(12), (1, 1), "snapshot point at the end of 8");
+			assert_eq!(weight_of(13), (1, 1), "the change came in the block that reached 9");
+			assert_eq!(weight_of(14), (1, 2));
+		});
+	}
+
+	#[test]
+	fn a_snapshot_older_than_every_record_takes_the_oldest() {
+		new_test_ext().execute_with(|| {
+			set_cnight_weight((3, 4));
+			set_read_through(8);
+			block();
+			block();
+			set_cnight_weight((5, 6));
+			assert_eq!(weight_of(5), (3, 4));
+		});
+	}
+
+	#[test]
+	fn an_epoch_a_catch_up_skipped_takes_the_next_record() {
+		new_test_ext().execute_with(|| {
+			set_read_through(8);
+			block();
+			block();
+			set_cnight_weight((1, 3));
+			block();
+			set_read_through(12);
+			block();
+			assert_eq!(weight_of(14), (1, 3), "epoch 10 was skipped: 12's record serves it");
+		});
+	}
+
+	#[test]
+	fn the_lock_pass_weighs_each_lock_into_virtual_stake() {
+		new_test_ext().execute_with(|| {
+			set_cnight_weight((1, 2));
+			set_read_through(8);
+			block();
+			block();
+			set_registrations(Some(12), &[1, 2]);
+			// floor(3 / 2) + floor(5 / 2) = 3 for pool 1: each lock is floored on its own.
+			set_locks(12, &[(1, 0x11, 3), (1, 0x12, 5), (2, 0x21, 4)]);
+			let mut retired = header_with(2, 1);
+			retired.status = PoolStatus::PoolRetiredOnCardano;
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header_with(1, 2), retired],
+			}));
+			assert_eq!(Snapshot::cnight_weight(McEpochNumber(12)), Some((1, 2)));
+			assert_eq!(Snapshot::pool_stake(McEpochNumber(12)).unwrap()[0].virtual_stake, None);
+
+			run_lock_pass();
+			let pools = Snapshot::pool_stake(McEpochNumber(12)).unwrap();
+			assert_eq!(pools[0].virtual_stake, Some(20 + 3));
+			assert_eq!(pools[1].virtual_stake, Some(0), "not a candidate of the snapshot");
+		});
+	}
+}

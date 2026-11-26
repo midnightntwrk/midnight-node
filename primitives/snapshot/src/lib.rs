@@ -47,6 +47,13 @@ pub const INHERENT_IDENTIFIER: sp_inherents::InherentIdentifier = *b"mnsnapsh";
 /// Ariadne reads for it: the `epoch_stake` of `S - 2` (`DATA_MC_EPOCH_OFFSET`, MIP rule 16).
 pub const STAKE_EPOCH_OFFSET: u32 = 2;
 
+/// How many Cardano epochs before snapshot `S` lies the epoch whose end is its snapshot point:
+/// the state after the last block of `S - 4` (MIP rule 16). Locks, certificates and the reward
+/// terms are read there, and `cnight_weight` is taken when Cardano has been read through it
+/// (rule 25). The registrations and NIGHT staking pallets name the same point as the start of
+/// `S - 3`.
+pub const SNAPSHOT_POINT_EPOCH_OFFSET: u32 = 4;
+
 /// Default bound on the candidates of one snapshot: above Cardano's pool count, so it
 /// never binds in practice. Phase 1 carries them all in one inherent.
 pub const DEFAULT_MAX_POOLS_PER_SNAPSHOT: u32 = 4_000;
@@ -149,7 +156,9 @@ pub struct SnapshotCandidate {
 }
 
 /// A lock that counts for a snapshot (MIP rules 14 and 23, `locks`).
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen)]
+#[derive(
+	Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+)]
 pub struct SnapshotLock {
 	/// The lock's UTXO.
 	pub utxo: UtxoId,
@@ -173,6 +182,11 @@ pub struct SnapshotPool {
 	/// has walked it; 0 for a pool not registered on Cardano or without an active node at
 	/// the snapshot point.
 	pub cnight: Option<u128>,
+	/// `virtual_stake(O)` (MIP rule 19): `ada(O)` plus, for each lock that counts and names
+	/// the pool, `floor(cNIGHT(L) × cnight_weight)` with the snapshot's `cnight_weight`.
+	/// Once the lock pass has walked the pool; 0 for a pool Cardano did not hold as
+	/// registered, which is not a candidate of the snapshot.
+	pub virtual_stake: Option<u128>,
 }
 
 /// Everything Phase 1 hands to the runtime for one snapshot.
@@ -297,6 +311,10 @@ decl_runtime_apis! {
 			snapshot: McEpochNumber,
 			pool_id: MainchainKeyHash,
 		) -> Option<Vec<SnapshotLock>>;
+
+		/// The `cnight_weight` of `snapshot` as (numerator, denominator), or `None` while
+		/// its headers are not in.
+		fn cnight_weight(snapshot: McEpochNumber) -> Option<(u64, u64)>;
 
 		/// Where Phase 2 stands, or `None` while no snapshot's rows are due.
 		fn next_stake_rows() -> Option<StakeRowsRequest>;
