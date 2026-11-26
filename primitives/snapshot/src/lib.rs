@@ -189,6 +189,29 @@ pub struct SnapshotPool {
 	pub virtual_stake: Option<u128>,
 }
 
+/// A registered candidate as committee selection takes it (MIP rule 24).
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+pub struct SelectionCandidate {
+	/// The pool.
+	pub pool_id: MainchainKeyHash,
+	/// Its virtual stake in lovelace, saturated to `u64`, the stake type selection weighs by.
+	pub virtual_stake: u64,
+	/// Its cross-chain key at the snapshot's registration point.
+	pub cross_chain_pub_key: Vec<u8>,
+	/// Its session keys at the snapshot's registration point, raw, by key type id.
+	pub keys: Vec<([u8; 4], Vec<u8>)>,
+}
+
+/// The registered candidates committee selection takes for a Cardano epoch.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
+pub struct SelectionCandidates {
+	/// The snapshot they come from: the epoch's own, or the newest earlier one that is
+	/// ready when the epoch's is not.
+	pub snapshot: McEpochNumber,
+	/// The candidates with a virtual stake above 0, ascending by pool.
+	pub candidates: Vec<SelectionCandidate>,
+}
+
 /// Everything Phase 1 hands to the runtime for one snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct PoolStakeHeaders {
@@ -311,6 +334,12 @@ decl_runtime_apis! {
 			snapshot: McEpochNumber,
 			pool_id: MainchainKeyHash,
 		) -> Option<Vec<SnapshotLock>>;
+
+		/// The registered candidates committee selection takes for Cardano epoch
+		/// `for_mc_epoch` (MIP rule 24): those of its snapshot once that is ready, or of the
+		/// newest earlier ready snapshot until then. `None` while no snapshot that old or
+		/// older is ready.
+		fn selection_candidates(for_mc_epoch: McEpochNumber) -> Option<SelectionCandidates>;
 
 		/// The `cnight_weight` of `snapshot` as (numerator, denominator), or `None` while
 		/// its headers are not in.

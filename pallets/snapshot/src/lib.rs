@@ -48,6 +48,13 @@
 //! record takes the oldest. The value is fixed into the snapshot with its headers, and the lock
 //! pass weighs each lock with it into the pool's virtual stake (rule 19).
 //!
+//! ## Ready for selection
+//!
+//! A snapshot is ready for committee selection once its headers are in and its lock pass is
+//! done; its rows are not needed for that. Snapshots become ready in order, so the ready ones
+//! are a contiguous range. Selection for Cardano epoch `E` takes snapshot `E` once it is ready,
+//! and the newest ready snapshot before it until then ([`Pallet::selection_stake`]).
+//!
 //! Nothing is removed yet: [`Pallet::prune_settled`] is a no-op until settlement exists.
 //!
 //! A block may carry both: Phase 1 of a newer snapshot while the rows of an older one are
@@ -372,6 +379,12 @@ pub mod pallet {
 	pub type CnightWeightRecorded<T: Config> =
 		StorageValue<_, (McEpochNumber, McEpochNumber), OptionQuery>;
 
+	/// The oldest and the newest snapshot ready for committee selection: every snapshot
+	/// between them is ready too.
+	#[pallet::storage]
+	pub type ReadySnapshots<T: Config> =
+		StorageValue<_, (McEpochNumber, McEpochNumber), OptionQuery>;
+
 	/// `cnight_weight` at the start of the current block, for the next block to record.
 	#[pallet::storage]
 	pub type CnightWeightAtBlockStart<T: Config> = StorageValue<_, (u64, u64), OptionQuery>;
@@ -409,6 +422,11 @@ pub mod pallet {
 		},
 		/// The lock pass has walked all of a snapshot's candidates.
 		LocksCompleted {
+			/// The snapshot.
+			snapshot: McEpochNumber,
+		},
+		/// A snapshot is ready for committee selection: its headers and its lock pass are in.
+		SnapshotReady {
 			/// The snapshot.
 			snapshot: McEpochNumber,
 		},
@@ -697,6 +715,15 @@ pub mod pallet {
 			CurrentLocks::<T>::kill();
 			LocksComplete::<T>::insert(snapshot, true);
 			Self::deposit_event(Event::<T>::LocksCompleted { snapshot });
+			// The lock pass starts only once a snapshot's headers are in, and walks the
+			// snapshots in order: this one is ready, and so is every one before it.
+			ReadySnapshots::<T>::mutate(|ready| {
+				*ready = Some(match *ready {
+					Some((oldest, _)) => (oldest, snapshot),
+					None => (snapshot, snapshot),
+				})
+			});
+			Self::deposit_event(Event::<T>::SnapshotReady { snapshot });
 			let next = McEpochNumber(snapshot.0.saturating_add(1));
 			if PoolStakeCount::<T>::contains_key(next) {
 				Self::start_locks(next);
@@ -795,6 +822,41 @@ pub mod pallet {
 			(target..=newest.0)
 				.find_map(|epoch| CnightWeightHistory::<T>::get(McEpochNumber(epoch)))
 				.unwrap_or_else(T::CnightWeight::get)
+		}
+
+		/// Whether `snapshot` is ready for committee selection.
+		pub fn is_ready(snapshot: McEpochNumber) -> bool {
+			ReadySnapshots::<T>::get()
+				.is_some_and(|(oldest, newest)| oldest <= snapshot && snapshot <= newest)
+		}
+
+		/// The snapshot committee selection takes for Cardano epoch `for_mc_epoch`: its own
+		/// once ready, the newest ready one before it until then, `None` while none that old
+		/// or older is ready.
+		pub fn selection_snapshot(for_mc_epoch: McEpochNumber) -> Option<McEpochNumber> {
+			let (oldest, newest) = ReadySnapshots::<T>::get()?;
+			(for_mc_epoch >= oldest).then_some(for_mc_epoch.min(newest))
+		}
+
+		/// The registered candidates committee selection weighs for Cardano epoch
+		/// `for_mc_epoch`, from [`Self::selection_snapshot`], with that snapshot: each with
+		/// its virtual stake, saturated to `u64`, ascending by pool. Pools Cardano did not
+		/// hold as registered and pools whose virtual stake is 0 are left out (MIP rule 24).
+		pub fn selection_stake(
+			for_mc_epoch: McEpochNumber,
+		) -> Option<(McEpochNumber, Vec<(MainchainKeyHash, u64)>)> {
+			let snapshot = Self::selection_snapshot(for_mc_epoch)?;
+			let mut stakes: Vec<(MainchainKeyHash, u64)> = PoolStakes::<T>::iter_prefix(snapshot)
+				.filter(|(_, stake)| stake.status.is_registered())
+				.map(|(pool_id, stake)| {
+					let virtual_stake = u128::from(stake.ada)
+						.saturating_add(PoolLockStake::<T>::get(snapshot, pool_id));
+					(pool_id, u64::try_from(virtual_stake).unwrap_or(u64::MAX))
+				})
+				.filter(|(_, virtual_stake)| *virtual_stake > 0)
+				.collect();
+			stakes.sort_by_key(|(pool_id, _)| *pool_id);
+			Some((snapshot, stakes))
 		}
 
 		/// The `cnight_weight` `snapshot` took, once its headers are in.

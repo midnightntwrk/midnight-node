@@ -2159,6 +2159,32 @@ impl_runtime_apis! {
 			Snapshot::cnight_weight(snapshot)
 		}
 
+		fn selection_candidates(
+			for_mc_epoch: sidechain_domain::McEpochNumber,
+		) -> Option<midnight_primitives_snapshot::SelectionCandidates> {
+			let (snapshot, stakes) = Snapshot::selection_stake(for_mc_epoch)?;
+			// Keys from the same snapshot's registration point as the stake. A ready
+			// snapshot's registrations are complete, so this is `Some`.
+			let registrations: alloc::collections::BTreeMap<_, _> =
+				CandidateRegistrations::active_registrations(snapshot)?
+					.into_iter()
+					.map(|registration| (registration.pool_id, registration))
+					.collect();
+			let candidates = stakes
+				.into_iter()
+				.filter_map(|(pool_id, virtual_stake)| {
+					let registration = registrations.get(&pool_id)?;
+					Some(midnight_primitives_snapshot::SelectionCandidate {
+						pool_id,
+						virtual_stake,
+						cross_chain_pub_key: registration.cross_chain_pub_key.0.to_vec(),
+						keys: registration.keys.clone(),
+					})
+				})
+				.collect();
+			Some(midnight_primitives_snapshot::SelectionCandidates { snapshot, candidates })
+		}
+
 		fn snapshot_locks(
 			snapshot: sidechain_domain::McEpochNumber,
 			pool_id: sidechain_domain::MainchainKeyHash,
