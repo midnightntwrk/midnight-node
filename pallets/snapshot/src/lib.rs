@@ -67,7 +67,18 @@
 //! are a contiguous range. Selection for Cardano epoch `E` takes snapshot `E` once it is ready,
 //! and the newest ready snapshot before it until then ([`Pallet::selection_stake`]).
 //!
-//! Nothing is removed yet: [`Pallet::prune_settled`] is a no-op until settlement exists.
+//! ## Pruning
+//!
+//! When snapshot `X` becomes ready, snapshot `X - PRUNE_SNAPSHOT_DISTANCE` is queued for
+//! removal and selection stops taking it. Each block removes a bounded number of its storage
+//! entries until it is gone. Escrow balances stay: they belong to their credentials, not to a
+//! snapshot.
+//!
+//! TODO: the trigger belongs to settlement: prune a snapshot once its payouts are settled. The
+//! fixed distance stands in until settlement exists.
+//!
+//! Once a snapshot is removed, the NIGHT staking pallet's spent locks that no later snapshot
+//! reads are removed too, a bounded number per block ([`SnapshotLocksSource::prune_spent`]).
 //!
 //! A block may carry both: Phase 1 of a newer snapshot while the rows of an older one are
 //! still coming in.
@@ -122,6 +133,11 @@ pub trait SnapshotCandidates {
 	/// The Cardano epoch of the last block whose registrations have all been read: how far
 	/// the chain's Cardano reference has got.
 	fn read_through() -> Option<McEpochNumber>;
+
+	/// Removes at most `max` inactive registrations no snapshot after `settled` reads any
+	/// more, and returns how many. Resumes where the last call stopped; fewer than `max`
+	/// means nothing is left.
+	fn prune_inactive(settled: McEpochNumber, max: u32) -> u32;
 }
 
 /// The locks of each pool as they stood at a snapshot's snapshot point, as the NIGHT
@@ -140,6 +156,11 @@ pub trait SnapshotLocksSource {
 		alloc::vec::Vec<midnight_primitives_snapshot::SnapshotLock>,
 		Option<sidechain_domain::UtxoId>,
 	)>;
+
+	/// Removes at most `max` locks no snapshot after `settled` reads any more, those spent
+	/// by the snapshot point of `settled + 1`, and returns how many. Resumes where the last
+	/// call stopped; fewer than `max` means nothing is left.
+	fn prune_spent(settled: McEpochNumber, max: u32) -> u32;
 }
 
 #[frame_support::pallet]
@@ -150,9 +171,9 @@ pub mod pallet {
 	use crate::weights::WeightInfo;
 	use alloc::vec::Vec;
 	use midnight_primitives_snapshot::{
-		CandidateTerms, DelegatorPayee, DelegatorPayout, LockAddresses, PoolPayees,
-		PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET, SnapshotLock,
-		SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
+		CandidateTerms, DelegatorPayee, DelegatorPayout, LockAddresses, PRUNE_SNAPSHOT_DISTANCE,
+		PoolPayees, PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET,
+		SnapshotLock, SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
 	};
 	use sidechain_domain::UtxoId;
 
@@ -183,6 +204,10 @@ pub mod pallet {
 		/// How many lock entries the lock pass visits per block, counting or not.
 		#[pallet::constant]
 		type MaxLocksVisitedPerBlock: Get<u32>;
+
+		/// How many storage entries pruning removes per block.
+		#[pallet::constant]
+		type MaxPrunedPerBlock: Get<u32>;
 
 		/// The current `cnight_weight` as (numerator, denominator), denominator above 0:
 		/// the lovelace of virtual stake per STAR of staked cNIGHT (MIP rule 25).
@@ -423,6 +448,26 @@ pub mod pallet {
 	pub type CnightWeightRecorded<T: Config> =
 		StorageValue<_, (McEpochNumber, McEpochNumber), OptionQuery>;
 
+	/// Snapshots queued for removal, oldest first.
+	#[pallet::storage]
+	pub type PruneQueue<T: Config> =
+		StorageValue<_, BoundedVec<McEpochNumber, ConstU32<16>>, ValueQuery>;
+
+	/// The newest snapshot removed, while the NIGHT staking pallet still holds spent locks
+	/// that only it, or older ones, read.
+	#[pallet::storage]
+	pub type LockPruneTarget<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
+
+	/// The newest snapshot removed, while the registrations pallet still holds inactive
+	/// registrations that only it, or older ones, read.
+	#[pallet::storage]
+	pub type RegistrationPruneTarget<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
+
+	/// How far pruning of the snapshot at the head of [`PruneQueue`] has got: the index of the
+	/// next storage item to clear.
+	#[pallet::storage]
+	pub type PruneStep<T: Config> = StorageValue<_, u8, ValueQuery>;
+
 	/// The oldest and the newest snapshot ready for committee selection: every snapshot
 	/// between them is ready too.
 	#[pallet::storage]
@@ -471,6 +516,11 @@ pub mod pallet {
 		},
 		/// A snapshot is ready for committee selection: its headers and its lock pass are in.
 		SnapshotReady {
+			/// The snapshot.
+			snapshot: McEpochNumber,
+		},
+		/// A snapshot has been removed from storage.
+		SnapshotPruned {
 			/// The snapshot.
 			snapshot: McEpochNumber,
 		},
@@ -541,6 +591,9 @@ pub mod pallet {
 				.writes(1)
 				.saturating_add(Self::record_cnight_weight())
 				.saturating_add(Self::lock_pass_step())
+				.saturating_add(Self::prune_step())
+				.saturating_add(Self::prune_locks_step())
+				.saturating_add(Self::prune_registrations_step())
 		}
 
 		fn on_finalize(_n: BlockNumberFor<T>) {
@@ -768,6 +821,10 @@ pub mod pallet {
 				})
 			});
 			Self::deposit_event(Event::<T>::SnapshotReady { snapshot });
+			// TODO: prune once the payouts of the snapshot are settled, not at a fixed distance.
+			if let Some(old) = snapshot.0.checked_sub(PRUNE_SNAPSHOT_DISTANCE) {
+				Self::schedule_prune(McEpochNumber(old));
+			}
 			let next = McEpochNumber(snapshot.0.saturating_add(1));
 			if PoolStakeCount::<T>::contains_key(next) {
 				Self::start_locks(next);
@@ -978,10 +1035,122 @@ pub mod pallet {
 			SnapshotCnightWeight::<T>::get(snapshot)
 		}
 
-		/// Removes what no consumer of snapshots up to `settled` reads any more. A no-op
-		/// until settlement exists: until then every snapshot is kept.
-		pub fn prune_settled(_settled: McEpochNumber) -> Weight {
-			Weight::zero()
+		/// Queues `snapshot` for removal and stops selection from taking it. A snapshot that
+		/// was never taken is skipped.
+		pub(crate) fn schedule_prune(snapshot: McEpochNumber) {
+			if !PoolStakeCount::<T>::contains_key(snapshot) {
+				return;
+			}
+			ReadySnapshots::<T>::mutate(|ready| {
+				if let Some((oldest, newest)) = *ready {
+					let oldest = oldest.max(McEpochNumber(snapshot.0.saturating_add(1)));
+					*ready = (oldest <= newest).then_some((oldest, newest));
+				}
+			});
+			PruneQueue::<T>::mutate(|queue| {
+				if queue.try_push(snapshot).is_err() {
+					log::error!(
+						target: "snapshot",
+						"The prune queue is full; snapshot {} stays in storage.",
+						snapshot.0,
+					);
+				}
+			});
+		}
+
+		/// One block's share of pruning the NIGHT staking pallet's spent locks that no remaining
+		/// snapshot reads, up to `MaxPrunedPerBlock` of them.
+		fn prune_locks_step() -> Weight {
+			let db = T::DbWeight::get();
+			let Some(target) = LockPruneTarget::<T>::get() else {
+				return db.reads(1);
+			};
+			let max = T::MaxPrunedPerBlock::get();
+			let removed = T::Locks::prune_spent(target, max);
+			if removed < max {
+				LockPruneTarget::<T>::kill();
+			}
+			// Each removed lock: its index entry and the lock.
+			db.reads_writes(
+				u64::from(removed).saturating_add(3),
+				u64::from(removed).saturating_mul(2).saturating_add(2),
+			)
+		}
+
+		/// One block's share of pruning the registrations pallet's inactive registrations that
+		/// no remaining snapshot reads, up to `MaxPrunedPerBlock` of them.
+		fn prune_registrations_step() -> Weight {
+			let db = T::DbWeight::get();
+			let Some(target) = RegistrationPruneTarget::<T>::get() else {
+				return db.reads(1);
+			};
+			let max = T::MaxPrunedPerBlock::get();
+			let removed = T::Candidates::prune_inactive(target, max);
+			if removed < max {
+				RegistrationPruneTarget::<T>::kill();
+			}
+			// Each removed registration: its index entry, the record, its crch entry and the
+			// count.
+			db.reads_writes(
+				u64::from(removed).saturating_mul(3).saturating_add(3),
+				u64::from(removed).saturating_mul(4).saturating_add(2),
+			)
+		}
+
+		/// One block's share of pruning: up to `MaxPrunedPerBlock` entries of the snapshot at
+		/// the head of the queue, one storage item at a time.
+		fn prune_step() -> Weight {
+			let db = T::DbWeight::get();
+			let Some(snapshot) = PruneQueue::<T>::get().first().copied() else {
+				return db.reads(1);
+			};
+			let limit = T::MaxPrunedPerBlock::get();
+			let step = PruneStep::<T>::get();
+			// How many entries a `clear_prefix` call removed, and whether it removed the last.
+			macro_rules! cleared {
+				($result:expr) => {{
+					let result = $result;
+					(result.unique, result.maybe_cursor.is_none())
+				}};
+			}
+			// Each call clears at most `limit` entries; the item is done once nothing is left.
+			let (removed, done) = match step {
+				0 => cleared!(PoolStakes::<T>::clear_prefix(snapshot, limit, None)),
+				1 => cleared!(StakeRows::<T>::clear_prefix((snapshot,), limit, None)),
+				2 => cleared!(StakeRowsChunks::<T>::clear_prefix(snapshot, limit, None)),
+				3 => cleared!(SnapshotLocks::<T>::clear_prefix((snapshot,), limit, None)),
+				4 => cleared!(PoolCnight::<T>::clear_prefix(snapshot, limit, None)),
+				5 => cleared!(PoolLockStake::<T>::clear_prefix(snapshot, limit, None)),
+				6 => cleared!(DelegatorAddresses::<T>::clear_prefix((snapshot,), limit, None)),
+				7 => cleared!(OwnerAddresses::<T>::clear_prefix(snapshot, limit, None)),
+				_ => {
+					PoolStakeCount::<T>::remove(snapshot);
+					RowsPools::<T>::remove(snapshot);
+					StakeRowsComplete::<T>::remove(snapshot);
+					LockPools::<T>::remove(snapshot);
+					LocksComplete::<T>::remove(snapshot);
+					SnapshotCnightWeight::<T>::remove(snapshot);
+					// TODO: prune `CnightWeightHistory` records no remaining snapshot reads. One
+					// small entry per Cardano epoch, so it is left for settlement-driven pruning.
+					PruneQueue::<T>::mutate(|queue| {
+						queue.remove(0);
+					});
+					PruneStep::<T>::kill();
+					// TODO: like the snapshot itself, these locks and registrations should go
+					// once its payouts are settled.
+					let newest = |target: &mut Option<McEpochNumber>| {
+						*target = Some(target.map_or(snapshot, |t| t.max(snapshot)))
+					};
+					LockPruneTarget::<T>::mutate(newest);
+					RegistrationPruneTarget::<T>::mutate(newest);
+					Self::deposit_event(Event::<T>::SnapshotPruned { snapshot });
+					return db.reads_writes(3, 10);
+				},
+			};
+			if done {
+				PruneStep::<T>::put(step.saturating_add(1));
+			}
+			db.reads_writes(2, u64::from(removed).saturating_add(1))
 		}
 
 		/// Starts Phase 2 of `snapshot`, or completes it at once when no candidate has

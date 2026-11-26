@@ -69,4 +69,8 @@ and `SnapshotApi::stake_rows`, the locks by `SnapshotApi::snapshot_locks`, the w
 node what is due. Committee selection takes its registered candidates from `selection_candidates`, read from
 the parent block's state, weighted by virtual stake; no node reads candidates' stake from its
 own db-sync any more, and the db-sync query that did is removed. The snapshot record's
-`snapshot_id` is not computed yet, and nothing is pruned yet. Weights are placeholders until the pallet is benchmarked.
+`snapshot_id` is not computed yet. Pruning is a placeholder for settlement: when snapshot `X`
+is ready, snapshot `X - 5` stops being selectable and is removed a bounded number of entries per
+block; escrow balances stay. Once a snapshot is removed, the NIGHT staking pallet's spent locks
+and the registrations pallet's inactive registrations that no remaining snapshot reads are
+removed too, a bounded number per block. Weights are placeholders until the pallet is benchmarked.

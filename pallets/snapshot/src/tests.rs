@@ -730,3 +730,107 @@ mod payees {
 		});
 	}
 }
+
+mod pruning {
+	use super::*;
+	use crate::{
+		DelegatorAddresses, Escrow, LockPools, OwnerAddresses, PoolCnight, PoolLockStake,
+		PoolStakes, PruneQueue, RowsPools, SnapshotCnightWeight, SnapshotLocks, StakeRows,
+		StakeRowsChunks,
+	};
+
+	// Exercises the removal, queued directly: which snapshot gets queued, and when, is a
+	// placeholder until settlement exists.
+	#[test]
+	fn a_queued_snapshot_is_removed_entry_by_entry_and_escrow_stays() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2]);
+			set_owned_locks(12, &[(1, 0x11, 5, 2, 0xa0), (2, 0x12, 7, 3, 0xb0)]);
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header_with(1, 3), header_with(2, 1)],
+			}));
+			assert_ok!(apply_rows(page(12, vec![row(1, 1), row(1, 2), row(1, 3)])));
+			assert_ok!(apply_rows(page(12, vec![row(2, 1)])));
+			run_lock_pass();
+			Snapshot::credit_escrow(StakeCredential::Key([4; 28]), 9);
+			assert!(Snapshot::is_ready(McEpochNumber(12)));
+
+			Snapshot::schedule_prune(McEpochNumber(12));
+			assert!(!Snapshot::is_ready(McEpochNumber(12)), "selection no longer takes it");
+			for _ in 0..30 {
+				if PruneQueue::<Test>::get().is_empty() {
+					break;
+				}
+				System::set_block_number(System::block_number() + 1);
+				Snapshot::on_initialize(System::block_number());
+			}
+			assert!(PruneQueue::<Test>::get().is_empty(), "pruning did not finish");
+
+			let s = McEpochNumber(12);
+			assert_eq!(PoolStakes::<Test>::iter_prefix(s).count(), 0);
+			assert_eq!(StakeRows::<Test>::iter_prefix((s,)).count(), 0);
+			assert_eq!(StakeRowsChunks::<Test>::iter_prefix(s).count(), 0);
+			assert_eq!(SnapshotLocks::<Test>::iter_prefix((s,)).count(), 0);
+			assert_eq!(PoolCnight::<Test>::iter_prefix(s).count(), 0);
+			assert_eq!(PoolLockStake::<Test>::iter_prefix(s).count(), 0);
+			assert_eq!(DelegatorAddresses::<Test>::iter_prefix((s,)).count(), 0);
+			assert_eq!(OwnerAddresses::<Test>::iter_prefix(s).count(), 0);
+			assert_eq!(PoolStakeCount::<Test>::get(s), None);
+			assert_eq!(RowsPools::<Test>::get(s), None);
+			assert_eq!(LockPools::<Test>::get(s), None);
+			assert_eq!(SnapshotCnightWeight::<Test>::get(s), None);
+			assert!(!StakeRowsComplete::<Test>::get(s));
+			assert!(!LocksComplete::<Test>::get(s));
+			assert_eq!(Snapshot::pool_stake(s), None);
+			assert_eq!(Escrow::<Test>::get(StakeCredential::Key([4; 28])), 9);
+			System::assert_has_event(crate::Event::SnapshotPruned { snapshot: s }.into());
+		});
+	}
+}
+
+mod pruning_locks_and_registrations {
+	use super::*;
+	use crate::{LockPruneTarget, RegistrationPruneTarget};
+
+	fn block() {
+		System::set_block_number(System::block_number() + 1);
+		Snapshot::on_initialize(System::block_number());
+	}
+
+	// Queued directly, as in `pruning`: the trigger is a placeholder.
+	#[test]
+	fn a_pruned_snapshot_s_spent_locks_are_pruned_until_none_is_left() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			set_locks(12, &[]);
+			assert_ok!(apply(headers(12, &[1])));
+			// MaxPrunedPerBlock is 2: a full call, then a short one that finishes.
+			set_spent_locks_to_prune(&[2, 1]);
+
+			Snapshot::schedule_prune(McEpochNumber(12));
+			for _ in 0..20 {
+				block();
+			}
+			assert_eq!(prune_spent_calls(), vec![(12, 2), (12, 2)]);
+			assert_eq!(LockPruneTarget::<Test>::get(), None);
+		});
+	}
+
+	#[test]
+	fn a_pruned_snapshot_s_inactive_registrations_are_pruned_until_none_is_left() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			set_locks(12, &[]);
+			assert_ok!(apply(headers(12, &[1])));
+			set_inactive_registrations_to_prune(&[2, 2, 0]);
+
+			Snapshot::schedule_prune(McEpochNumber(12));
+			for _ in 0..20 {
+				block();
+			}
+			assert_eq!(prune_inactive_calls(), vec![(12, 2), (12, 2), (12, 2)]);
+			assert_eq!(RegistrationPruneTarget::<Test>::get(), None);
+		});
+	}
+}

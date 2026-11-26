@@ -66,6 +66,15 @@ pub const DEFAULT_MAX_STAKE_ROWS_PER_BLOCK: u32 = 2_000;
 /// Default bound on the lock entries the lock pass visits per block, counting or not.
 pub const DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK: u32 = 1_000;
 
+/// Default bound on the storage entries pruning removes per block.
+pub const DEFAULT_MAX_PRUNED_PER_BLOCK: u32 = 2_000;
+
+/// How many snapshots older than the newest ready one pruning removes, for now: when snapshot
+/// `X` is ready, snapshot `X - 5` is pruned.
+// TODO: prune a snapshot once its payouts are settled, not at a fixed distance. Until
+// settlement exists, this keeps the snapshots a rewards calculation could still need.
+pub const PRUNE_SNAPSHOT_DISTANCE: u32 = 5;
+
 /// Default bound on a certificate's owners. The ledger sets none; this one is far above
 /// what pools declare.
 pub const DEFAULT_MAX_OWNERS_PER_POOL: u32 = 64;

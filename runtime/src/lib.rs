@@ -1002,6 +1002,7 @@ parameter_types! {
 	pub const MaxOwnersPerPool: u32 = midnight_primitives_snapshot::DEFAULT_MAX_OWNERS_PER_POOL;
 	pub const MaxStakeRowsPerBlock: u32 =
 		midnight_primitives_snapshot::DEFAULT_MAX_STAKE_ROWS_PER_BLOCK;
+	pub const MaxPrunedPerBlock: u32 = midnight_primitives_snapshot::DEFAULT_MAX_PRUNED_PER_BLOCK;
 	pub const MaxLocksVisitedPerBlock: u32 =
 		midnight_primitives_snapshot::DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK;
 }
@@ -1011,6 +1012,7 @@ impl pallet_snapshot::Config for Runtime {
 	type Candidates = candidate_registrations::RegisteredSnapshotCandidates;
 	type Locks = candidate_registrations::NightStakingSnapshotLocks;
 	type MaxLocksVisitedPerBlock = MaxLocksVisitedPerBlock;
+	type MaxPrunedPerBlock = MaxPrunedPerBlock;
 	type CnightWeight = candidate_registrations::SystemParametersCnightWeight;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
