@@ -2155,6 +2155,24 @@ impl_runtime_apis! {
 			Snapshot::cnight_weight(snapshot)
 		}
 
+		fn pool_payees(
+			snapshot: sidechain_domain::McEpochNumber,
+			pool_id: sidechain_domain::MainchainKeyHash,
+		) -> Option<midnight_primitives_snapshot::PoolPayees> {
+			Snapshot::pool_payees(snapshot, pool_id)
+		}
+
+		fn escrow_release_address(
+			snapshot: sidechain_domain::McEpochNumber,
+			credential: midnight_primitives_snapshot::StakeCredential,
+		) -> Option<[u8; 32]> {
+			Snapshot::escrow_release_address(snapshot, credential)
+		}
+
+		fn escrow_balance(credential: midnight_primitives_snapshot::StakeCredential) -> u128 {
+			pallet_snapshot::Escrow::<Runtime>::get(credential)
+		}
+
 		fn selection_candidates(
 			for_mc_epoch: sidechain_domain::McEpochNumber,
 		) -> Option<midnight_primitives_snapshot::SelectionCandidates> {

@@ -16,16 +16,17 @@
 use crate::CandidateRegistrationsDataSource;
 use authority_selection_inherents::{RegisteredCandidate, RegisteredCandidatesSource};
 use midnight_primitives_candidate_registrations::{
-	ActiveRegistration, CandidateRegistrationsApi, INHERENT_IDENTIFIER, InherentError,
-	RegistrationsObservation,
+	CandidateRegistrationsApi, INHERENT_IDENTIFIER, InherentError, RegistrationsObservation,
 };
+use midnight_primitives_snapshot::{SelectionCandidate, SnapshotApi};
 use parity_scale_codec::Decode;
 use sidechain_domain::{
-	CandidateKey, CandidateKeys, MainchainKeyHash, McBlockHash, McEpochNumber, SidechainPublicKey,
+	CandidateKey, CandidateKeys, McBlockHash, McEpochNumber, SidechainPublicKey, StakeDelegation,
 };
 use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_runtime::traits::Block as BlockT;
 use std::error::Error;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Registration deposits observed on Cardano since the runtime's cursor.
 ///
@@ -100,227 +101,168 @@ impl sp_inherents::InherentDataProvider for CandidateRegistrationsInherentDataPr
 	}
 }
 
-/// Reads the active registrations selection takes for a Cardano epoch.
-type ActiveRegistrations<'a> = Box<
-	dyn Fn(McEpochNumber) -> Result<Vec<ActiveRegistration>, Box<dyn Error + Send + Sync>>
+/// Reads the registered candidates selection takes for a Cardano epoch.
+type SelectionSource<'a> = Box<
+	dyn Fn(McEpochNumber) -> Result<Vec<RegisteredCandidate>, Box<dyn Error + Send + Sync>>
 		+ Send
 		+ Sync
 		+ 'a,
 >;
 
-/// The registered candidates committee selection takes: the pools the state of
-/// the parent block holds as active at the epoch's snapshot, each weighted by
-/// the stake Cardano delegates to it.
+/// The registered candidates committee selection takes (MIP rule 24): those of the epoch's
+/// stake snapshot in the state of the parent block, each weighted by its virtual stake.
+///
+/// Every node reads the same consensus-checked snapshot, so all of them select from the same
+/// candidates (rule 26); no node reads stake from its own db-sync.
 pub struct RegisteredCandidatesForSelection<'a> {
-	active: ActiveRegistrations<'a>,
-	data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
+	candidates: SelectionSource<'a>,
 }
 
 impl<'a> RegisteredCandidatesForSelection<'a> {
-	/// The active registrations in the state of `parent_hash`; none when the
-	/// runtime has no registrations pallet.
+	/// The snapshot's candidates in the state of `parent_hash`; none when the runtime has
+	/// no snapshot pallet.
 	pub fn new<Block, C>(
 		client: &'a C,
-		data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
 		parent_hash: <Block as BlockT>::Hash,
 	) -> Result<Self, Box<dyn Error + Send + Sync>>
 	where
 		Block: BlockT,
 		C: ProvideRuntimeApi<Block> + Sync,
-		C::Api: CandidateRegistrationsApi<Block>,
+		C::Api: SnapshotApi<Block>,
 	{
-		let has_api = client
-			.runtime_api()
-			.has_api::<dyn CandidateRegistrationsApi<Block>>(parent_hash)?;
-		Ok(Self::from_fn(
-			move |for_epoch| {
-				if !has_api {
-					return Ok(Vec::new());
-				}
-				match client.runtime_api().active_registrations(parent_hash, for_epoch)? {
-					Some(active) => Ok(active),
-					// Every node reads the same parent state, so they agree on
-					// no registered candidates. What selection should do
-					// instead is MIP Open Question 5.
-					None => {
+		let has_api = client.runtime_api().has_api::<dyn SnapshotApi<Block>>(parent_hash)?;
+		Ok(Self::from_fn(move |for_epoch| {
+			if !has_api {
+				return Ok(Vec::new());
+			}
+			let first_time_for_epoch = first_time_for_epoch(for_epoch);
+			match client.runtime_api().selection_candidates(parent_hash, for_epoch)? {
+				Some(selection) => {
+					if selection.snapshot != for_epoch && first_time_for_epoch {
+						log::info!(
+							"The stake snapshot of Cardano epoch {for_epoch} is not ready; \
+							 selecting from snapshot {} instead.",
+							selection.snapshot
+						);
+					}
+					Ok(selection.candidates.into_iter().map(registered_candidate).collect())
+				},
+				// Every node reads the same parent state, so they agree on no registered
+				// candidates.
+				None => {
+					if first_time_for_epoch {
 						log::warn!(
-							"The registrations snapshot for Cardano epoch {for_epoch} is not \
-							 complete: Cardano has not been read through to its start. \
+							"No stake snapshot is ready for Cardano epoch {for_epoch} or earlier. \
 							 Selecting no registered candidates."
 						);
-						Ok(Vec::new())
-					},
-				}
-			},
-			data_source,
-		))
+					}
+					Ok(Vec::new())
+				},
+			}
+		}))
 	}
 
-	/// Active registrations read by `active`.
+	/// Candidates read by `candidates`.
 	pub fn from_fn(
-		active: impl Fn(McEpochNumber) -> Result<Vec<ActiveRegistration>, Box<dyn Error + Send + Sync>>
+		candidates: impl Fn(
+			McEpochNumber,
+		) -> Result<Vec<RegisteredCandidate>, Box<dyn Error + Send + Sync>>
 		+ Send
 		+ Sync
 		+ 'a,
-		data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
 	) -> Self {
-		Self { active: Box::new(active), data_source }
+		Self { candidates: Box::new(candidates) }
+	}
+}
+
+/// The Cardano epoch selection last read candidates for, so that a snapshot that is not
+/// ready is reported once per epoch, not on every block that builds selection inputs.
+static LAST_SELECTION_EPOCH: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Whether `for_epoch` differs from the epoch selection read candidates for last time.
+fn first_time_for_epoch(for_epoch: McEpochNumber) -> bool {
+	LAST_SELECTION_EPOCH.swap(for_epoch.0, Ordering::Relaxed) != for_epoch.0
+}
+
+/// A snapshot's candidate as Ariadne takes it: virtual stake in place of ADA stake.
+fn registered_candidate(candidate: SelectionCandidate) -> RegisteredCandidate {
+	RegisteredCandidate {
+		pool_id: candidate.pool_id,
+		cross_chain_pub_key: SidechainPublicKey(candidate.cross_chain_pub_key),
+		keys: CandidateKeys(
+			candidate
+				.keys
+				.into_iter()
+				.map(|(id, bytes)| CandidateKey { id, bytes })
+				.collect(),
+		),
+		stake: StakeDelegation(candidate.virtual_stake),
 	}
 }
 
 #[async_trait::async_trait]
 impl RegisteredCandidatesSource for RegisteredCandidatesForSelection<'_> {
-	/// The pools active at `for_epoch`'s snapshot that have stake in the epoch
-	/// whose stake distribution backs `for_epoch`; a pool without it is left out.
 	async fn get_registered_candidates(
 		&self,
 		for_epoch: McEpochNumber,
 	) -> Result<Vec<RegisteredCandidate>, Box<dyn Error + Send + Sync>> {
-		let active = (self.active)(for_epoch)?;
-		if active.is_empty() {
-			return Ok(Vec::new());
-		}
-		let pool_ids: Vec<MainchainKeyHash> =
-			active.iter().map(|registration| registration.pool_id).collect();
-		let stakes = self.data_source.get_registered_candidate_stake(for_epoch, &pool_ids).await?;
-
-		Ok(active
-			.iter()
-			.filter_map(|registration| {
-				Some(RegisteredCandidate {
-					pool_id: registration.pool_id,
-					cross_chain_pub_key: SidechainPublicKey(
-						registration.cross_chain_pub_key.0.to_vec(),
-					),
-					keys: CandidateKeys(
-						registration
-							.keys
-							.iter()
-							.map(|(id, bytes)| CandidateKey { id: *id, bytes: bytes.clone() })
-							.collect(),
-					),
-					stake: *stakes.get(&registration.pool_id)?,
-				})
-			})
-			.collect())
+		(self.candidates)(for_epoch)
 	}
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use midnight_primitives_candidate_registrations::{
-		CardanoTxPosition, CrossChainPublicKeyBytes, PoolTerms, RewardAddressBytes,
-	};
-	use sidechain_domain::StakeDelegation;
-	use std::collections::BTreeMap;
-	use std::sync::Mutex;
+	use sidechain_domain::MainchainKeyHash;
 
-	/// Stake for the pools it was given, recording each query.
-	struct Stakes {
-		stakes: BTreeMap<MainchainKeyHash, StakeDelegation>,
-		queries: Mutex<Vec<(McEpochNumber, Vec<MainchainKeyHash>)>>,
-	}
-
-	#[async_trait::async_trait]
-	impl CandidateRegistrationsDataSource for Stakes {
-		async fn get_registrations(
-			&self,
-			_validator_address: &str,
-			_start_position: CardanoTxPosition,
-			_up_to_block: &McBlockHash,
-			_limit: u32,
-		) -> Result<RegistrationsObservation, Box<dyn Error + Send + Sync>> {
-			unimplemented!("not read by selection")
-		}
-
-		async fn get_registered_candidate_stake(
-			&self,
-			epoch: McEpochNumber,
-			pool_ids: &[MainchainKeyHash],
-		) -> Result<BTreeMap<MainchainKeyHash, StakeDelegation>, Box<dyn Error + Send + Sync>>
-		{
-			self.queries.lock().unwrap().push((epoch, pool_ids.to_vec()));
-			Ok(self.stakes.clone())
-		}
-	}
-
-	fn stakes(stakes: &[(u8, u64)]) -> Stakes {
-		Stakes {
-			stakes: stakes
-				.iter()
-				.map(|(pool, stake)| (MainchainKeyHash([*pool; 28]), StakeDelegation(*stake)))
-				.collect(),
-			queries: Mutex::new(Vec::new()),
-		}
-	}
-
-	fn active(pool: u8) -> ActiveRegistration {
-		ActiveRegistration {
+	fn candidate(pool: u8, virtual_stake: u64) -> SelectionCandidate {
+		SelectionCandidate {
 			pool_id: MainchainKeyHash([pool; 28]),
-			cross_chain_pub_key: CrossChainPublicKeyBytes([pool; 33]),
+			virtual_stake,
+			cross_chain_pub_key: vec![pool; 33],
 			keys: vec![(*b"aura", vec![pool; 32]), (*b"gran", vec![pool | 0x80; 32])],
-			terms: PoolTerms { reward_address: RewardAddressBytes([pool; 32]), fixed_cost: 0 },
 		}
+	}
+
+	#[test]
+	fn a_snapshot_candidate_enters_selection_with_its_virtual_stake() {
+		assert_eq!(
+			registered_candidate(candidate(1, 3_900_000_000)),
+			RegisteredCandidate {
+				pool_id: MainchainKeyHash([1; 28]),
+				cross_chain_pub_key: SidechainPublicKey(vec![1; 33]),
+				keys: CandidateKeys(vec![
+					CandidateKey { id: *b"aura", bytes: vec![1; 32] },
+					CandidateKey { id: *b"gran", bytes: vec![0x81; 32] },
+				]),
+				stake: StakeDelegation(3_900_000_000),
+			}
+		);
 	}
 
 	#[tokio::test]
-	async fn active_registrations_with_stake_are_candidates() {
-		let data_source = stakes(&[(1, 100), (3, 300)]);
-		let read_for = Mutex::new(Vec::new());
-		let source = RegisteredCandidatesForSelection::from_fn(
-			|for_epoch| {
-				read_for.lock().unwrap().push(for_epoch);
-				Ok(vec![active(1), active(2), active(3)])
-			},
-			&data_source,
-		);
-
+	async fn selection_reads_the_candidates_for_the_epoch_it_selects_for() {
+		let read_for = std::sync::Mutex::new(Vec::new());
+		let source = RegisteredCandidatesForSelection::from_fn(|for_epoch| {
+			read_for.lock().unwrap().push(for_epoch);
+			Ok(vec![registered_candidate(candidate(1, 10))])
+		});
 		let candidates = source.get_registered_candidates(McEpochNumber(7)).await.unwrap();
-
-		assert_eq!(
-			candidates,
-			vec![
-				RegisteredCandidate {
-					pool_id: MainchainKeyHash([1; 28]),
-					cross_chain_pub_key: SidechainPublicKey(vec![1; 33]),
-					keys: CandidateKeys(vec![
-						CandidateKey { id: *b"aura", bytes: vec![1; 32] },
-						CandidateKey { id: *b"gran", bytes: vec![0x81; 32] },
-					]),
-					stake: StakeDelegation(100),
-				},
-				RegisteredCandidate {
-					pool_id: MainchainKeyHash([3; 28]),
-					cross_chain_pub_key: SidechainPublicKey(vec![3; 33]),
-					keys: CandidateKeys(vec![
-						CandidateKey { id: *b"aura", bytes: vec![3; 32] },
-						CandidateKey { id: *b"gran", bytes: vec![0x83; 32] },
-					]),
-					stake: StakeDelegation(300),
-				},
-			]
-		);
-		assert_eq!(
-			*data_source.queries.lock().unwrap(),
-			vec![(
-				McEpochNumber(7),
-				vec![
-					MainchainKeyHash([1; 28]),
-					MainchainKeyHash([2; 28]),
-					MainchainKeyHash([3; 28])
-				]
-			)]
-		);
+		assert_eq!(candidates.len(), 1);
 		assert_eq!(*read_for.lock().unwrap(), vec![McEpochNumber(7)]);
 	}
+}
 
-	#[tokio::test]
-	async fn no_active_registrations_need_no_stake() {
-		let data_source = stakes(&[(1, 100)]);
-		let source = RegisteredCandidatesForSelection::from_fn(|_| Ok(vec![]), &data_source);
+#[cfg(test)]
+mod reporting {
+	use super::*;
 
-		assert_eq!(source.get_registered_candidates(McEpochNumber(7)).await.unwrap(), vec![]);
-		assert!(data_source.queries.lock().unwrap().is_empty());
+	#[test]
+	fn an_epoch_is_reported_once_until_the_epoch_changes() {
+		// Epochs no other test selects for, since the state is process-wide.
+		assert!(first_time_for_epoch(McEpochNumber(900_001)));
+		assert!(!first_time_for_epoch(McEpochNumber(900_001)));
+		assert!(first_time_for_epoch(McEpochNumber(900_002)));
+		assert!(!first_time_for_epoch(McEpochNumber(900_002)));
 	}
 }

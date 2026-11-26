@@ -177,15 +177,11 @@ where
 			e
 		})?;
 
-		let registered_candidates = registered_candidates(
-			client.as_ref(),
-			candidate_registrations_data_source.as_ref(),
-			parent_hash,
-		)
-		.map_err(|e| {
-			log::warn!("Failed to read registered candidates for proposal: {e}");
-			e
-		})?;
+		let registered_candidates =
+			registered_candidates(client.as_ref(), parent_hash).map_err(|e| {
+				log::warn!("Failed to read registered candidates for proposal: {e}");
+				e
+			})?;
 		let ariadne_data_provider = AriadneIDP::new(
 			client.as_ref(),
 			sc_slot_config,
@@ -411,15 +407,11 @@ where
 			}
 		};
 
-		let registered_candidates = registered_candidates(
-			client.as_ref(),
-			candidate_registrations_data_source.as_ref(),
-			parent_hash,
-		)
-		.map_err(|e| {
-			log::warn!("Failed to read registered candidates for verification: {e}");
-			e
-		})?;
+		let registered_candidates =
+			registered_candidates(client.as_ref(), parent_hash).map_err(|e| {
+				log::warn!("Failed to read registered candidates for verification: {e}");
+				e
+			})?;
 		let ariadne_data_provider = AriadneIDP::new(
 			client.as_ref(),
 			sc_slot_config,
@@ -648,7 +640,6 @@ fn timestamp_and_slot_cidp(
 /// `decentralization` pallets.
 fn registered_candidates<'a, T>(
 	client: &'a T,
-	data_source: &'a (dyn CandidateRegistrationsDataSource + Send + Sync),
 	parent_hash: <Block as BlockT>::Hash,
 ) -> Result<RegisteredCandidatesForSelection<'a>, Box<dyn Error + Send + Sync>>
 where
@@ -656,11 +647,11 @@ where
 	T::Api: DecentralizationApis<Block>,
 {
 	#[cfg(feature = "decentralization")]
-	return RegisteredCandidatesForSelection::new(client, data_source, parent_hash);
+	return RegisteredCandidatesForSelection::new(client, parent_hash);
 	#[cfg(not(feature = "decentralization"))]
 	return {
 		let _ = (client, parent_hash);
-		Ok(RegisteredCandidatesForSelection::from_fn(|_| Ok(Vec::new()), data_source))
+		Ok(RegisteredCandidatesForSelection::from_fn(|_| Ok(Vec::new())))
 	};
 }
 

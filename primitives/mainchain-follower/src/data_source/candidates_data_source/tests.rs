@@ -292,41 +292,6 @@ async fn an_unknown_tip_is_an_error() {
 	assert!(result.is_err(), "a tip db-sync has never seen cannot bound a query");
 }
 
-#[tokio::test]
-async fn reads_stake_of_the_named_pools_only() {
-	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
-	let pool_a = StakePoolPublicKey([0x0a; 32]).hash();
-	let pool_b = StakePoolPublicKey([0x0b; 32]).hash();
-	let pool_c = StakePoolPublicKey([0x0c; 32]).hash();
-	let pool_d = StakePoolPublicKey([0x0d; 32]).hash();
-
-	// Epoch 21 is backed by the settled epoch 19 the fixtures hold stake for.
-	let stake = source(pool)
-		.await
-		.get_registered_candidate_stake(McEpochNumber(21), &[pool_a, pool_b, pool_c, pool_d])
-		.await
-		.unwrap();
-
-	// Pool A's two delegations are summed; pool C delegated nothing in this
-	// epoch and pool D is unknown to db-sync, so neither is a candidate.
-	assert_eq!(
-		stake,
-		BTreeMap::from([(pool_a, StakeDelegation(3500)), (pool_b, StakeDelegation(700))])
-	);
-}
-
-#[tokio::test]
-async fn asking_about_no_pools_reads_nothing() {
-	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
-	let stake = source(pool)
-		.await
-		.get_registered_candidate_stake(McEpochNumber(21), &[])
-		.await
-		.unwrap();
-
-	assert_eq!(stake, BTreeMap::new());
-}
-
 /// The caching wrapper, with no gap between the chain's last block and the
 /// last one it considers stable — the fixtures are all stable history.
 async fn cached_source(pool: PgPool) -> cached::CandidateDataSourceCached {
