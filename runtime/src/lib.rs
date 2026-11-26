@@ -999,6 +999,8 @@ impl pallet_night_staking::Config for Runtime {
 parameter_types! {
 	pub const MaxPoolsPerSnapshot: u32 = midnight_primitives_snapshot::DEFAULT_MAX_POOLS_PER_SNAPSHOT;
 	pub const MaxOwnersPerPool: u32 = midnight_primitives_snapshot::DEFAULT_MAX_OWNERS_PER_POOL;
+	pub const MaxStakeRowsPerBlock: u32 =
+		midnight_primitives_snapshot::DEFAULT_MAX_STAKE_ROWS_PER_BLOCK;
 }
 
 #[cfg(feature = "decentralization")]
@@ -1006,6 +1008,7 @@ impl pallet_snapshot::Config for Runtime {
 	type Candidates = candidate_registrations::RegisteredSnapshotCandidates;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
+	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
 	// Placeholder weights until the pallet is benchmarked.
 	type WeightInfo = pallet_snapshot::weights::SubstrateWeight<Runtime>;
 }
@@ -2140,6 +2143,17 @@ impl_runtime_apis! {
 			snapshot: sidechain_domain::McEpochNumber,
 		) -> Option<Vec<midnight_primitives_snapshot::PoolStakeHeader>> {
 			Snapshot::pool_stake(snapshot)
+		}
+
+		fn next_stake_rows() -> Option<midnight_primitives_snapshot::StakeRowsRequest> {
+			Snapshot::next_stake_rows()
+		}
+
+		fn stake_rows(
+			snapshot: sidechain_domain::McEpochNumber,
+			pool_id: sidechain_domain::MainchainKeyHash,
+		) -> Option<Vec<(midnight_primitives_snapshot::StakeCredential, u64)>> {
+			Snapshot::stake_rows(snapshot, pool_id)
 		}
 	}
 

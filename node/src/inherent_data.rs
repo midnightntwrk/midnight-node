@@ -711,8 +711,7 @@ where
 	};
 }
 
-/// The pool stake headers of the snapshot due next; none without the `decentralization`
-/// pallets.
+/// What is due of the stake snapshot; nothing without the `decentralization` pallets.
 async fn snapshot_idp<T>(
 	client: &T,
 	data_source: &(dyn SnapshotDataSource + Send + Sync),
@@ -728,7 +727,7 @@ where
 	#[cfg(not(feature = "decentralization"))]
 	return {
 		let _ = (client, data_source, parent_hash, mc_hash);
-		Ok(SnapshotInherentDataProvider { headers: None })
+		Ok(SnapshotInherentDataProvider { observation: None })
 	};
 }
 

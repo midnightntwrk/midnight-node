@@ -11,11 +11,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Snapshot (Phase 1) Inherent Data Provider
+//! Snapshot Inherent Data Provider: Phase 1 headers and Phase 2 rows
 
 use crate::SnapshotDataSource;
 use midnight_primitives_snapshot::{
-	INHERENT_IDENTIFIER, InherentError, PoolStakeHeaders, SnapshotApi,
+	INHERENT_IDENTIFIER, InherentError, SnapshotApi, SnapshotObservation, StakeRowsPage,
 };
 use parity_scale_codec::Decode;
 use sidechain_domain::McBlockHash;
@@ -23,19 +23,19 @@ use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_runtime::traits::Block as BlockT;
 use std::error::Error;
 
-/// The pool stake headers of the snapshot the runtime takes next.
+/// What the state of the parent block says is due of the stake snapshot: the headers of
+/// the snapshot due next, the next page of rows, or both.
 ///
 /// `None` provides no inherent data, so the runtime neither creates nor requires the
-/// Phase 1 inherent.
+/// snapshot inherent.
 pub struct SnapshotInherentDataProvider {
-	pub headers: Option<PoolStakeHeaders>,
+	pub observation: Option<SnapshotObservation>,
 }
 
 impl SnapshotInherentDataProvider {
-	/// Reads the headers of the snapshot the state of `parent_hash` names next, for the
-	/// candidates it names, from Cardano up to `mc_hash`.
+	/// Reads what the state of `parent_hash` says is due, from Cardano up to `mc_hash`.
 	///
-	/// Reads nothing when the runtime has no snapshot pallet, or no snapshot is due.
+	/// Reads nothing when the runtime has no snapshot pallet, or nothing is due.
 	pub async fn new<Block, C>(
 		client: &C,
 		data_source: &(dyn SnapshotDataSource + Send + Sync),
@@ -49,13 +49,36 @@ impl SnapshotInherentDataProvider {
 	{
 		let api = client.runtime_api();
 		if !api.has_api::<dyn SnapshotApi<Block>>(parent_hash)? {
-			return Ok(Self { headers: None });
+			return Ok(Self { observation: None });
 		}
-		let Some((snapshot, pools)) = api.next_pool_stake(parent_hash)? else {
-			return Ok(Self { headers: None });
+		let pool_stake = match api.next_pool_stake(parent_hash)? {
+			Some((snapshot, pools)) => {
+				Some(data_source.get_pool_stake_headers(snapshot, &pools, mc_hash).await?)
+			},
+			None => None,
 		};
-		let headers = data_source.get_pool_stake_headers(snapshot, &pools, mc_hash).await?;
-		Ok(Self { headers: Some(headers) })
+		let stake_rows = match api.next_stake_rows(parent_hash)? {
+			Some(request) => {
+				let rows = data_source.get_stake_rows(&request, mc_hash).await?;
+				if rows.is_empty() {
+					// The headers promised rows these pools do not have: db-sync disagrees
+					// with itself, or lags. Nothing to propose; the runtime would refuse it.
+					log::warn!(
+						"No stake rows for snapshot {} after {:?} although its headers count \
+						 delegators",
+						request.snapshot.0,
+						request.after,
+					);
+					None
+				} else {
+					Some(StakeRowsPage { snapshot: request.snapshot, rows })
+				}
+			},
+			None => None,
+		};
+		let observation = (pool_stake.is_some() || stake_rows.is_some())
+			.then_some(SnapshotObservation { pool_stake, stake_rows });
+		Ok(Self { observation })
 	}
 }
 
@@ -65,8 +88,8 @@ impl sp_inherents::InherentDataProvider for SnapshotInherentDataProvider {
 		&self,
 		inherent_data: &mut sp_inherents::InherentData,
 	) -> Result<(), sp_inherents::Error> {
-		match &self.headers {
-			Some(headers) => inherent_data.put_data(INHERENT_IDENTIFIER, headers),
+		match &self.observation {
+			Some(observation) => inherent_data.put_data(INHERENT_IDENTIFIER, observation),
 			None => Ok(()),
 		}
 	}

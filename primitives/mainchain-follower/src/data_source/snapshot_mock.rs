@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use crate::SnapshotDataSource;
-use midnight_primitives_snapshot::PoolStakeHeaders;
+use midnight_primitives_snapshot::{PoolStakeHeaders, StakeRow, StakeRowsRequest};
 use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber};
 
 /// A Cardano with no stake: every pool has none, and an empty certificate.
@@ -47,5 +47,13 @@ impl SnapshotDataSource for SnapshotDataSourceMock {
 				})
 				.collect(),
 		})
+	}
+
+	async fn get_stake_rows(
+		&self,
+		_request: &StakeRowsRequest,
+		_up_to_block: &McBlockHash,
+	) -> Result<Vec<StakeRow>, Box<dyn std::error::Error + Send + Sync>> {
+		Ok(Vec::new())
 	}
 }

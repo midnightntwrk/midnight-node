@@ -58,8 +58,8 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 		vec![
 			PoolStakeHeader {
 				pool_id: pool(0xa0),
-				ada: 300,
-				delegator_count: 2,
+				ada: 307,
+				delegator_count: 3,
 				retired: false,
 				margin: (1, 10),
 				owners: vec![[0x01; 28], [0x02; 28]],
@@ -113,4 +113,66 @@ async fn no_pools_need_no_query() {
 		.await
 		.unwrap();
 	assert!(headers.pools.is_empty());
+}
+
+mod stake_rows {
+	use super::*;
+
+	fn request(pools: &[u8], after: Option<StakeCredential>, max_rows: u32) -> StakeRowsRequest {
+		StakeRowsRequest {
+			snapshot: McEpochNumber(10),
+			pools: pools.iter().map(|p| pool(*p)).collect(),
+			after,
+			max_rows,
+		}
+	}
+
+	fn row(pool_byte: u8, credential: StakeCredential, lovelace: u64) -> StakeRow {
+		StakeRow { pool_id: pool(pool_byte), credential, lovelace }
+	}
+
+	async fn rows(request: &StakeRowsRequest) -> Vec<StakeRow> {
+		let (db, _container) = crate::test_db::test_db(MIGRATIONS).await;
+		let source = CandidatesDataSourceImpl::new(db, None).await.unwrap();
+		source.get_stake_rows(request, &McBlockHash([0x09; 32])).await.unwrap()
+	}
+
+	#[tokio::test]
+	async fn reads_the_distribution_by_pool_then_keys_before_scripts() {
+		assert_eq!(
+			rows(&request(&[0xa0, 0xb0], None, 10)).await,
+			vec![
+				row(0xa0, StakeCredential::Key([0x01; 28]), 200),
+				row(0xa0, StakeCredential::Key([0x02; 28]), 100),
+				row(0xa0, StakeCredential::Script([0x00; 28]), 7),
+				row(0xb0, StakeCredential::Key([0x03; 28]), 50),
+			]
+		);
+	}
+
+	#[tokio::test]
+	async fn pages_follow_the_cursor_into_the_next_pool() {
+		assert_eq!(
+			rows(&request(&[0xa0, 0xb0], None, 2)).await,
+			vec![
+				row(0xa0, StakeCredential::Key([0x01; 28]), 200),
+				row(0xa0, StakeCredential::Key([0x02; 28]), 100),
+			]
+		);
+		assert_eq!(
+			rows(&request(&[0xa0, 0xb0], Some(StakeCredential::Key([0x02; 28])), 2)).await,
+			vec![
+				row(0xa0, StakeCredential::Script([0x00; 28]), 7),
+				row(0xb0, StakeCredential::Key([0x03; 28]), 50),
+			]
+		);
+	}
+
+	#[tokio::test]
+	async fn only_the_requested_pools_are_read() {
+		assert_eq!(
+			rows(&request(&[0xb0], None, 10)).await,
+			vec![row(0xb0, StakeCredential::Key([0x03; 28]), 50)]
+		);
+	}
 }

@@ -1,13 +1,14 @@
 #runtime #node #decentralization #staking
 
-# Stake snapshot, Phase 1: each candidate's ADA stake and Cardano certificate
+# Stake snapshot: each candidate's ADA stake, certificate and delegators
 
 Behind the `decentralization` feature, adds `pallet-snapshot` (pallet index 25) and
 `midnight-primitives-snapshot`, which build the NIGHT stake snapshot of each Cardano epoch
-(NIGHT Staking on Cardano MIP, revision 774a050, rules 16 to 23). This change adds Phase 1.
+(NIGHT Staking on Cardano MIP, revision 774a050, rules 16 to 23), filled in by one
+inherent per block that carries Phase 1, Phase 2 or both.
 
-Once snapshot `S`'s registration point is final, one inherent carries a `PoolStakeHeader`
-for each registered candidate of `S`:
+Phase 1: once snapshot `S`'s registration point is final, the inherent carries a
+`PoolStakeHeader` for each registered candidate of `S`:
 
 - its ADA stake and number of delegators in the `epoch_stake` of Cardano epoch `S - 2`,
   the stake distribution Ariadne reads for `S`;
@@ -20,6 +21,14 @@ candidates. The stake and certificates are checked by every node against its own
 which must hold the Cardano block the Midnight block names. db-sync stores a margin as a
 `float8`; the node reads it back as the reduced fraction of PostgreSQL's shortest decimal.
 
-The headers are stored per snapshot and pool and served by `SnapshotApi::pool_stake`.
-Committee selection does not read them yet, and the delegators' rows (Phase 2) follow
-separately. Weights are placeholders until the pallet is benchmarked.
+Phase 2: once a snapshot's headers are in, the inherent carries that distribution's rows
+for its candidates, one per delegating stake credential, in pages of at most 2,000 that
+follow a cursor the runtime keeps (pool, then credential, keys before scripts). The runtime
+accepts a page only if it continues the cursor and fits the headers: each pool's rows must
+number its delegator count and add up to its ADA stake. Snapshots' rows come in order, and
+a newer snapshot's headers may arrive while an older one's rows are still coming in.
+
+The headers and rows are stored per snapshot and pool and served by `SnapshotApi::pool_stake`
+and `SnapshotApi::stake_rows`; `SnapshotApi::next_pool_stake` and `next_stake_rows` tell the
+node what is due. Committee selection does not read them yet, and the snapshot record's
+`snapshot_id` is not computed yet. Weights are placeholders until the pallet is benchmarked.

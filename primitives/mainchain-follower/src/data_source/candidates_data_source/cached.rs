@@ -545,4 +545,13 @@ impl crate::SnapshotDataSource for CandidateDataSourceCached {
 		crate::SnapshotDataSource::get_pool_stake_headers(&self.inner, snapshot, pools, up_to_block)
 			.await
 	}
+
+	async fn get_stake_rows(
+		&self,
+		request: &midnight_primitives_snapshot::StakeRowsRequest,
+		up_to_block: &McBlockHash,
+	) -> Result<Vec<midnight_primitives_snapshot::StakeRow>, Box<dyn std::error::Error + Send + Sync>>
+	{
+		crate::SnapshotDataSource::get_stake_rows(&self.inner, request, up_to_block).await
+	}
 }
