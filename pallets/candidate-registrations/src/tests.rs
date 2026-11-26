@@ -11,6 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![allow(clippy::unwrap_in_result)] // test helpers: a failed conversion is a broken test
+
 use frame_support::inherent::{InherentData, ProvideInherent};
 use frame_support::traits::Hooks;
 use frame_support::{assert_noop, assert_ok, pallet_prelude::DispatchResultWithPostInfo};
