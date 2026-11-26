@@ -96,10 +96,11 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type DParameterStorage<T: Config> = StorageValue<_, (u16, u16), ValueQuery>;
 
-	/// `cnight_weight` at activation: 1, the MIP's value, itself a placeholder (Open
-	/// Question 6). Genesis and [`crate::migrations::InitializeCnightWeight`] set it.
+	/// `cnight_weight` at activation: 1/1000, below the MIP's placeholder of 1 (Open
+	/// Question 6), so that pools Cardano's block producers delegate little ADA to stay low.
+	/// Genesis and [`crate::migrations::InitializeCnightWeight`] set it.
 	#[cfg(feature = "decentralization")]
-	pub const INITIAL_CNIGHT_WEIGHT: (u64, u64) = (1, 1);
+	pub const INITIAL_CNIGHT_WEIGHT: (u64, u64) = (1, 1_000);
 
 	/// `cnight_weight` as (numerator, denominator): the lovelace of virtual stake per STAR of
 	/// staked cNIGHT (NIGHT Staking on Cardano MIP, rule 25). Always set, by genesis or by

@@ -348,14 +348,14 @@ mod cnight_weight {
 	}
 
 	#[test]
-	fn genesis_sets_it_to_one() {
+	fn genesis_sets_the_initial_value() {
 		genesis_ext().execute_with(|| {
-			assert_eq!(SystemParameters::get_cnight_weight(), (1, 1));
+			assert_eq!(SystemParameters::get_cnight_weight(), INITIAL_CNIGHT_WEIGHT);
 		});
 	}
 
 	#[test]
-	fn the_migration_sets_it_to_one_once_and_says_so() {
+	fn the_migration_sets_the_initial_value_once_and_says_so() {
 		// A chain from before the feature: no cnight_weight.
 		new_test_ext().execute_with(|| {
 			System::set_block_number(1);
@@ -364,7 +364,7 @@ mod cnight_weight {
 			InitializeCnightWeight::<Test>::on_runtime_upgrade();
 			assert_eq!(CnightWeightStorage::<Test>::get(), INITIAL_CNIGHT_WEIGHT);
 			System::assert_last_event(
-				Event::CnightWeightUpdated { numerator: 1, denominator: 1 }.into(),
+				Event::CnightWeightUpdated { numerator: 1, denominator: 1_000 }.into(),
 			);
 
 			// A value governance set later survives a second run, which does nothing.
@@ -417,7 +417,7 @@ mod cnight_weight {
 				SystemParameters::update_cnight_weight(RuntimeOrigin::signed(1), 2, 1),
 				sp_runtime::DispatchError::BadOrigin
 			);
-			assert_eq!(SystemParameters::get_cnight_weight(), (1, 1));
+			assert_eq!(SystemParameters::get_cnight_weight(), INITIAL_CNIGHT_WEIGHT);
 		});
 	}
 }
