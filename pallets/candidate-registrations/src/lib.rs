@@ -59,6 +59,13 @@
 //! that pool's registration is valid. The operator can read back what was
 //! wrong with it.
 //!
+//! An inactive record stays until no snapshot still kept reads it, then
+//! [`Pallet::prune_inactive`] removes it with its [`PoolOfCrch`] entry. A
+//! pruned pool reads as one that never registered, which is what every later
+//! snapshot made of the inactive record anyway. One check is lost with it: a
+//! second deactivation of the pruned `crch` is ignored as unknown instead of
+//! halting.
+//!
 //! ## Session keys
 //!
 //! This pallet never writes `pallet_session`. The committee hand-off is the
@@ -228,7 +235,7 @@ pub mod pallet {
 			reason: RegistrationInvalidReason,
 		},
 		/// A pool inactivated its registration on Cardano. The record stays in
-		/// the map, marked inactive.
+		/// the map, marked inactive, until [`Pallet::prune_inactive`] removes it.
 		Inactivated {
 			/// blake2b-224 of the pool's cold key.
 			pool_id: MainchainKeyHash,
@@ -294,7 +301,8 @@ pub mod pallet {
 	/// One entry per pool, for its latest registration: a registration under a
 	/// new `crch` drops the pool's previous entry, so the index is no larger
 	/// than [`Registrations`]. A deactivated pool keeps its entry, so a second
-	/// deactivation still reaches the `Inactive` record and halts.
+	/// deactivation still reaches the `Inactive` record and halts, until the
+	/// record is pruned.
 	#[pallet::storage]
 	pub type PoolOfCrch<T: Config> =
 		StorageMap<_, Blake2_128Concat, CrchHash, MainchainKeyHash, OptionQuery>;
@@ -304,6 +312,25 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type SessionKeyOwners<T: Config> =
 		StorageMap<_, Blake2_128Concat, (KeyTypeIdBytes, KeyBytes), T::AccountId, OptionQuery>;
+
+	/// Pools whose current record is `Inactive`, by the Cardano epoch that
+	/// deactivated them: what [`Pallet::prune_inactive`] removes without scanning
+	/// [`Registrations`].
+	#[pallet::storage]
+	pub type InactiveSince<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		Blake2_128Concat,
+		MainchainKeyHash,
+		(),
+		OptionQuery,
+	>;
+
+	/// The last epoch whose inactive records [`Pallet::prune_inactive`] has removed in
+	/// full.
+	#[pallet::storage]
+	pub type InactivePrunedThrough<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
 	/// Size of [`Registrations`], kept so the map bound can be enforced
 	/// without counting the map.
@@ -768,6 +795,13 @@ pub mod pallet {
 				observed,
 				RegistrationRecord::<KeysOf<T>>::inactivated(observed, crch_hash),
 			);
+			InactiveSince::<T>::insert(observed.mc_epoch, pool_id, ());
+			// Pruning starts from the first epoch anything was deactivated in, not from 0.
+			if !InactivePrunedThrough::<T>::exists() {
+				InactivePrunedThrough::<T>::put(McEpochNumber(
+					observed.mc_epoch.0.saturating_sub(1),
+				));
+			}
 			Self::deposit_event(Event::<T>::Inactivated { pool_id, utxo: observed.utxo });
 			Applied::Continue
 		}
@@ -808,7 +842,8 @@ pub mod pallet {
 				},
 			};
 
-			let current = Self::registration(&pool_id);
+			let history = Registrations::<T>::get(pool_id);
+			let current = history.as_ref().map(|history| history.current().clone());
 			let replaces_existing = current.is_some();
 
 			if !replaces_existing && RegistrationCount::<T>::get() >= T::MaxRegistrations::get() {
@@ -853,6 +888,10 @@ pub mod pallet {
 				});
 			}
 			PoolOfCrch::<T>::insert(crch_hash, pool_id);
+			// A pool registering again is no longer one to prune.
+			if let Some(history) = history.filter(|history| history.current().is_inactive()) {
+				InactiveSince::<T>::remove(history.current.mc_epoch, pool_id);
+			}
 
 			Self::store(
 				pool_id,
@@ -871,6 +910,55 @@ pub mod pallet {
 
 			Self::deposit_event(event);
 			Applied::Continue
+		}
+
+		/// Removes inactive records no snapshot after `settled` reads any more: those of pools
+		/// deactivated in epoch `settled - SNAPSHOT_EPOCH_OFFSET` or earlier, with their
+		/// [`PoolOfCrch`] entries. Removes at most `max` and returns how many; call again until
+		/// it returns fewer.
+		///
+		/// A pool deactivated in epoch `Y` is inactive at both read points of every snapshot
+		/// from `Y + SNAPSHOT_EPOCH_OFFSET + 1` on, where a pool with no record reads the same.
+		/// The caller decides when snapshot `settled` is settled: its rewards paid.
+		pub fn prune_inactive(settled: McEpochNumber, max: u32) -> u32 {
+			let Some(through) = settled
+				.0
+				.checked_sub(midnight_primitives_candidate_registrations::SNAPSHOT_EPOCH_OFFSET)
+			else {
+				return 0;
+			};
+			let mut removed = 0;
+			let first = InactivePrunedThrough::<T>::get().map_or(0, |e| e.0.saturating_add(1));
+			for epoch in first..=through {
+				let epoch = McEpochNumber(epoch);
+				for (pool_id, ()) in InactiveSince::<T>::drain_prefix(epoch) {
+					Self::remove_inactive(pool_id, epoch);
+					removed += 1;
+					if removed == max {
+						return removed;
+					}
+				}
+				InactivePrunedThrough::<T>::put(epoch);
+			}
+			removed
+		}
+
+		/// Removes `pool_id`'s record if it is still the inactive one `epoch` left.
+		fn remove_inactive(pool_id: MainchainKeyHash, epoch: McEpochNumber) {
+			let Some(history) = Registrations::<T>::get(pool_id) else {
+				return;
+			};
+			if !history.current().is_inactive() || history.current.mc_epoch != epoch {
+				return;
+			}
+			let crch_hash = history.current().crch_hash();
+			PoolOfCrch::<T>::mutate_exists(crch_hash, |owner| {
+				if *owner == Some(pool_id) {
+					*owner = None;
+				}
+			});
+			Registrations::<T>::remove(pool_id);
+			RegistrationCount::<T>::mutate(|count| *count = count.saturating_sub(1));
 		}
 
 		/// Makes `record` the pool's state as of the Cardano epoch it was observed in.

@@ -2041,3 +2041,94 @@ fn a_pool_has_an_active_node_at_the_snapshot_point_from_registration_to_deactiva
 		assert!(!active_at(16));
 	});
 }
+
+mod pruning_inactive {
+	use super::*;
+	use crate::pallet::{InactiveSince, PoolOfCrch};
+
+	fn prune(settled: u32, max: u32) -> u32 {
+		pallet::Pallet::<Test>::prune_inactive(McEpochNumber(settled), max)
+	}
+
+	/// Registers `operator` in epoch 10 and deactivates it in epoch `deactivated`.
+	fn register_then_deactivate(operator: &Operator, block: u32, deactivated: u32) {
+		assert_ok!(apply(vec![observed_in(
+			operator.register(),
+			CardanoTxPosition::new(block, 0),
+			McEpochNumber(10)
+		)]));
+		assert_ok!(apply(vec![observed_in(
+			inactive_deposit_of(operator),
+			CardanoTxPosition::new(block + 1, 0),
+			McEpochNumber(deactivated)
+		)]));
+	}
+
+	#[test]
+	fn an_inactive_record_goes_once_no_kept_snapshot_reads_it() {
+		new_test_ext().execute_with(|| {
+			let operator = Operator::from_seed(26);
+			register_then_deactivate(&operator, 100, 12);
+
+			// Snapshot 15 still reads the start of epoch 12, before the deactivation.
+			assert_eq!(prune(14, 10), 0);
+			assert!(record_of(operator.pool_id()).is_some());
+
+			assert_eq!(prune(15, 10), 1);
+			assert_eq!(record_of(operator.pool_id()), None);
+			assert_eq!(PoolOfCrch::<Test>::get(operator.crch_hash()), None);
+			assert_eq!(RegistrationCount::<Test>::get(), 0);
+			assert_eq!(InactiveSince::<Test>::iter().count(), 0);
+		});
+	}
+
+	#[test]
+	fn a_pool_that_registered_again_is_kept() {
+		new_test_ext().execute_with(|| {
+			let operator = Operator::from_seed(27);
+			register_then_deactivate(&operator, 100, 12);
+			assert_ok!(apply(vec![observed_in(
+				operator.register(),
+				CardanoTxPosition::new(102, 0),
+				McEpochNumber(13)
+			)]));
+
+			assert_eq!(prune(20, 10), 0);
+			assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
+			assert_eq!(PoolOfCrch::<Test>::get(operator.crch_hash()), Some(operator.pool_id()));
+			assert_eq!(RegistrationCount::<Test>::get(), 1);
+		});
+	}
+
+	#[test]
+	fn pruning_resumes_where_the_last_call_stopped() {
+		new_test_ext().execute_with(|| {
+			let operators: Vec<_> = (28..31).map(Operator::from_seed).collect();
+			for (i, operator) in operators.iter().enumerate() {
+				register_then_deactivate(operator, 100 + 2 * i as u32, 12);
+			}
+
+			assert_eq!(prune(15, 2), 2);
+			assert_eq!(prune(15, 2), 1);
+			assert_eq!(prune(15, 2), 0);
+			assert!(operators.iter().all(|o| record_of(o.pool_id()).is_none()));
+			assert_eq!(RegistrationCount::<Test>::get(), 0);
+		});
+	}
+
+	#[test]
+	fn a_deactivation_of_a_pruned_crch_is_ignored() {
+		new_test_ext().execute_with(|| {
+			let operator = Operator::from_seed(31);
+			register_then_deactivate(&operator, 100, 12);
+			assert_eq!(prune(15, 10), 1);
+
+			assert_ok!(apply(vec![observed_in(
+				inactive_deposit_of(&operator),
+				CardanoTxPosition::new(110, 0),
+				McEpochNumber(16)
+			)]));
+			assert_eq!(record_of(operator.pool_id()), None);
+		});
+	}
+}

@@ -110,6 +110,10 @@ impl pallet_snapshot::SnapshotCandidates for RegisteredSnapshotCandidates {
 		pallet_candidate_registrations::ReadThroughEpoch::<crate::Runtime>::get()
 	}
 
+	fn prune_inactive(settled: sidechain_domain::McEpochNumber, max: u32) -> u32 {
+		crate::CandidateRegistrations::prune_inactive(settled, max)
+	}
+
 	fn latest_complete() -> Option<sidechain_domain::McEpochNumber> {
 		pallet_candidate_registrations::ReadThroughEpoch::<crate::Runtime>::get().map(|read| {
 			sidechain_domain::McEpochNumber(
@@ -158,6 +162,10 @@ impl pallet_snapshot::SnapshotLocksSource for NightStakingSnapshotLocks {
 			})
 			.collect();
 		Some((locks, page.next))
+	}
+
+	fn prune_spent(settled: sidechain_domain::McEpochNumber, max: u32) -> u32 {
+		crate::NightStaking::prune_spent(settled, max)
 	}
 }
 

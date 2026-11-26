@@ -40,6 +40,7 @@ parameter_types! {
 	pub const MaxOwnersPerPool: u32 = 2;
 	pub const MaxStakeRowsPerBlock: u32 = 3;
 	pub const MaxLocksVisitedPerBlock: u32 = 2;
+	pub const MaxPrunedPerBlock: u32 = 2;
 }
 
 thread_local! {
@@ -50,6 +51,12 @@ thread_local! {
 	/// Lock events read through this snapshot's snapshot point, and every pool's locks.
 	static LOCKS: RefCell<(u32, Vec<(MainchainKeyHash, SnapshotLock)>)> =
 		const { RefCell::new((0, Vec::new())) };
+	/// The calls to `prune_spent`, and how many locks each call still finds.
+	static PRUNED_LOCKS: RefCell<(Vec<(u32, u32)>, Vec<u32>)> =
+		const { RefCell::new((Vec::new(), Vec::new())) };
+	/// The calls to `prune_inactive`, and how many registrations each call still finds.
+	static PRUNED_REGISTRATIONS: RefCell<(Vec<(u32, u32)>, Vec<u32>)> =
+		const { RefCell::new((Vec::new(), Vec::new())) };
 	/// The current `cnight_weight`, and the epoch Cardano is read through.
 	static CNIGHT_WEIGHT: RefCell<((u64, u64), Option<u32>)> = const { RefCell::new(((1, 1), None)) };
 }
@@ -134,6 +141,26 @@ pub fn set_owned_locks(through: u32, locks: &[(u8, u8, u128, u8, u8)]) {
 	});
 }
 
+/// Makes the next calls to `prune_spent` remove these many locks each, then none.
+pub fn set_spent_locks_to_prune(per_call: &[u32]) {
+	PRUNED_LOCKS.with(|p| p.borrow_mut().1 = per_call.to_vec());
+}
+
+/// The calls made to `prune_spent`: (settled snapshot, max).
+pub fn prune_spent_calls() -> Vec<(u32, u32)> {
+	PRUNED_LOCKS.with(|p| p.borrow().0.clone())
+}
+
+/// Makes the next calls to `prune_inactive` remove these many registrations each, then none.
+pub fn set_inactive_registrations_to_prune(per_call: &[u32]) {
+	PRUNED_REGISTRATIONS.with(|p| p.borrow_mut().1 = per_call.to_vec());
+}
+
+/// The calls made to `prune_inactive`: (settled snapshot, max).
+pub fn prune_inactive_calls() -> Vec<(u32, u32)> {
+	PRUNED_REGISTRATIONS.with(|p| p.borrow().0.clone())
+}
+
 /// The terms every mock candidate has.
 pub fn terms(pool: &MainchainKeyHash) -> CandidateTerms {
 	CandidateTerms { reward_address: [pool.0[0]; 32], fixed_cost: u128::from(pool.0[0]) }
@@ -163,6 +190,14 @@ impl SnapshotCandidates for MockCandidates {
 
 	fn read_through() -> Option<McEpochNumber> {
 		CNIGHT_WEIGHT.with(|w| w.borrow().1.map(McEpochNumber))
+	}
+
+	fn prune_inactive(settled: McEpochNumber, max: u32) -> u32 {
+		PRUNED_REGISTRATIONS.with(|p| {
+			let mut p = p.borrow_mut();
+			p.0.push((settled.0, max));
+			if p.1.is_empty() { 0 } else { p.1.remove(0) }
+		})
 	}
 }
 
@@ -198,12 +233,21 @@ impl SnapshotLocksSource for MockLocks {
 			Some((of_pool, next))
 		})
 	}
+
+	fn prune_spent(settled: McEpochNumber, max: u32) -> u32 {
+		PRUNED_LOCKS.with(|p| {
+			let mut p = p.borrow_mut();
+			p.0.push((settled.0, max));
+			if p.1.is_empty() { 0 } else { p.1.remove(0) }
+		})
+	}
 }
 
 impl pallet_snapshot::Config for Test {
 	type Candidates = MockCandidates;
 	type Locks = MockLocks;
 	type MaxLocksVisitedPerBlock = MaxLocksVisitedPerBlock;
+	type MaxPrunedPerBlock = MaxPrunedPerBlock;
 	type CnightWeight = MockCnightWeight;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
@@ -215,6 +259,8 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
 	set_registrations(None, &[]);
 	set_locks(0, &[]);
 	CNIGHT_WEIGHT.with(|w| *w.borrow_mut() = ((1, 1), None));
+	PRUNED_LOCKS.with(|p| *p.borrow_mut() = (Vec::new(), Vec::new()));
+	PRUNED_REGISTRATIONS.with(|p| *p.borrow_mut() = (Vec::new(), Vec::new()));
 	let storage = RuntimeGenesisConfig::default().build_storage().unwrap();
 	let mut ext = sp_io::TestExternalities::new(storage);
 	ext.execute_with(|| System::set_block_number(1));
