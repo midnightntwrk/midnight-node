@@ -7803,7 +7803,7 @@ dependencies = [
  "midnight-base-crypto",
  "midnight-serialize",
  "midnight-storage-core",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "serde",
  "zeroize",
@@ -7820,7 +7820,7 @@ dependencies = [
  "midnight-base-crypto",
  "midnight-serialize",
  "midnight-storage-core",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 3.1.1",
  "rand 0.8.5",
  "serde",
  "zeroize",
@@ -7904,7 +7904,7 @@ dependencies = [
  "midnight-onchain-runtime 3.1.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "midnight-zswap 8.1.3",
  "rand 0.8.5",
  "rayon",
@@ -7955,7 +7955,7 @@ dependencies = [
  "midnight-node-ledger-helpers",
  "midnight-serialize",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "rayon",
  "serde",
@@ -7987,8 +7987,8 @@ dependencies = [
  "midnight-onchain-runtime 4.0.1",
  "midnight-serialize",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zkir 2.2.0",
  "midnight-zkir 3.2.0",
  "midnight-zswap 9.0.1",
@@ -8191,8 +8191,8 @@ dependencies = [
  "midnight-storage 2.0.5",
  "midnight-storage 3.1.0",
  "midnight-storage-core",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zswap 8.1.3",
  "midnight-zswap 9.0.1",
  "moka 0.11.3",
@@ -8235,8 +8235,8 @@ dependencies = [
  "midnight-serialize",
  "midnight-storage 2.0.5",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zkir 2.2.0",
  "midnight-zswap 8.1.3",
  "midnight-zswap 9.0.1",
@@ -8438,7 +8438,7 @@ dependencies = [
  "midnight-onchain-vm 3.1.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "serde",
  "serde_bytes",
@@ -8464,7 +8464,7 @@ dependencies = [
  "midnight-onchain-vm 4.0.1",
  "midnight-serialize",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 3.1.1",
  "rand 0.8.5",
  "serde",
  "serde_bytes",
@@ -8484,7 +8484,7 @@ dependencies = [
  "midnight-coin-structure 2.0.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "serde",
  "serde_bytes",
@@ -8503,8 +8503,8 @@ dependencies = [
  "midnight-coin-structure 3.0.1",
  "midnight-serialize",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "rand 0.8.5",
  "serde",
  "serde_bytes",
@@ -8525,7 +8525,7 @@ dependencies = [
  "midnight-onchain-state 3.0.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "rpds",
  "serde",
@@ -8547,7 +8547,7 @@ dependencies = [
  "midnight-onchain-state 4.0.1",
  "midnight-serialize",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 3.1.1",
  "rand 0.8.5",
  "rpds",
  "serde",
@@ -8796,9 +8796,8 @@ dependencies = [
 
 [[package]]
 name = "midnight-storage-core"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa4923fc43b6202934516e5b897983a9390d78076ca7059a46c2d17989dbe891"
+version = "1.2.4"
+source = "git+https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git?tag=storage-core-1.2.4-rc.0#8daa6e7e7ac4cf9970ef44ff8a781fd6b5175e1a"
 dependencies = [
  "archery",
  "crypto",
@@ -8835,9 +8834,8 @@ dependencies = [
 
 [[package]]
 name = "midnight-transient-crypto"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "363a7902e27e5c85ce833c0a4404cf9dfb75027e70ff54b3b4cfd4fa2c0c5ad0"
+version = "2.2.1"
+source = "git+https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git?tag=transient-crypto-2.2.1-rc.0#9b01705b359f7e9e20bed71f8bbbfa9c0aeb4305"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -8871,8 +8869,8 @@ dependencies = [
 
 [[package]]
 name = "midnight-transient-crypto"
-version = "3.1.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=transient-crypto-3.1.0-rc.0#61f1a4beee382ba69bf3a7d2136b5f5beaa5e57c"
+version = "3.1.1"
+source = "git+https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git?tag=transient-crypto-3.1.1-rc.0#081c287e4ecd0121bc1ee6d6375145ee2041c55d"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -8967,8 +8965,8 @@ dependencies = [
  "midnight-proofs 0.7.2",
  "midnight-proofs 0.8.2",
  "midnight-serialize",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zk-stdlib 1.2.1",
  "midnight-zk-stdlib 2.4.0",
  "num-bigint",
@@ -8995,7 +8993,7 @@ dependencies = [
  "midnight-curves 0.3.1",
  "midnight-proofs 0.8.2",
  "midnight-serialize",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zk-stdlib 2.4.0",
  "num-bigint",
  "num-traits",
@@ -9028,7 +9026,7 @@ dependencies = [
  "midnight-onchain-runtime 3.1.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "serde",
  "tracing",
@@ -9054,8 +9052,8 @@ dependencies = [
  "midnight-onchain-runtime 4.0.1",
  "midnight-serialize",
  "midnight-storage 3.1.0",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zkir 2.2.0",
  "rand 0.8.5",
  "serde",
