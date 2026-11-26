@@ -26,6 +26,7 @@ use core::marker::PhantomData;
 /// Weight functions needed for `pallet_snapshot`.
 pub trait WeightInfo {
 	fn set_pool_stake(n: u32) -> Weight;
+	fn set_stake_rows(n: u32) -> Weight;
 }
 
 /// Weights for `pallet_snapshot` using the Substrate node and recommended hardware.
@@ -41,11 +42,25 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(3_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64.saturating_mul(n.into())))
 	}
+
+	/// One header read per row, and one chunk write per pool the page touches (at most
+	/// one per row). Placeholder until benchmarks are run.
+	fn set_stake_rows(n: u32) -> Weight {
+		Weight::from_parts(10_000_000, 1500)
+			.saturating_add(Weight::from_parts(1_000_000, 100).saturating_mul(n.into()))
+			.saturating_add(T::DbWeight::get().reads(3_u64))
+			.saturating_add(T::DbWeight::get().reads(1_u64.saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(2_u64))
+			.saturating_add(T::DbWeight::get().writes(2_u64.saturating_mul(n.into())))
+	}
 }
 
 // For backwards compatibility and tests.
 impl WeightInfo for () {
 	fn set_pool_stake(_n: u32) -> Weight {
+		Weight::zero()
+	}
+	fn set_stake_rows(_n: u32) -> Weight {
 		Weight::zero()
 	}
 }

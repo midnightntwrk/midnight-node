@@ -108,6 +108,18 @@ pub mod inherent_provider {
 			midnight_primitives_snapshot::PoolStakeHeaders,
 			Box<dyn std::error::Error + Send + Sync>,
 		>;
+
+		/// Phase 2: the next rows of the stake distribution of `request.snapshot - 2`
+		/// for `request.pools`, from the first pool after `request.after`, ascending by
+		/// pool then credential, at most `request.max_rows`.
+		async fn get_stake_rows(
+			&self,
+			request: &midnight_primitives_snapshot::StakeRowsRequest,
+			up_to_block: &McBlockHash,
+		) -> Result<
+			Vec<midnight_primitives_snapshot::StakeRow>,
+			Box<dyn std::error::Error + Send + Sync>,
+		>;
 	}
 
 	/// Reads NIGHT delegation lock transactions from Cardano.

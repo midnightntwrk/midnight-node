@@ -11,13 +11,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Reading a NIGHT stake snapshot's Phase 1 from db-sync (MIP rules 16, 18 and 19).
+//! Reading a NIGHT stake snapshot from db-sync (MIP rules 16, 18, 19 and 23): Phase 1's
+//! pool stake headers and Phase 2's stake rows.
 
 use super::{CandidatesDataSourceImpl, observed_async_trait};
 use crate::SnapshotDataSource;
 use crate::data_source::metrics::start_sub_query_timer;
 use db_sync_sqlx::EpochNumber;
-use midnight_primitives_snapshot::{PoolStakeHeader, PoolStakeHeaders, STAKE_EPOCH_OFFSET};
+use midnight_primitives_snapshot::{
+	PoolStakeHeader, PoolStakeHeaders, STAKE_EPOCH_OFFSET, StakeCredential, StakeRow,
+	StakeRowsRequest,
+};
 use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber};
 use sqlx::{Pool, Postgres};
 use std::collections::BTreeMap;
@@ -41,12 +45,97 @@ impl SnapshotDataSource for CandidatesDataSourceImpl {
 		let rows = read_pool_stake(&self.pool, snapshot, pools).await?;
 		Ok(assemble_pool_stake_headers(snapshot, pools, rows)?)
 	}
+
+	async fn get_stake_rows(
+		&self,
+		request: &StakeRowsRequest,
+		up_to_block: &McBlockHash,
+	) -> Result<Vec<StakeRow>, Box<dyn std::error::Error + Send + Sync>> {
+		self.tip_block_number(up_to_block).await?;
+		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "snapshot_get_stake_rows");
+		let rows = read_stake_rows(&self.pool, request).await?;
+		Ok(rows.into_iter().map(StakeRow::try_from).collect::<Result<_, _>>()?)
+	}
 });
+
+/// One row of the stake distribution.
+#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
+pub(crate) struct StakeDistributionRow {
+	pub pool_hash: [u8; 28],
+	/// 0 for a stake key, 1 for a stake script: bit 4 of the stake address's header byte.
+	pub kind: i32,
+	/// The stake address without its header byte.
+	pub credential: Vec<u8>,
+	/// Lovelace, as decimal text.
+	pub lovelace: String,
+}
+
+impl TryFrom<StakeDistributionRow> for StakeRow {
+	type Error = String;
+	fn try_from(row: StakeDistributionRow) -> Result<Self, String> {
+		let hash: [u8; 28] = row
+			.credential
+			.try_into()
+			.map_err(|c: Vec<u8>| format!("stake credential of {} bytes, not 28", c.len()))?;
+		let credential = match row.kind {
+			0 => StakeCredential::Key(hash),
+			1 => StakeCredential::Script(hash),
+			other => return Err(format!("stake credential kind {other}")),
+		};
+		let lovelace = row
+			.lovelace
+			.parse::<u64>()
+			.map_err(|e| format!("stake {:?}: {e}", row.lovelace))?;
+		Ok(StakeRow { pool_id: MainchainKeyHash(row.pool_hash), credential, lovelace })
+	}
+}
+
+/// The next rows of the stake distribution Ariadne reads for `request.snapshot`, for
+/// `request.pools`, after `request.after` in the first of them, in the order Phase 2 walks:
+/// pool, then credential kind, then credential hash, as `StakeCredential` orders.
+pub(crate) async fn read_stake_rows(
+	pool: &Pool<Postgres>,
+	request: &StakeRowsRequest,
+) -> Result<Vec<StakeDistributionRow>, sqlx::Error> {
+	let Some(first) = request.pools.first() else {
+		return Ok(Vec::new());
+	};
+	let hashes: Vec<Vec<u8>> = request.pools.iter().map(|p| p.0.to_vec()).collect();
+	// Before every credential of the first pool when nothing of it has been taken.
+	let (after_kind, after_hash) = match request.after {
+		None => (-1, Vec::new()),
+		Some(StakeCredential::Key(hash)) => (0, hash.to_vec()),
+		Some(StakeCredential::Script(hash)) => (1, hash.to_vec()),
+	};
+	sqlx::query_as::<_, StakeDistributionRow>(
+		"SELECT * FROM (
+			SELECT pool_hash.hash_raw AS pool_hash,
+				(get_byte(stake_address.hash_raw, 0) & 16) >> 4 AS kind,
+				substring(stake_address.hash_raw from 2) AS credential,
+				CAST(epoch_stake.amount AS TEXT) AS lovelace
+			FROM epoch_stake
+			INNER JOIN pool_hash ON pool_hash.id = epoch_stake.pool_id
+			INNER JOIN stake_address ON stake_address.id = epoch_stake.addr_id
+			WHERE epoch_stake.epoch_no = $1 AND pool_hash.hash_raw = ANY($2)
+		) AS rows
+		WHERE (rows.pool_hash::bytea, rows.kind, rows.credential) > ($3::bytea, $4::int, $5::bytea)
+		ORDER BY rows.pool_hash, rows.kind, rows.credential
+		LIMIT $6",
+	)
+	.bind(EpochNumber(request.snapshot.0.saturating_sub(STAKE_EPOCH_OFFSET)))
+	.bind(&hashes)
+	.bind(first.0.to_vec())
+	.bind(after_kind)
+	.bind(after_hash)
+	.bind(i64::from(request.max_rows))
+	.fetch_all(pool)
+	.await
+}
 
 /// What db-sync holds for the pools of one snapshot, before it is shaped into headers.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct PoolStakeRows {
-	pub stake: Vec<StakeRow>,
+	pub stake: Vec<PoolStakeSumRow>,
 	pub certificates: Vec<CertificateRow>,
 	pub owners: Vec<OwnerRow>,
 	pub retirements: Vec<RetirementRow>,
@@ -54,7 +143,7 @@ pub(crate) struct PoolStakeRows {
 
 /// A pool's stake in the epoch Ariadne reads for the snapshot.
 #[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
-pub(crate) struct StakeRow {
+pub(crate) struct PoolStakeSumRow {
 	pub pool_hash: [u8; 28],
 	/// Lovelace, as decimal text: `SUM` over `lovelace` is `numeric`.
 	pub ada: String,
@@ -99,7 +188,7 @@ pub(crate) async fn read_pool_stake(
 	let stake_epoch = EpochNumber(snapshot.0.saturating_sub(STAKE_EPOCH_OFFSET));
 	let certificate_epoch = EpochNumber(snapshot.0.saturating_sub(CERTIFICATE_EPOCH_OFFSET));
 
-	let stake = sqlx::query_as::<_, StakeRow>(
+	let stake = sqlx::query_as::<_, PoolStakeSumRow>(
 		"SELECT pool_hash.hash_raw AS pool_hash,
 			CAST(SUM(epoch_stake.amount) AS TEXT) AS ada,
 			COUNT(*) AS delegators

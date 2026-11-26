@@ -17,23 +17,33 @@
 //! rewards of that epoch read (NIGHT Staking on Cardano MIP, rules 16 to 23, at
 //! <https://github.com/midnightntwrk/midnight-improvement-proposals/blob/774a0503298c2c89be1a1accdf061f50d090abe7/mips/mip-xxxx-night-staking-on-cardano.md>).
 //!
-//! Snapshot `S` is filled in phases, each an inherent every node checks against its own
-//! db-sync, as registrations and locks are. This pallet holds Phase 1 so far: one
-//! [`PoolStakeHeader`] per registered candidate of `S`, sent once `S`'s registration point
-//! is final, since that decides the candidates.
+//! Snapshot `S` is filled in phases by one inherent per block, which every node checks
+//! against its own db-sync, as registrations and locks are:
 //!
-//! ## Which snapshot comes next
+//! - **Phase 1**: one [`PoolStakeHeader`] per registered candidate of `S`, sent once `S`'s
+//!   registration point is final, since that decides the candidates.
+//! - **Phase 2**: the delegators' rows of those candidates, in pages that follow a cursor
+//!   (pool, then credential). Each pool's rows must number its header's delegator count
+//!   and add up to its ADA stake.
+//!
+//! A block may carry both: Phase 1 of a newer snapshot while the rows of an older one are
+//! still coming in.
+//!
+//! ## Order
 //!
 //! Snapshots are taken in order, none skipped, starting from the latest one whose
-//! registrations are complete when the chain first has any. A node that lags takes the
-//! snapshots it missed one block at a time.
+//! registrations are complete when the chain first has any; their rows follow in the same
+//! order. A node that lags takes what it missed one block at a time.
 //!
 //! ## What the runtime checks
 //!
-//! The candidates are the runtime's own: a header set is accepted only if it names every
-//! registered candidate of the snapshot and nothing else, in ascending order. The stake
+//! The candidates are the runtime's own: headers are accepted only if they name every
+//! registered candidate of the snapshot and nothing else, in ascending order. Rows are
+//! accepted only in cursor order and only while they fit their pool's header. The stake
 //! and the certificates are Cardano's, which only db-sync can state, so for those the
-//! block's author and every verifier compare their own reading.
+//! block's author and every verifier compare their own reading. A part the runtime refuses
+//! is left out of the block, so a disagreement stalls the snapshot, loudly, and nothing
+//! else.
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
@@ -43,8 +53,9 @@ use frame_support::{
 	pallet_prelude::*,
 };
 use frame_system::pallet_prelude::*;
-use midnight_primitives_snapshot::{INHERENT_IDENTIFIER, InherentError, PoolStakeHeaders};
+use midnight_primitives_snapshot::{INHERENT_IDENTIFIER, InherentError, SnapshotObservation};
 pub use pallet::*;
+use sidechain_domain::{MainchainKeyHash, McEpochNumber};
 
 #[cfg(test)]
 mod mock;
@@ -63,8 +74,6 @@ pub trait SnapshotCandidates {
 	fn latest_complete() -> Option<McEpochNumber>;
 }
 
-use sidechain_domain::{MainchainKeyHash, McEpochNumber};
-
 #[frame_support::pallet]
 // clippy 1.100 lints FRAME-generated code; these fire on macro output, not on this module.
 #[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
@@ -72,10 +81,20 @@ pub mod pallet {
 	use super::*;
 	use crate::weights::WeightInfo;
 	use alloc::vec::Vec;
-	use midnight_primitives_snapshot::PoolStakeHeader;
+	use midnight_primitives_snapshot::{
+		PoolStakeHeader, PoolStakeHeaders, StakeCredential, StakeRow, StakeRowsPage,
+		StakeRowsRequest,
+	};
 
 	/// One block's Phase 1 batch: every candidate of one snapshot.
 	pub type PoolStakeBatch<T> = BoundedVec<PoolStakeHeader, <T as Config>::MaxPoolsPerSnapshot>;
+
+	/// One block's Phase 2 page.
+	pub type StakeRowsBatch<T> = BoundedVec<StakeRow, <T as Config>::MaxStakeRowsPerBlock>;
+
+	/// The rows of one pool that one page carried.
+	pub type StakeRowsChunk<T> =
+		BoundedVec<(StakeCredential, u64), <T as Config>::MaxStakeRowsPerBlock>;
 
 	const STORAGE_VERSION: StorageVersion = StorageVersion::new(0);
 
@@ -96,6 +115,10 @@ pub mod pallet {
 		/// How many owners a pool's certificate may name.
 		#[pallet::constant]
 		type MaxOwnersPerPool: Get<u32>;
+
+		/// How many stake rows one block may carry.
+		#[pallet::constant]
+		type MaxStakeRowsPerBlock: Get<u32>;
 
 		/// Weight information for this pallet's extrinsics.
 		type WeightInfo: WeightInfo;
@@ -119,6 +142,25 @@ pub mod pallet {
 		pub owners: BoundedVec<[u8; 28], MaxOwners>,
 	}
 
+	/// Where Phase 2 of one snapshot stands.
+	#[derive(
+		Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
+	)]
+	pub struct RowsCursor {
+		/// The snapshot.
+		pub snapshot: McEpochNumber,
+		/// The index, in [`RowsPools`], of the pool whose rows come next.
+		pub pool_index: u32,
+		/// The last credential of that pool already taken.
+		pub after: Option<StakeCredential>,
+		/// How many of that pool's rows are in.
+		pub rows: u32,
+		/// Their lovelace.
+		pub lovelace: u64,
+		/// How many chunks of that pool are stored.
+		pub chunks: u32,
+	}
+
 	/// The stake of each candidate of each snapshot.
 	#[pallet::storage]
 	pub type PoolStakes<T: Config> = StorageDoubleMap<
@@ -140,6 +182,54 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type NextSnapshot<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
+	/// Each snapshot's candidates that have delegators, ascending: the pools Phase 2 walks.
+	#[pallet::storage]
+	pub type RowsPools<T: Config> = StorageMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		BoundedVec<MainchainKeyHash, T::MaxPoolsPerSnapshot>,
+		OptionQuery,
+	>;
+
+	/// The rows of each candidate of each snapshot, in the chunks the pages carried them in.
+	#[pallet::storage]
+	pub type StakeRows<T: Config> = StorageNMap<
+		_,
+		(
+			NMapKey<Twox64Concat, McEpochNumber>,
+			NMapKey<Blake2_128Concat, MainchainKeyHash>,
+			NMapKey<Twox64Concat, u32>,
+		),
+		StakeRowsChunk<T>,
+		OptionQuery,
+	>;
+
+	/// How many chunks each candidate of each snapshot has, set once the pool's rows are in.
+	#[pallet::storage]
+	pub type StakeRowsChunks<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		Blake2_128Concat,
+		MainchainKeyHash,
+		u32,
+		OptionQuery,
+	>;
+
+	/// Whether all of each snapshot's rows are in.
+	#[pallet::storage]
+	pub type StakeRowsComplete<T: Config> =
+		StorageMap<_, Twox64Concat, McEpochNumber, bool, ValueQuery>;
+
+	/// Phase 2's position, while some snapshot's rows are due.
+	#[pallet::storage]
+	pub type CurrentRows<T: Config> = StorageValue<_, RowsCursor, OptionQuery>;
+
+	/// The snapshot whose rows come next once its headers are in, while none are due.
+	#[pallet::storage]
+	pub type NextRowsSnapshot<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
+
 	#[pallet::storage]
 	pub type InherentExecutedThisBlock<T: Config> = StorageValue<_, bool, ValueQuery>;
 
@@ -153,6 +243,11 @@ pub mod pallet {
 			/// How many candidates it holds.
 			pools: u32,
 		},
+		/// All of a snapshot's stake rows are in.
+		StakeRowsCompleted {
+			/// The snapshot.
+			snapshot: McEpochNumber,
+		},
 	}
 
 	#[pallet::error]
@@ -161,6 +256,8 @@ pub mod pallet {
 		InherentAlreadyExecuted,
 		/// The headers are not the next snapshot's, or do not name exactly its candidates.
 		UnexpectedPoolStake,
+		/// The rows do not continue Phase 2 from its cursor, or do not fit their headers.
+		UnexpectedStakeRows,
 	}
 
 	#[pallet::inherent]
@@ -170,45 +267,43 @@ pub mod pallet {
 		const INHERENT_IDENTIFIER: InherentIdentifier = INHERENT_IDENTIFIER;
 
 		fn create_inherent(data: &InherentData) -> Option<Self::Call> {
-			let headers = match Self::headers_from_inherent_data(data) {
-				Ok(Some(headers)) => headers,
+			let observation = match Self::observation_from_inherent_data(data) {
+				Ok(Some(observation)) => observation,
 				Ok(None) => return None,
 				Err(e) => {
 					log::error!(target: "snapshot", "Failed to decode inherent data: {e:?}");
 					return None;
 				},
 			};
-			let (snapshot, pools) = Self::proposable(headers)?;
-			Some(Call::set_pool_stake { snapshot, pools })
+			Self::proposable(observation)
 		}
 
 		fn check_inherent(call: &Self::Call, data: &InherentData) -> Result<(), Self::Error> {
-			let Call::set_pool_stake { snapshot, pools } = call else {
+			if !Self::is_inherent(call) {
 				return Ok(());
-			};
-			let headers =
-				Self::headers_from_inherent_data(data)?.ok_or(InherentError::Unexpected)?;
+			}
+			let observation =
+				Self::observation_from_inherent_data(data)?.ok_or(InherentError::Unexpected)?;
 			// Compared against what this node would itself propose: an observation it
 			// would not propose is one it does not accept either.
-			let (expected_snapshot, expected) =
-				Self::proposable(headers).ok_or(InherentError::Unexpected)?;
-			if expected_snapshot != *snapshot || expected.as_slice() != pools.as_slice() {
+			let expected = Self::proposable(observation).ok_or(InherentError::Unexpected)?;
+			if expected != *call {
 				return Err(InherentError::Mismatch);
 			}
 			Ok(())
 		}
 
 		fn is_inherent(call: &Self::Call) -> bool {
-			matches!(call, Call::set_pool_stake { .. })
+			matches!(call, Call::apply_snapshot { .. })
 		}
 
 		fn is_inherent_required(data: &InherentData) -> Result<Option<Self::Error>, Self::Error> {
-			let Some(headers) = Self::headers_from_inherent_data(data)? else {
+			let Some(observation) = Self::observation_from_inherent_data(data)? else {
 				return Ok(None);
 			};
 			// Required exactly when proposable, or a node that drops the inherent
 			// rejects its own block.
-			Ok(Self::proposable(headers).map(|_| InherentError::Missing))
+			Ok(Self::proposable(observation).map(|_| InherentError::Missing))
 		}
 	}
 
@@ -226,59 +321,89 @@ pub mod pallet {
 
 	#[pallet::call]
 	impl<T: Config> Pallet<T> {
-		/// Stores the pool stake headers of `snapshot` (Phase 1) and moves on to the
-		/// next snapshot.
+		/// Stores one block's snapshot observation: the pool stake headers of the
+		/// snapshot due next (Phase 1), the next page of the rows due (Phase 2), or both.
 		#[pallet::call_index(0)]
 		#[pallet::weight((
-			T::WeightInfo::set_pool_stake(pools.len() as u32),
+			T::WeightInfo::set_pool_stake(pool_stake.as_ref().map_or(0, |(_, p)| p.len() as u32))
+				.saturating_add(T::WeightInfo::set_stake_rows(
+					stake_rows.as_ref().map_or(0, |(_, r)| r.len() as u32),
+				)),
 			DispatchClass::Mandatory
 		))]
-		pub fn set_pool_stake(
+		pub fn apply_snapshot(
 			origin: OriginFor<T>,
-			snapshot: McEpochNumber,
-			pools: PoolStakeBatch<T>,
+			pool_stake: Option<(McEpochNumber, PoolStakeBatch<T>)>,
+			stake_rows: Option<(McEpochNumber, StakeRowsBatch<T>)>,
 		) -> DispatchResultWithPostInfo {
 			ensure_none(origin)?;
 			ensure!(!InherentExecutedThisBlock::<T>::get(), Error::<T>::InherentAlreadyExecuted);
-			// Unreachable through the inherent, which `proposable` already checks.
-			ensure!(
-				Self::proposable(PoolStakeHeaders { snapshot, pools: pools.to_vec() }).is_some(),
-				Error::<T>::UnexpectedPoolStake
-			);
-			InherentExecutedThisBlock::<T>::put(true);
-
-			let count = pools.len() as u32;
-			for header in pools {
-				PoolStakes::<T>::insert(
-					snapshot,
-					header.pool_id,
-					PoolStake {
-						ada: header.ada,
-						delegator_count: header.delegator_count,
-						retired: header.retired,
-						margin: header.margin,
-						// Bounded by `proposable`.
-						owners: BoundedVec::truncate_from(header.owners),
-					},
+			// Both parts are checked against the state before either is applied, as the
+			// inherent checks them. Unreachable through the inherent.
+			if let Some((snapshot, pools)) = &pool_stake {
+				ensure!(
+					Self::checked_pool_stake(*snapshot, pools.to_vec()).is_some(),
+					Error::<T>::UnexpectedPoolStake
 				);
 			}
-			PoolStakeCount::<T>::insert(snapshot, count);
-			NextSnapshot::<T>::put(McEpochNumber(snapshot.0.saturating_add(1)));
-			Self::deposit_event(Event::<T>::PoolStakeStored { snapshot, pools: count });
+			if let Some((snapshot, rows)) = &stake_rows {
+				ensure!(
+					Self::checked_stake_rows(*snapshot, rows).is_some(),
+					Error::<T>::UnexpectedStakeRows
+				);
+			}
+			InherentExecutedThisBlock::<T>::put(true);
+
+			// Rows first: they belong to an older snapshot, or to none whose headers this
+			// block stores.
+			let rows = stake_rows.as_ref().map_or(0, |(_, r)| r.len() as u32);
+			if let Some((snapshot, rows)) = stake_rows {
+				Self::store_stake_rows(snapshot, rows);
+			}
+			let pools = pool_stake.as_ref().map_or(0, |(_, p)| p.len() as u32);
+			if let Some((snapshot, pools)) = pool_stake {
+				Self::store_pool_stake(snapshot, pools);
+			}
 
 			Ok(PostDispatchInfo {
-				actual_weight: Some(T::WeightInfo::set_pool_stake(count)),
+				actual_weight: Some(
+					T::WeightInfo::set_pool_stake(pools)
+						.saturating_add(T::WeightInfo::set_stake_rows(rows)),
+				),
 				pays_fee: Pays::No,
 			})
 		}
 	}
 
 	impl<T: Config> Pallet<T> {
-		fn headers_from_inherent_data(
+		fn observation_from_inherent_data(
 			data: &InherentData,
-		) -> Result<Option<PoolStakeHeaders>, InherentError> {
-			data.get_data::<PoolStakeHeaders>(&INHERENT_IDENTIFIER)
+		) -> Result<Option<SnapshotObservation>, InherentError> {
+			data.get_data::<SnapshotObservation>(&INHERENT_IDENTIFIER)
 				.map_err(|_| InherentError::DecodeFailed)
+		}
+
+		/// The call this observation should become, if any: each part the runtime would
+		/// accept, and none it would not. The single condition behind `create_inherent`,
+		/// `check_inherent` and `is_inherent_required`.
+		fn proposable(observation: SnapshotObservation) -> Option<Call<T>> {
+			let pool_stake =
+				observation.pool_stake.and_then(|PoolStakeHeaders { snapshot, pools }| {
+					Self::checked_pool_stake(snapshot, pools).map(|pools| (snapshot, pools))
+				});
+			let stake_rows = observation.stake_rows.and_then(|StakeRowsPage { snapshot, rows }| {
+				let rows = StakeRowsBatch::<T>::try_from(rows).ok().or_else(|| {
+					log::error!(
+						target: "snapshot",
+						"Refusing the stake rows of snapshot {}: more than MaxStakeRowsPerBlock.",
+						snapshot.0,
+					);
+					None
+				})?;
+				Self::checked_stake_rows(snapshot, &rows).map(|()| (snapshot, rows))
+			});
+			(pool_stake.is_some() || stake_rows.is_some())
+				.then_some(Call::apply_snapshot { pool_stake, stake_rows })
 		}
 
 		/// The snapshot whose Phase 1 the runtime takes next, with its candidates
@@ -293,10 +418,11 @@ pub mod pallet {
 			Some((snapshot, candidates))
 		}
 
-		/// The call these headers should become, if they should become one: the single
-		/// condition behind `create_inherent`, `check_inherent` and `is_inherent_required`.
-		fn proposable(headers: PoolStakeHeaders) -> Option<(McEpochNumber, PoolStakeBatch<T>)> {
-			let PoolStakeHeaders { snapshot, pools } = headers;
+		/// `pools` as the batch to store for `snapshot`, if the runtime takes them.
+		fn checked_pool_stake(
+			snapshot: McEpochNumber,
+			pools: Vec<PoolStakeHeader>,
+		) -> Option<PoolStakeBatch<T>> {
 			let refuse = |why: &str| {
 				log::error!(
 					target: "snapshot",
@@ -333,7 +459,193 @@ pub mod pallet {
 			let Ok(pools) = PoolStakeBatch::<T>::try_from(pools) else {
 				return refuse("more candidates than MaxPoolsPerSnapshot");
 			};
-			Some((snapshot, pools))
+			Some(pools)
+		}
+
+		fn store_pool_stake(snapshot: McEpochNumber, pools: PoolStakeBatch<T>) {
+			let count = pools.len() as u32;
+			let mut with_rows = Vec::new();
+			for header in pools {
+				if header.delegator_count > 0 {
+					with_rows.push(header.pool_id);
+				}
+				PoolStakes::<T>::insert(
+					snapshot,
+					header.pool_id,
+					PoolStake {
+						ada: header.ada,
+						delegator_count: header.delegator_count,
+						retired: header.retired,
+						margin: header.margin,
+						// Bounded by `checked_pool_stake`.
+						owners: BoundedVec::truncate_from(header.owners),
+					},
+				);
+			}
+			// Ascending, as `checked_pool_stake` requires of the headers.
+			RowsPools::<T>::insert(snapshot, BoundedVec::truncate_from(with_rows));
+			PoolStakeCount::<T>::insert(snapshot, count);
+			NextSnapshot::<T>::put(McEpochNumber(snapshot.0.saturating_add(1)));
+			Self::deposit_event(Event::<T>::PoolStakeStored { snapshot, pools: count });
+
+			// Rows start with the first snapshot that has headers, then follow in order.
+			if CurrentRows::<T>::get().is_none()
+				&& NextRowsSnapshot::<T>::get().is_none_or(|next| next == snapshot)
+			{
+				Self::start_rows(snapshot);
+			}
+		}
+
+		/// Starts Phase 2 of `snapshot`, or completes it at once when no candidate has
+		/// delegators.
+		fn start_rows(snapshot: McEpochNumber) {
+			if RowsPools::<T>::get(snapshot).is_some_and(|pools| !pools.is_empty()) {
+				CurrentRows::<T>::put(RowsCursor {
+					snapshot,
+					pool_index: 0,
+					after: None,
+					rows: 0,
+					lovelace: 0,
+					chunks: 0,
+				});
+			} else {
+				Self::complete_rows(snapshot);
+			}
+		}
+
+		fn complete_rows(snapshot: McEpochNumber) {
+			CurrentRows::<T>::kill();
+			StakeRowsComplete::<T>::insert(snapshot, true);
+			Self::deposit_event(Event::<T>::StakeRowsCompleted { snapshot });
+			let next = McEpochNumber(snapshot.0.saturating_add(1));
+			if PoolStakeCount::<T>::contains_key(next) {
+				NextRowsSnapshot::<T>::kill();
+				Self::start_rows(next);
+			} else {
+				NextRowsSnapshot::<T>::put(next);
+			}
+		}
+
+		/// Where Phase 2 stands, for the node to read on from.
+		pub fn next_stake_rows() -> Option<StakeRowsRequest> {
+			let cursor = CurrentRows::<T>::get()?;
+			let pools = RowsPools::<T>::get(cursor.snapshot)?;
+			Some(StakeRowsRequest {
+				snapshot: cursor.snapshot,
+				pools: pools.into_iter().skip(cursor.pool_index as usize).collect(),
+				after: cursor.after,
+				max_rows: T::MaxStakeRowsPerBlock::get(),
+			})
+		}
+
+		/// Walks `rows` from the cursor, as storing them would: the cursor after them, and
+		/// each pool's rows with the chunk index they go to. `None`, logged, when they do
+		/// not continue the cursor or do not fit their headers.
+		#[allow(clippy::type_complexity)]
+		fn walk_stake_rows(
+			snapshot: McEpochNumber,
+			rows: &[StakeRow],
+		) -> Option<(
+			RowsCursor,
+			Vec<(MainchainKeyHash, u32, Vec<(StakeCredential, u64)>)>,
+			Vec<(MainchainKeyHash, u32)>,
+		)> {
+			let refuse = |why: &str| {
+				log::error!(
+					target: "snapshot",
+					"Refusing the stake rows of snapshot {}: {why}.",
+					snapshot.0,
+				);
+				None
+			};
+			let Some(mut cursor) = CurrentRows::<T>::get().filter(|c| c.snapshot == snapshot)
+			else {
+				return refuse("its rows are not due");
+			};
+			if rows.is_empty() {
+				return refuse("an empty page");
+			}
+			let pools = RowsPools::<T>::get(snapshot).unwrap_or_default();
+			let header = |pool: &MainchainKeyHash| PoolStakes::<T>::get(snapshot, pool);
+
+			let mut chunks: Vec<(MainchainKeyHash, u32, Vec<(StakeCredential, u64)>)> = Vec::new();
+			// Pools whose rows this page completes, with their chunk count.
+			let mut completed: Vec<(MainchainKeyHash, u32)> = Vec::new();
+			for row in rows {
+				let Some(pool) = pools.get(cursor.pool_index as usize).copied() else {
+					return refuse("rows past the last pool");
+				};
+				if row.pool_id != pool {
+					return refuse("a row of another pool than the one in progress");
+				}
+				if cursor.after.is_some_and(|after| row.credential <= after) {
+					return refuse("rows not ascending by credential");
+				}
+				let Some(stake) = header(&pool) else {
+					return refuse("a pool without a header");
+				};
+				cursor.after = Some(row.credential);
+				cursor.rows += 1;
+				cursor.lovelace = match cursor.lovelace.checked_add(row.lovelace) {
+					Some(sum) if sum <= stake.ada => sum,
+					_ => return refuse("a pool's rows exceed its ADA stake"),
+				};
+				if cursor.rows > stake.delegator_count {
+					return refuse("a pool's rows exceed its delegator count");
+				}
+				match chunks.last_mut() {
+					Some((p, _, chunk)) if *p == pool => chunk.push((row.credential, row.lovelace)),
+					_ => chunks.push((
+						pool,
+						cursor.chunks,
+						alloc::vec![(row.credential, row.lovelace)],
+					)),
+				}
+				if cursor.rows == stake.delegator_count {
+					if cursor.lovelace != stake.ada {
+						return refuse("a pool's rows do not add up to its ADA stake");
+					}
+					completed.push((pool, cursor.chunks + 1));
+					cursor.pool_index += 1;
+					cursor.after = None;
+					cursor.rows = 0;
+					cursor.lovelace = 0;
+					cursor.chunks = 0;
+				}
+			}
+			// A pool the page left unfinished has one more chunk stored.
+			if chunks.last().is_some_and(|(p, _, _)| {
+				pools.get(cursor.pool_index as usize) == Some(p) && cursor.rows > 0
+			}) {
+				cursor.chunks += 1;
+			}
+			Some((cursor, chunks, completed))
+		}
+
+		fn checked_stake_rows(snapshot: McEpochNumber, rows: &[StakeRow]) -> Option<()> {
+			Self::walk_stake_rows(snapshot, rows).map(|_| ())
+		}
+
+		fn store_stake_rows(snapshot: McEpochNumber, rows: StakeRowsBatch<T>) {
+			// Checked by `checked_stake_rows` against this same state.
+			let Some((cursor, chunks, completed)) = Self::walk_stake_rows(snapshot, &rows) else {
+				return;
+			};
+			for (pool, index, chunk) in chunks {
+				StakeRows::<T>::insert(
+					(snapshot, pool, index),
+					StakeRowsChunk::<T>::truncate_from(chunk),
+				);
+			}
+			for (pool, count) in completed {
+				StakeRowsChunks::<T>::insert(snapshot, pool, count);
+			}
+			let total = RowsPools::<T>::decode_len(snapshot).unwrap_or(0) as u32;
+			if cursor.pool_index >= total {
+				Self::complete_rows(snapshot);
+			} else {
+				CurrentRows::<T>::put(cursor);
+			}
 		}
 
 		/// The pool stake headers of `snapshot`, ascending by pool, once stored.
@@ -351,6 +663,24 @@ pub mod pallet {
 				.collect();
 			pools.sort_by_key(|p| p.pool_id);
 			Some(pools)
+		}
+
+		/// The rows of `pool_id` in `snapshot`, ascending by credential, once all of the
+		/// snapshot's rows are in. A candidate with no delegators has none.
+		pub fn stake_rows(
+			snapshot: McEpochNumber,
+			pool_id: MainchainKeyHash,
+		) -> Option<Vec<(StakeCredential, u64)>> {
+			if !StakeRowsComplete::<T>::get(snapshot) {
+				return None;
+			}
+			PoolStakes::<T>::get(snapshot, pool_id)?;
+			let chunks = StakeRowsChunks::<T>::get(snapshot, pool_id).unwrap_or(0);
+			Some(
+				(0..chunks)
+					.flat_map(|i| StakeRows::<T>::get((snapshot, pool_id, i)).unwrap_or_default())
+					.collect(),
+			)
 		}
 	}
 }

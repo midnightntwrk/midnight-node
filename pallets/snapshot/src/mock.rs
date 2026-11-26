@@ -35,6 +35,7 @@ impl frame_system::Config for Test {
 parameter_types! {
 	pub const MaxPoolsPerSnapshot: u32 = 3;
 	pub const MaxOwnersPerPool: u32 = 2;
+	pub const MaxStakeRowsPerBlock: u32 = 3;
 }
 
 thread_local! {
@@ -68,6 +69,7 @@ impl pallet_snapshot::Config for Test {
 	type Candidates = MockCandidates;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
+	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
 	type WeightInfo = ();
 }
 

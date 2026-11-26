@@ -12,24 +12,34 @@
 // limitations under the License.
 
 use crate::mock::*;
-use crate::{Error, NextSnapshot, PoolStakeCount};
+use crate::{CurrentRows, Error, NextSnapshot, PoolStakeCount, StakeRowsComplete};
 use frame_support::{
 	assert_noop, assert_ok, inherent::ProvideInherent, pallet_prelude::*, traits::Hooks,
 };
 use midnight_primitives_snapshot::{
-	INHERENT_IDENTIFIER, InherentError, PoolStakeHeader, PoolStakeHeaders,
+	INHERENT_IDENTIFIER, InherentError, PoolStakeHeader, PoolStakeHeaders, SnapshotObservation,
+	StakeCredential, StakeRow, StakeRowsPage,
 };
 use sidechain_domain::{MainchainKeyHash, McEpochNumber};
 
-fn header(pool: u8) -> PoolStakeHeader {
+fn pool(byte: u8) -> MainchainKeyHash {
+	MainchainKeyHash([byte; 28])
+}
+
+/// Pool `byte`'s header: `delegators` delegators of 10 lovelace each.
+fn header_with(byte: u8, delegators: u32) -> PoolStakeHeader {
 	PoolStakeHeader {
-		pool_id: MainchainKeyHash([pool; 28]),
-		ada: u64::from(pool) * 1_000_000,
-		delegator_count: u32::from(pool),
+		pool_id: pool(byte),
+		ada: 10 * u64::from(delegators),
+		delegator_count: delegators,
 		retired: false,
 		margin: (1, 10),
-		owners: vec![[pool; 28]],
+		owners: vec![[byte; 28]],
 	}
+}
+
+fn header(byte: u8) -> PoolStakeHeader {
+	header_with(byte, 0)
 }
 
 fn headers(snapshot: u32, pools: &[u8]) -> PoolStakeHeaders {
@@ -39,125 +49,271 @@ fn headers(snapshot: u32, pools: &[u8]) -> PoolStakeHeaders {
 	}
 }
 
-fn data(headers: &PoolStakeHeaders) -> InherentData {
+/// Row `n` of pool `byte`: 10 lovelace from key `n`.
+fn row(byte: u8, n: u8) -> StakeRow {
+	StakeRow { pool_id: pool(byte), credential: StakeCredential::Key([n; 28]), lovelace: 10 }
+}
+
+fn page(snapshot: u32, rows: Vec<StakeRow>) -> StakeRowsPage {
+	StakeRowsPage { snapshot: McEpochNumber(snapshot), rows }
+}
+
+fn data(observation: &SnapshotObservation) -> InherentData {
 	let mut data = InherentData::new();
-	data.put_data(INHERENT_IDENTIFIER, headers).unwrap();
+	data.put_data(INHERENT_IDENTIFIER, observation).unwrap();
 	data
 }
 
-/// Applies `headers` as one block's inherent.
-fn apply(headers: PoolStakeHeaders) -> DispatchResultWithPostInfo {
-	let pools = headers.pools.try_into().unwrap();
-	let result = Snapshot::set_pool_stake(RuntimeOrigin::none(), headers.snapshot, pools);
+/// Applies an observation as one block's inherent.
+fn apply_parts(
+	pool_stake: Option<PoolStakeHeaders>,
+	stake_rows: Option<StakeRowsPage>,
+) -> DispatchResultWithPostInfo {
+	let result = Snapshot::apply_snapshot(
+		RuntimeOrigin::none(),
+		pool_stake.map(|h| (h.snapshot, h.pools.try_into().unwrap())),
+		stake_rows.map(|p| (p.snapshot, p.rows.try_into().unwrap())),
+	);
 	Snapshot::on_finalize(System::block_number());
 	result
 }
 
-#[test]
-fn the_first_snapshot_is_the_latest_complete_one_and_the_rest_follow_in_order() {
-	new_test_ext().execute_with(|| {
+fn apply(headers: PoolStakeHeaders) -> DispatchResultWithPostInfo {
+	apply_parts(Some(headers), None)
+}
+
+fn apply_rows(page: StakeRowsPage) -> DispatchResultWithPostInfo {
+	apply_parts(None, Some(page))
+}
+
+mod phase_1 {
+	use super::*;
+
+	#[test]
+	fn the_first_snapshot_is_the_latest_complete_one_and_the_rest_follow_in_order() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2]);
+			assert_eq!(
+				Snapshot::next_pool_stake(),
+				Some((McEpochNumber(12), vec![pool(1), pool(2)]))
+			);
+			assert_ok!(apply(headers(12, &[1, 2])));
+			assert_eq!(PoolStakeCount::<Test>::get(McEpochNumber(12)), Some(2));
+			assert_eq!(NextSnapshot::<Test>::get(), Some(McEpochNumber(13)));
+			assert_eq!(Snapshot::next_pool_stake(), None, "13's registrations are not complete");
+
+			set_registrations(Some(14), &[1, 2]);
+			assert_eq!(Snapshot::next_pool_stake().unwrap().0, McEpochNumber(13), "none skipped");
+			assert_noop!(apply(headers(14, &[1, 2])), Error::<Test>::UnexpectedPoolStake);
+			assert_ok!(apply(headers(13, &[1, 2])));
+		});
+	}
+
+	#[test]
+	fn headers_must_name_exactly_the_candidates_in_order() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2]);
+			for pools in [&[1][..], &[1, 2, 3], &[2, 1], &[1, 1]] {
+				assert_noop!(apply(headers(12, pools)), Error::<Test>::UnexpectedPoolStake);
+			}
+		});
+	}
+
+	#[test]
+	fn margins_and_owners_are_checked() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			let mut bad = headers(12, &[1]);
+			bad.pools[0].margin = (1, 0);
+			assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
+			bad.pools[0].margin = (2, 1);
+			assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
+			bad.pools[0].margin = (1, 2);
+			bad.pools[0].owners = vec![[2; 28], [1; 28]];
+			assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
+			bad.pools[0].owners = vec![[1; 28], [2; 28], [3; 28]];
+			assert_noop!(apply(bad), Error::<Test>::UnexpectedPoolStake);
+		});
+	}
+
+	#[test]
+	fn a_snapshot_with_no_candidates_is_still_taken() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[]);
+			assert_ok!(apply(headers(12, &[])));
+			assert_eq!(Snapshot::pool_stake(McEpochNumber(12)), Some(vec![]));
+			assert_eq!(Snapshot::pool_stake(McEpochNumber(11)), None);
+		});
+	}
+
+	#[test]
+	fn stored_headers_read_back_ascending() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[3, 1, 2]);
+			assert_ok!(apply(headers(12, &[1, 2, 3])));
+			assert_eq!(
+				Snapshot::pool_stake(McEpochNumber(12)),
+				Some(headers(12, &[1, 2, 3]).pools)
+			);
+		});
+	}
+}
+
+mod phase_2 {
+	use super::*;
+
+	/// Stores snapshot 12's headers: pool 1 with `a` delegators, pool 2 with `b`.
+	fn snapshot_12(a: u32, b: u32) {
 		set_registrations(Some(12), &[1, 2]);
-		assert_eq!(
-			Snapshot::next_pool_stake(),
-			Some((McEpochNumber(12), vec![MainchainKeyHash([1; 28]), MainchainKeyHash([2; 28])]))
-		);
-		assert_ok!(apply(headers(12, &[1, 2])));
-		assert_eq!(PoolStakeCount::<Test>::get(McEpochNumber(12)), Some(2));
-		assert_eq!(NextSnapshot::<Test>::get(), Some(McEpochNumber(13)));
-		assert_eq!(Snapshot::next_pool_stake(), None, "13's registrations are not complete");
+		let pools = vec![header_with(1, a), header_with(2, b)];
+		assert_ok!(apply(PoolStakeHeaders { snapshot: McEpochNumber(12), pools }));
+	}
 
-		set_registrations(Some(14), &[1, 2]);
-		assert_eq!(Snapshot::next_pool_stake().unwrap().0, McEpochNumber(13), "none skipped");
-		assert_noop!(apply(headers(14, &[1, 2])), Error::<Test>::UnexpectedPoolStake);
-		assert_ok!(apply(headers(13, &[1, 2])));
-	});
+	fn rows_of(snapshot: u32, byte: u8) -> Option<Vec<u8>> {
+		Snapshot::stake_rows(McEpochNumber(snapshot), pool(byte)).map(|rows| {
+			rows.into_iter()
+				.map(|(c, _)| match c {
+					StakeCredential::Key(k) | StakeCredential::Script(k) => k[0],
+				})
+				.collect()
+		})
+	}
+
+	#[test]
+	fn rows_follow_the_cursor_across_pages_and_pools() {
+		new_test_ext().execute_with(|| {
+			snapshot_12(2, 3);
+			let request = Snapshot::next_stake_rows().unwrap();
+			assert_eq!(
+				(request.snapshot, request.pools.clone(), request.after),
+				(McEpochNumber(12), vec![pool(1), pool(2)], None)
+			);
+
+			// A page ends inside pool 2; the next continues it.
+			assert_ok!(apply_rows(page(12, vec![row(1, 1), row(1, 2), row(2, 1)])));
+			let request = Snapshot::next_stake_rows().unwrap();
+			assert_eq!(
+				(request.pools, request.after),
+				(vec![pool(2)], Some(StakeCredential::Key([1; 28])))
+			);
+			assert_eq!(rows_of(12, 1), None, "not until every row is in");
+
+			assert_ok!(apply_rows(page(12, vec![row(2, 2), row(2, 3)])));
+			assert!(StakeRowsComplete::<Test>::get(McEpochNumber(12)));
+			assert_eq!(Snapshot::next_stake_rows(), None);
+			assert_eq!(rows_of(12, 1), Some(vec![1, 2]));
+			assert_eq!(rows_of(12, 2), Some(vec![1, 2, 3]), "across two chunks");
+		});
+	}
+
+	#[test]
+	fn rows_that_do_not_continue_the_cursor_or_fit_the_headers_are_refused() {
+		new_test_ext().execute_with(|| {
+			snapshot_12(2, 1);
+			let refused = |rows: Vec<StakeRow>| {
+				assert_noop!(apply_rows(page(12, rows)), Error::<Test>::UnexpectedStakeRows);
+			};
+			refused(vec![row(2, 1)]); // pool 1 is first
+			refused(vec![row(1, 2), row(1, 1)]); // not ascending
+			refused(vec![row(1, 1), row(1, 1)]); // a repeated credential
+			refused(vec![row(1, 1), row(1, 2), row(1, 3)]); // more rows than pool 1 has
+			refused(vec![row(1, 1), StakeRow { lovelace: 11, ..row(1, 2) }]); // over its ADA
+			refused(vec![row(1, 1), StakeRow { lovelace: 9, ..row(1, 2) }]); // short of its ADA
+			refused(vec![]);
+			assert_noop!(apply_rows(page(13, vec![row(1, 1)])), Error::<Test>::UnexpectedStakeRows);
+		});
+	}
+
+	#[test]
+	fn pools_without_delegators_are_skipped_and_an_empty_snapshot_completes_at_once() {
+		new_test_ext().execute_with(|| {
+			snapshot_12(0, 1);
+			assert_eq!(Snapshot::next_stake_rows().unwrap().pools, vec![pool(2)]);
+			assert_ok!(apply_rows(page(12, vec![row(2, 1)])));
+			assert_eq!(rows_of(12, 1), Some(vec![]));
+
+			set_registrations(Some(13), &[1, 2]);
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(13),
+				pools: vec![header(1), header(2)],
+			}));
+			assert!(StakeRowsComplete::<Test>::get(McEpochNumber(13)));
+			assert_eq!(CurrentRows::<Test>::get(), None);
+		});
+	}
+
+	#[test]
+	fn the_next_snapshot_s_rows_follow_once_the_older_ones_are_in() {
+		new_test_ext().execute_with(|| {
+			snapshot_12(1, 0);
+			set_registrations(Some(13), &[1, 2]);
+			// One block: snapshot 13's headers while 12's rows finish.
+			assert_ok!(apply_parts(
+				Some(PoolStakeHeaders {
+					snapshot: McEpochNumber(13),
+					pools: vec![header_with(1, 1), header(2)],
+				}),
+				Some(page(12, vec![row(1, 1)])),
+			));
+			assert!(StakeRowsComplete::<Test>::get(McEpochNumber(12)));
+			assert_eq!(Snapshot::next_stake_rows().unwrap().snapshot, McEpochNumber(13));
+		});
+	}
 }
 
-#[test]
-fn headers_must_name_exactly_the_candidates_in_order() {
-	new_test_ext().execute_with(|| {
-		set_registrations(Some(12), &[1, 2]);
-		for pools in [&[1][..], &[1, 2, 3], &[2, 1], &[1, 1]] {
-			assert_noop!(apply(headers(12, pools)), Error::<Test>::UnexpectedPoolStake);
-		}
-	});
-}
+mod inherent {
+	use super::*;
 
-#[test]
-fn margins_and_owners_are_checked() {
-	new_test_ext().execute_with(|| {
-		set_registrations(Some(12), &[1]);
-		let mut bad = headers(12, &[1]);
-		bad.pools[0].margin = (1, 0);
-		assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
-		bad.pools[0].margin = (2, 1);
-		assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
-		bad.pools[0].margin = (1, 2);
-		bad.pools[0].owners = vec![[2; 28], [1; 28]];
-		assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
-		bad.pools[0].owners = vec![[1; 28], [2; 28], [3; 28]];
-		assert_noop!(apply(bad), Error::<Test>::UnexpectedPoolStake);
-	});
-}
+	#[test]
+	fn one_inherent_per_block_and_only_unsigned() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			let part = || Some((McEpochNumber(12), headers(12, &[1]).pools.try_into().unwrap()));
+			assert_noop!(
+				Snapshot::apply_snapshot(RuntimeOrigin::signed(1), part(), None),
+				sp_runtime::traits::BadOrigin
+			);
+			assert_ok!(Snapshot::apply_snapshot(RuntimeOrigin::none(), part(), None));
+			assert_noop!(
+				Snapshot::apply_snapshot(RuntimeOrigin::none(), None, None),
+				Error::<Test>::InherentAlreadyExecuted
+			);
+		});
+	}
 
-#[test]
-fn a_snapshot_with_no_candidates_is_still_taken() {
-	new_test_ext().execute_with(|| {
-		set_registrations(Some(12), &[]);
-		assert_ok!(apply(headers(12, &[])));
-		assert_eq!(Snapshot::pool_stake(McEpochNumber(12)), Some(vec![]));
-		assert_eq!(Snapshot::pool_stake(McEpochNumber(11)), None);
-	});
-}
+	#[test]
+	fn a_proposable_observation_is_created_required_and_checked() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2]);
+			let ours = data(&SnapshotObservation {
+				pool_stake: Some(headers(12, &[1, 2])),
+				stake_rows: None,
+			});
+			let call = Snapshot::create_inherent(&ours).unwrap();
+			assert_eq!(Snapshot::is_inherent_required(&ours), Ok(Some(InherentError::Missing)));
+			assert_ok!(Snapshot::check_inherent(&call, &ours));
 
-#[test]
-fn stored_headers_read_back_ascending() {
-	new_test_ext().execute_with(|| {
-		set_registrations(Some(12), &[3, 1, 2]);
-		assert_ok!(apply(headers(12, &[1, 2, 3])));
-		assert_eq!(Snapshot::pool_stake(McEpochNumber(12)), Some(headers(12, &[1, 2, 3]).pools));
-	});
-}
+			let mut other = headers(12, &[1, 2]);
+			other.pools[0].ada += 1;
+			let theirs = Snapshot::create_inherent(&data(&SnapshotObservation {
+				pool_stake: Some(other),
+				stake_rows: None,
+			}))
+			.unwrap();
+			assert_eq!(Snapshot::check_inherent(&theirs, &ours), Err(InherentError::Mismatch));
+		});
+	}
 
-#[test]
-fn one_inherent_per_block_and_only_unsigned() {
-	new_test_ext().execute_with(|| {
-		set_registrations(Some(12), &[1]);
-		let pools = || headers(12, &[1]).pools.try_into().unwrap();
-		assert_noop!(
-			Snapshot::set_pool_stake(RuntimeOrigin::signed(1), McEpochNumber(12), pools()),
-			sp_runtime::traits::BadOrigin
-		);
-		assert_ok!(Snapshot::set_pool_stake(RuntimeOrigin::none(), McEpochNumber(12), pools()));
-		assert_noop!(
-			Snapshot::set_pool_stake(RuntimeOrigin::none(), McEpochNumber(13), pools()),
-			Error::<Test>::InherentAlreadyExecuted
-		);
-	});
-}
-
-#[test]
-fn a_proposable_observation_is_created_required_and_checked() {
-	new_test_ext().execute_with(|| {
-		set_registrations(Some(12), &[1, 2]);
-		let ours = data(&headers(12, &[1, 2]));
-		let call = Snapshot::create_inherent(&ours).unwrap();
-		assert_eq!(Snapshot::is_inherent_required(&ours), Ok(Some(InherentError::Missing)));
-		assert_ok!(Snapshot::check_inherent(&call, &ours));
-
-		let mut other = headers(12, &[1, 2]);
-		other.pools[0].ada += 1;
-		let theirs = Snapshot::create_inherent(&data(&other)).unwrap();
-		assert_eq!(Snapshot::check_inherent(&theirs, &ours), Err(InherentError::Mismatch));
-	});
-}
-
-#[test]
-fn an_unproposable_observation_is_neither_created_nor_required() {
-	new_test_ext().execute_with(|| {
-		set_registrations(Some(12), &[1, 2]);
-		let wrong = data(&headers(12, &[1]));
-		assert!(Snapshot::create_inherent(&wrong).is_none());
-		assert_eq!(Snapshot::is_inherent_required(&wrong), Ok(None));
-	});
+	#[test]
+	fn a_part_the_runtime_refuses_is_left_out_and_nothing_left_is_not_required() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1, 2]);
+			let wrong = data(&SnapshotObservation {
+				pool_stake: Some(headers(12, &[1])),
+				stake_rows: Some(page(12, vec![row(1, 1)])),
+			});
+			assert!(Snapshot::create_inherent(&wrong).is_none());
+			assert_eq!(Snapshot::is_inherent_required(&wrong), Ok(None));
+		});
+	}
 }

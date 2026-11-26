@@ -83,7 +83,7 @@ fn is_decentralization_inherent(call: &RuntimeCall) -> bool {
 		RuntimeCall::CandidateRegistrations(
 			pallet_candidate_registrations::Call::apply_registrations { .. }
 		) | RuntimeCall::NightStaking(pallet_night_staking::Call::apply_lock_events { .. })
-			| RuntimeCall::Snapshot(pallet_snapshot::Call::set_pool_stake { .. })
+			| RuntimeCall::Snapshot(pallet_snapshot::Call::apply_snapshot { .. })
 	);
 	#[cfg(not(feature = "decentralization"))]
 	return {
@@ -106,7 +106,7 @@ impl Contains<RuntimeCallNameOf<Runtime>> for InherentCalls {
 			#[cfg(feature = "decentralization")]
 			(NightStaking::name(), "apply_lock_events"),
 			#[cfg(feature = "decentralization")]
-			(Snapshot::name(), "set_pool_stake"),
+			(Snapshot::name(), "apply_snapshot"),
 		]
 		.iter()
 		.any(|(p, c)| p.as_bytes() == pallet.as_slice() && c.as_bytes() == call.as_slice())
