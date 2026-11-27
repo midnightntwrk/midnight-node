@@ -45,8 +45,14 @@
 //! A delegator without a single lock address for the pool is paid into escrow; an escrow
 //! release pays a credential's whole escrow to the one address its locks name.
 //!
-//! The ledger operation that credits a reward address is not in the ledger yet (the MIP's
-//! Open Question 3): the runtime's [`RewardLedger`] stands in for it.
+//! A block's payments form one atomic chunk, identified by the epoch and the chunk's index in
+//! it. The ledger applies its credits and its treasury amount together, and if it refuses
+//! them, everything the block changed for settlement is rolled back and retried in a later
+//! block. The ledger operation that credits a reward address is not in the ledger yet (the
+//! MIP's Open Question 3): the runtime's [`RewardLedger`] stands in for it.
+//!
+//! Locks are taken in storage key order: the transaction hash, then the output index's
+//! little-endian bytes. For an output index above 255 that is not the MIP's numeric order.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -135,13 +141,31 @@ pub trait SettlementGate {
 #[derive(Debug, PartialEq, Eq)]
 pub struct LedgerRejected;
 
+/// One block's settlement chunk: what the ledger must move out of `block_reward_pool`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RewardChunk {
+	/// The Cardano epoch being settled.
+	pub epoch: McEpochNumber,
+	/// The chunk's index within the epoch, from 0: with the epoch, its replay identifier.
+	pub index: u32,
+	/// STAR into the unclaimed rewards of each address, in settlement order.
+	pub credits: Vec<([u8; 32], u128)>,
+	/// STAR to the treasury.
+	pub treasury: u128,
+}
+
+impl RewardChunk {
+	/// Whether the chunk moves nothing.
+	pub fn is_empty(&self) -> bool {
+		self.credits.is_empty() && self.treasury == 0
+	}
+}
+
 /// The ledger operations settlement applies.
 pub trait RewardLedger {
-	/// Moves `amount` STAR from `block_reward_pool` into the unclaimed rewards of `address`:
-	/// the MIP's reward-chunk entry point.
-	fn credit_reward(address: [u8; 32], amount: u128) -> Result<(), LedgerRejected>;
-	/// Moves `amount` STAR from `block_reward_pool` to the treasury.
-	fn pay_treasury(amount: u128) -> Result<(), LedgerRejected>;
+	/// Applies `chunk` whole or not at all: its credits through the MIP's reward-chunk entry
+	/// point, its treasury amount through the treasury path.
+	fn apply_reward_chunk(chunk: &RewardChunk) -> Result<(), LedgerRejected>;
 }
 
 /// A payee of a pool (the MIP's `RewardPayee`).
@@ -499,6 +523,19 @@ pub mod pallet {
 			/// STAR.
 			amount: u128,
 		},
+		/// The ledger applied a settlement chunk.
+		ChunkApplied {
+			/// The Cardano epoch.
+			epoch: McEpochNumber,
+			/// The chunk's index within the epoch.
+			chunk_index: u32,
+			/// How many address credits it held.
+			credits: u32,
+			/// Their STAR.
+			credited: u128,
+			/// The treasury's STAR.
+			treasury: u128,
+		},
 		/// Every entry of an epoch is paid.
 		EpochSettled {
 			/// The Cardano epoch.
@@ -544,6 +581,11 @@ pub mod pallet {
 		PoolSplit,
 		OptionQuery,
 	>;
+
+	/// How many chunks of each Cardano epoch's settlement the ledger has applied: the index of
+	/// the next.
+	#[pallet::storage]
+	pub type ChunkCount<T: Config> = StorageMap<_, Twox64Concat, McEpochNumber, u32, ValueQuery>;
 
 	/// Where the settlement of the head of [`ClosedEpochs`] stands.
 	#[pallet::storage]
@@ -612,8 +654,47 @@ pub mod pallet {
 
 		/// One block's share of settlement; returns how many steps it took.
 		pub(crate) fn settle() -> u32 {
+			use frame_support::storage::{TransactionOutcome, with_transaction};
+			let mut steps = 0;
+			let _ = with_transaction(|| -> TransactionOutcome<Result<(), DispatchError>> {
+				let (taken, chunk) = Self::settle_pass();
+				steps = taken;
+				let Some(chunk) = chunk.filter(|c| !c.is_empty()) else {
+					return TransactionOutcome::Commit(Ok(()));
+				};
+				match T::Ledger::apply_reward_chunk(&chunk) {
+					Ok(()) => {
+						ChunkCount::<T>::insert(chunk.epoch, chunk.index + 1);
+						Self::deposit_event(Event::<T>::ChunkApplied {
+							epoch: chunk.epoch,
+							chunk_index: chunk.index,
+							credits: chunk.credits.len() as u32,
+							credited: chunk.credits.iter().map(|(_, a)| a).sum(),
+							treasury: chunk.treasury,
+						});
+						TransactionOutcome::Commit(Ok(()))
+					},
+					Err(LedgerRejected) => {
+						log::warn!(
+							target: "rewards",
+							"The ledger refused chunk {} of Cardano epoch {}; retrying in a later block.",
+							chunk.index, chunk.epoch.0,
+						);
+						TransactionOutcome::Rollback(Err(DispatchError::Other(
+							"reward chunk refused",
+						)))
+					},
+				}
+			});
+			steps
+		}
+
+		/// Settles up to the block's budget, within one epoch; returns the steps taken and the
+		/// chunk the ledger must apply, if an epoch was being settled.
+		fn settle_pass() -> (u32, Option<RewardChunk>) {
 			let max = T::MaxSettlementStepsPerBlock::get();
 			let mut budget = max;
+			let mut chunk: Option<RewardChunk> = None;
 			while budget > 0 {
 				let mut cursor = match SettlementCursor::<T>::get() {
 					Some(cursor) => cursor,
@@ -622,11 +703,16 @@ pub mod pallet {
 						None => break,
 					},
 				};
+				let chunk = chunk.get_or_insert_with(|| RewardChunk {
+					epoch: cursor.epoch,
+					index: ChunkCount::<T>::get(cursor.epoch),
+					..Default::default()
+				});
 				let flow = match cursor.phase {
 					Phase::Split { .. } => Self::split_step(&mut cursor, &mut budget),
-					Phase::Treasury => Self::treasury_step(&mut cursor, &mut budget),
-					Phase::Pools { .. } => Self::pools_step(&mut cursor, &mut budget),
-					Phase::Escrow { .. } => Self::escrow_step(&mut cursor, &mut budget),
+					Phase::Treasury => Self::treasury_step(&mut cursor, &mut budget, chunk),
+					Phase::Pools { .. } => Self::pools_step(&mut cursor, &mut budget, chunk),
+					Phase::Escrow { .. } => Self::escrow_step(&mut cursor, &mut budget, chunk),
 				};
 				match flow {
 					Flow::Continue => SettlementCursor::<T>::put(cursor),
@@ -634,10 +720,14 @@ pub mod pallet {
 						SettlementCursor::<T>::put(cursor);
 						break;
 					},
-					Flow::Finished => Self::finish(cursor.epoch),
+					// A chunk belongs to one epoch: the next starts in a later block.
+					Flow::Finished => {
+						Self::finish(cursor.epoch);
+						break;
+					},
 				}
 			}
-			max - budget
+			(max - budget, chunk)
 		}
 
 		/// Starts the settlement of the oldest closed epoch, if any.
@@ -832,27 +922,25 @@ pub mod pallet {
 		}
 
 		/// Pays `amount` of `entry` to `to` if released NIGHT covers it.
+		/// Adds `amount` of `entry` to the chunk if released NIGHT, less what the chunk already
+		/// settles, covers it.
 		fn pay(
-			epoch: McEpochNumber,
+			chunk: &mut RewardChunk,
 			entry: SettlementEntry,
 			to: Destination,
 			amount: u128,
 		) -> Flow {
+			let epoch = chunk.epoch;
 			if amount > 0 {
 				if amount > T::Gate::unassigned_released() {
 					return Flow::Wait;
 				}
-				let applied = match to {
-					Destination::Treasury => T::Ledger::pay_treasury(amount),
-					Destination::Address(address) => T::Ledger::credit_reward(address, amount),
+				match to {
+					Destination::Treasury => chunk.treasury = chunk.treasury.saturating_add(amount),
+					Destination::Address(address) => chunk.credits.push((address, amount)),
 					Destination::Escrow(credential) => {
-						T::Snapshot::credit_escrow(credential, amount);
-						Ok(())
+						T::Snapshot::credit_escrow(credential, amount)
 					},
-				};
-				if applied.is_err() {
-					log::warn!(target: "rewards", "The ledger refused {entry:?} of epoch {}; retrying.", epoch.0);
-					return Flow::Wait;
 				}
 				if !T::Gate::note_settled(amount) {
 					log::error!(target: "rewards", "Settled {amount} STAR above the released NIGHT.");
@@ -862,11 +950,11 @@ pub mod pallet {
 			Flow::Continue
 		}
 
-		fn treasury_step(cursor: &mut Cursor, budget: &mut u32) -> Flow {
+		fn treasury_step(cursor: &mut Cursor, budget: &mut u32, chunk: &mut RewardChunk) -> Flow {
 			*budget -= 1;
 			let epoch = cursor.epoch;
 			if let Flow::Wait = Self::pay(
-				epoch,
+				chunk,
 				SettlementEntry::Treasury,
 				Destination::Treasury,
 				TreasuryRewards::<T>::get(epoch),
@@ -890,7 +978,7 @@ pub mod pallet {
 			};
 		}
 
-		fn pools_step(cursor: &mut Cursor, budget: &mut u32) -> Flow {
+		fn pools_step(cursor: &mut Cursor, budget: &mut u32, chunk: &mut RewardChunk) -> Flow {
 			let (Some(snapshot), Phase::Pools { pool, payees }) = (cursor.snapshot, cursor.phase)
 			else {
 				return Flow::Continue;
@@ -907,7 +995,7 @@ pub mod pallet {
 			let Some(mut pos) = payees else {
 				*budget -= 1;
 				let flow = Self::pay(
-					epoch,
+					chunk,
 					entry(RewardPayee::Operator),
 					Destination::Address(terms.reward_address),
 					split.operator,
@@ -926,7 +1014,7 @@ pub mod pallet {
 				let flow = match item {
 					PayeeItem::Owner { .. } => Flow::Continue,
 					PayeeItem::Delegator { credential, lovelace, payout } => Self::pay(
-						epoch,
+						chunk,
 						entry(RewardPayee::Delegator { stake_credential: credential }),
 						match payout {
 							DelegatorPayout::Address(address) => Destination::Address(address),
@@ -935,7 +1023,7 @@ pub mod pallet {
 						share(split.shared, u128::from(lovelace), split.stake),
 					),
 					PayeeItem::Lock(lock) => Self::pay(
-						epoch,
+						chunk,
 						entry(RewardPayee::Lock { utxo: lock.utxo }),
 						Destination::Address(lock.reward_address),
 						share(
@@ -959,7 +1047,7 @@ pub mod pallet {
 			Flow::Continue
 		}
 
-		fn escrow_step(cursor: &mut Cursor, budget: &mut u32) -> Flow {
+		fn escrow_step(cursor: &mut Cursor, budget: &mut u32, chunk: &mut RewardChunk) -> Flow {
 			*budget -= 1;
 			let (Some(snapshot), Phase::Escrow { mut after }) = (cursor.snapshot, cursor.phase)
 			else {
@@ -976,11 +1064,7 @@ pub mod pallet {
 				if let Some((address, amount)) = T::Snapshot::release_escrow(snapshot, credential) {
 					// Escrow is already settled, out of the released NIGHT: releasing it changes
 					// neither `S` nor what is left to settle.
-					if T::Ledger::credit_reward(address, amount).is_err() {
-						T::Snapshot::credit_escrow(credential, amount);
-						cursor.phase = Phase::Escrow { after };
-						return Flow::Wait;
-					}
+					chunk.credits.push((address, amount));
 					Self::deposit_event(Event::<T>::RewardSettled {
 						epoch,
 						entry: SettlementEntry::EscrowRelease { stake_credential: credential },
