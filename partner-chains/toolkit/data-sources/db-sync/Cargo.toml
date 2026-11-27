@@ -19,12 +19,10 @@ futures = { workspace = true, optional = true }
 chrono = "0.4.31"
 hex = { workspace = true }
 sidechain-domain = { workspace = true, features = ["std", "serde"] }
-serde = { workspace = true }
 bigdecimal = { workspace = true }
 async-trait = { workspace = true, optional = true }
 log = { workspace = true }
 thiserror = { workspace = true }
-figment = { workspace = true }
 substrate-prometheus-endpoint = { workspace = true }
 derive-new = { workspace = true, optional = true }
 sp-timestamp = { workspace = true, features = ["std"], optional = true }

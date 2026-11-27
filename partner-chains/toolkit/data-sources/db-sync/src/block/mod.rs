@@ -1,24 +1,18 @@
 //! Db-Sync data source implementation that queries Cardano block information
 use crate::{
 	DataSourceError::*,
-	data_sources::read_mc_epoch_config,
 	db_model::{self, Block, BlockNumber, SlotNumber},
 	metrics::McFollowerMetrics,
 };
 use chrono::{DateTime, NaiveDateTime, TimeDelta};
 use derive_new::new;
-use figment::{Figment, providers::Env};
-use log::{debug, info, warn};
-use serde::Deserialize;
+use log::{debug, warn};
 use sidechain_domain::mainchain_epoch::{MainchainEpochConfig, MainchainEpochDerivation};
 use sidechain_domain::*;
 use sidechain_mc_hash::StableBlockByHashResult;
 use sp_timestamp::Timestamp;
 use sqlx::PgPool;
-use std::{
-	error::Error,
-	sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 use time_source::{SystemTimeSource, TimeSource};
 
 #[cfg(test)]
@@ -214,7 +208,7 @@ impl BlockDataSourceImpl {
 }
 
 /// Configuration for [BlockDataSourceImpl]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct DbSyncBlockDataSourceConfig {
 	/// Cardano security parameter, ie. the number of confirmations needed to stabilize a block
 	pub cardano_security_parameter: u32,
@@ -230,40 +224,7 @@ pub struct DbSyncBlockDataSourceConfig {
 	pub block_stability_margin: u32,
 }
 
-impl DbSyncBlockDataSourceConfig {
-	/// Reads the config from environment
-	pub fn from_env() -> std::result::Result<Self, Box<dyn Error + Send + Sync + 'static>> {
-		let config: Self = Figment::new()
-			.merge(Env::raw())
-			.extract()
-			.map_err(|e| format!("Failed to read block data source config: {e}"))?;
-		info!("Using block data source configuration: {config:?}");
-		Ok(config)
-	}
-}
-
 impl BlockDataSourceImpl {
-	/// Creates a new instance of [BlockDataSourceImpl], reading configuration from the environment.
-	pub async fn new_from_env(
-		pool: PgPool,
-	) -> std::result::Result<Self, Box<dyn Error + Send + Sync + 'static>> {
-		Self::new_from_env_with_metrics(pool, None).await
-	}
-
-	/// Creates a new instance of [BlockDataSourceImpl], reading configuration from the
-	/// environment and wiring in an optional Prometheus metrics client.
-	pub async fn new_from_env_with_metrics(
-		pool: PgPool,
-		metrics_opt: Option<McFollowerMetrics>,
-	) -> std::result::Result<Self, Box<dyn Error + Send + Sync + 'static>> {
-		Ok(Self::from_config_with_metrics(
-			pool,
-			DbSyncBlockDataSourceConfig::from_env()?,
-			&read_mc_epoch_config()?,
-			metrics_opt,
-		))
-	}
-
 	/// Creates a new instance of [BlockDataSourceImpl], using passed configuration.
 	pub fn from_config(
 		pool: PgPool,

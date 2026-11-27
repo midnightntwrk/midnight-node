@@ -179,14 +179,6 @@ pub struct MockRegistrationsConfig {
 }
 
 impl MockRegistrationsConfig {
-	/// Reads the mocked authority selection data from the file indicated by the
-	/// `MOCK_REGISTRATIONS_FILE` environment variable.
-	pub fn read() -> Result<MockRegistrationsConfig> {
-		let registrations_file_path = std::env::var("MOCK_REGISTRATIONS_FILE")?;
-		let registrations_config = Self::read_registrations(&registrations_file_path)?;
-		Ok(registrations_config)
-	}
-
 	/// Reads the mocked authority selection data from file.
 	pub fn read_registrations(path: &str) -> Result<MockRegistrationsConfig> {
 		info!("Reading registrations from: {path}");
@@ -201,9 +193,8 @@ impl MockRegistrationsConfig {
 ///
 /// # Creating the data source
 ///
-/// This data source can be created by wrapping a manually created [MockRegistrationsConfig].
-/// However, the preferred way to do it is by loading the registrations data from a JSON file
-/// using the [MockRegistrationsConfig::read_registrations] method.
+/// This data source is created by wrapping a [MockRegistrationsConfig], usually loaded from
+/// a JSON file using the [MockRegistrationsConfig::read_registrations] method.
 ///
 /// An example configuration file can look like this:
 /// ```json
@@ -225,17 +216,6 @@ impl MockRegistrationsConfig {
 ///
 /// let data_source = AuthoritySelectionDataSourceMock { registrations_data };
 /// ```
-///
-/// Alternatively the data source can be created using `AuthoritySelectionDataSourceMock::new_from_env`:
-///
-/// ```rust,no_run
-/// use partner_chains_mock_data_sources::AuthoritySelectionDataSourceMock;
-///
-/// let data_source = AuthoritySelectionDataSourceMock::new_from_env();
-/// ```
-///
-/// The file name fill be then sourced from the `MOCK_REGISTRATIONS_FILE` environment variable.
-///
 pub struct AuthoritySelectionDataSourceMock {
 	/// Data source configuration containing the mock data to be served
 	pub registrations_data: MockRegistrationsConfig,
@@ -246,13 +226,6 @@ impl AuthoritySelectionDataSourceMock {
 		let rotation_no: usize =
 			epoch_number as usize % (self.registrations_data.epoch_rotation.len());
 		self.registrations_data.epoch_rotation[rotation_no].clone()
-	}
-
-	/// Creates a new mocked authority selection data source using configuration from th
-	/// file pointed to by the `MOCK_REGISTRATIONS_FILE` environment variable.
-	pub fn new_from_env() -> Result<Self> {
-		let registrations_data = MockRegistrationsConfig::read()?;
-		Ok(AuthoritySelectionDataSourceMock { registrations_data })
 	}
 }
 
