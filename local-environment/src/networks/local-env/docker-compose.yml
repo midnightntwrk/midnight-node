@@ -855,6 +855,81 @@ services:
       - CARDANO_NODE_SOCKET_PATH=/data/node.socket
     entrypoint: ["/bin/bash", "/mint-cnight-supply.sh"]
 
+  # The Reserve release (midnight-reserve-contracts reserve_logic_v2): registers its
+  # credential and mints the init tokens, promotes it to the Reserve's logic, then keeps
+  # releasing one interval at a time to the ICS, which Midnight's bridge mirrors. After
+  # midnight-setup, whose genesis reads the Reserve's NIGHT UTxO that releases spend.
+  reserve-release-register:
+    container_name: reserve-release-register
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/reserve-release/:/reserve-release/:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      midnight-setup:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/bash", "/reserve-release/reserve-release-register.sh"]
+    restart: "no"
+
+  reserve-release-promote:
+    container_name: reserve-release-promote
+    platform: ${ARCHITECTURE}
+    build:
+      context: ./configurations/contract-compiler
+      dockerfile: Dockerfile
+    depends_on:
+      kupo:
+        condition: service_healthy
+      reserve-release-register:
+        condition: service_completed_successfully
+    volumes:
+      - ./runtime-values:/runtime-values
+      - ${MIDNIGHT_RESERVE_CONTRACTS_PATH}:/contracts
+      - ./configurations/contract-compiler/.env:/.env
+      - ./configurations/reserve-release/reserve-release-promote.sh:/reserve-release-promote.sh
+    entrypoint: ["/bin/bash", "/reserve-release-promote.sh"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: "no"
+
+  reserve-release-keeper:
+    container_name: reserve-release-keeper
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/reserve-release/:/reserve-release/:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      reserve-release-promote:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/bash", "/reserve-release/reserve-release-keeper.sh"]
+    restart: "no"
+
   init-mnight-faucet:
     container_name: init-mnight-faucet
     image: ${TOOLKIT_IMAGE}

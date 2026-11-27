@@ -78,8 +78,9 @@ export PATH="${CONTRACTS_DIR}/node_modules/.bin:${PATH}"
 echo "=== One Shot Hash Preparation ==="
 
 # Outputs 0-15 are the governance contracts' one-shots and the collateral; output 16 is
-# night_registration's initialization UTxO, spent by init-night-registration.
-just cli simple-tx -p kupmios --count 17
+# night_registration's initialization UTxO, spent by init-night-registration; output 17
+# is reserve_logic_v2's init-token seed, spent by reserve-release-register.
+just cli simple-tx -p kupmios --count 18
 just cli sign-and-submit -p kupmios deployments/local/simple-tx.json
 one_shot_hash=$(jq -r '.txHash' deployments/local/simple-tx.json)
 
@@ -114,6 +115,18 @@ sed -i '/^\[config\.local\]$/,/^\[/ s/^night_registration_one_shot_index = .*/ni
 [ "$(toml get aiken.toml config.local.night_registration_one_shot_index)" = 16 ] \
   || { echo "ERROR: night_registration_one_shot_index not set to 16"; exit 1; }
 echo "${one_shot_hash}#16" > "${OUTPUT_DIR}/night-registration-one-shot"
+# reserve_logic_v2's init tokens are minted against simple-tx output 17 (diagram 10).
+toml set aiken.toml config.local.reserve_logic_v2_init_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
+sed -i '/^\[config\.local\]$/,/^\[/ s/^reserve_logic_v2_init_one_shot_index = .*/reserve_logic_v2_init_one_shot_index = 17/' aiken.toml
+[ "$(toml get aiken.toml config.local.reserve_logic_v2_init_one_shot_index)" = 17 ] \
+  || { echo "ERROR: reserve_logic_v2_init_one_shot_index not set to 17"; exit 1; }
+echo "${one_shot_hash}#17" > "${OUTPUT_DIR}/reserve-logic-v2-seed"
+# The Reserve's release schedule starts now, at a whole minute: with the anchor at 0 each
+# Release would cover one interval counted from 1970 and never catch up.
+release_anchor_ms=$(( $(date +%s) / 60 * 60 * 1000 ))
+sed -i '/^\[config\.local\]$/,/^\[/ s/^release_anchor_posix_ms = .*/release_anchor_posix_ms = '"$release_anchor_ms"'/' aiken.toml
+[ "$(toml get aiken.toml config.local.release_anchor_posix_ms)" = "$release_anchor_ms" ] \
+  || { echo "ERROR: release_anchor_posix_ms not set to $release_anchor_ms"; exit 1; }
 
 # Debug: Show the updated local section of aiken.toml
 echo "--- aiken.toml config.local values ---"

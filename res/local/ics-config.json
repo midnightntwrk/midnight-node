@@ -1,12 +1,12 @@
 {
-  "illiquid_circulation_supply_validator_address": "addr_test1wz32e6n0ug5kvfc8d32j4v505ldpfq4k3ms7qmx7x2ejg7svsfuqn",
+  "illiquid_circulation_supply_validator_address": "addr_test1wz7j969yhsh9rf4vt4c9mnp5fcam2c96xr5m2vgfnry094q8rrxu6",
   "asset": {
     "policy_id": "d2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1",
     "asset_name": "NIGHT"
   },
   "utxos": [
     {
-      "tx_hash": "c7f9c1540eec52bb1eed52f50900f47eae560b8e7d81f28de08c01125602fb09",
+      "tx_hash": "d28bb690fe97245538c4626efa512b6e9c9dc135eb0c7a40aad2cea995e53edc",
       "output_index": 1,
       "amount": 1200000000000000
     }

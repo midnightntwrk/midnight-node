@@ -1,15 +1,15 @@
 {
-  "reserve_validator_address": "addr_test1wqpkamrscwplfamf2ajjcan99rm0nqsn56x6vfknj22yexqf79er7",
+  "reserve_validator_address": "addr_test1wrnu0xqtlvrjsdqpyyc4umd46dvng3mq026pvmxnypup83qn7rghu",
   "asset": {
     "policy_id": "d2dbff622e509dda256fedbd31ef6e9fd98ed49ad91d5c0e07f68af1",
     "asset_name": "NIGHT"
   },
   "utxos": [
     {
-      "tx_hash": "c7f9c1540eec52bb1eed52f50900f47eae560b8e7d81f28de08c01125602fb09",
+      "tx_hash": "d28bb690fe97245538c4626efa512b6e9c9dc135eb0c7a40aad2cea995e53edc",
       "output_index": 0,
-      "amount": 5000000000873988
+      "amount": 6000000000873988
     }
   ],
-  "total_amount": 5000000000873988
+  "total_amount": 6000000000873988
 }
