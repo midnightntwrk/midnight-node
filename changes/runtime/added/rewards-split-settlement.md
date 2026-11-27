@@ -1,0 +1,30 @@
+#runtime #decentralization #rewards
+
+# Split each Cardano epoch's block rewards and settle them in bounded chunks
+
+With the `decentralization` feature, the new `pallet-rewards` (index 26) implements the Native
+NIGHT Block Production Rewards MIP's Epoch reward split and Bounded native settlement.
+
+Each block's producer and treasury rewards are reported with `note_block_reward`; the first report
+of a later Cardano epoch closes the epoch before it. A closed epoch is split pool by pool with the
+snapshot its committees were selected from: the operator takes the fixed cost, then the margin of the
+rest, and what remains is shared in proportion to stake among the pledge, the ADA delegators and the
+locks, the floors' remainder going to the operator. Entries are then paid in the MIP's order (the
+treasury, per pool its operator, delegators and locks, then escrow releases), a bounded number per
+block, each only once the NIGHT released from the Cardano Reserve and not yet settled covers it
+(`pallet-c2m-bridge`'s `unassigned_released`). A delegator without a single lock address for the
+pool is paid into escrow, and a credential's escrow is released to the one address its locks name.
+
+A block's payments form one settlement chunk, identified by the Cardano epoch and the chunk's index
+in it, which the ledger applies whole: the address credits and the treasury amount together. If it
+refuses the chunk, everything the block changed for settlement is rolled back and retried later.
+
+Not yet: the per-block reward calculation that calls `note_block_reward`, and the ledger's
+reward-chunk entry point, which a no-op stands in for, treasury included, so settlement records who
+is owed what without moving NIGHT. `PayBlockRewardsToTreasury` could pay the treasury part today.
+Locks are paid in storage key order, which for an output index above 255 is not the MIP's numeric
+order. The snapshot pallet's escrow map is now keyed by the credential
+as is, so escrow is released in credential order.
+
+PR:
+Issue:

@@ -14,7 +14,10 @@
 //! Test runtime.
 
 use crate as pallet_rewards;
-use crate::{LedgerRejected, RewardLedger, RewardsSnapshot, SettlementGate, SplitTerms};
+use crate::{
+	LedgerRejected, RewardChunk, RewardLedger, RewardsSnapshot, SettlementGate, SplitTerms,
+};
+use frame_support::storage::unhashed;
 use frame_support::{construct_runtime, derive_impl, parameter_types};
 use midnight_primitives_snapshot::{DelegatorPayout, SnapshotLock, StakeCredential};
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
@@ -57,15 +60,31 @@ pub struct State {
 	pub delegator_addresses: BTreeMap<(MainchainKeyHash, StakeCredential), [u8; 32]>,
 	/// Credentials whose locks name one address across pools.
 	pub owner_addresses: BTreeMap<StakeCredential, [u8; 32]>,
-	pub escrow: BTreeMap<StakeCredential, u128>,
-	/// `L` and `S`.
-	pub released: u128,
-	pub settled: u128,
-	/// Credited reward addresses, in order, and the treasury's total.
-	pub credits: Vec<([u8; 32], u128)>,
-	pub treasury: u128,
-	/// Whether the ledger refuses every operation.
+	/// The chunks the ledger applied.
+	pub chunks: Vec<RewardChunk>,
+	/// Whether the ledger refuses every chunk.
 	pub ledger_fails: bool,
+}
+
+// `L`, `S` and escrow live in storage, as the runtime's do, so a refused chunk rolls them back.
+const RELEASED: &[u8] = b"mock:released";
+const SETTLED: &[u8] = b"mock:settled";
+const ESCROW: &[u8] = b"mock:escrow";
+
+pub fn released() -> u128 {
+	unhashed::get_or_default(RELEASED)
+}
+pub fn release(star: u128) {
+	unhashed::put(RELEASED, &(released() + star));
+}
+pub fn settled() -> u128 {
+	unhashed::get_or_default(SETTLED)
+}
+pub fn escrow() -> BTreeMap<StakeCredential, u128> {
+	unhashed::get_or_default(ESCROW)
+}
+fn put_escrow(escrow: &BTreeMap<StakeCredential, u128>) {
+	unhashed::put(ESCROW, escrow);
 }
 
 thread_local! {
@@ -122,67 +141,55 @@ impl RewardsSnapshot for MockSnapshot {
 	}
 
 	fn credit_escrow(credential: StakeCredential, amount: u128) {
-		with_state(|s| *s.escrow.entry(credential).or_default() += amount);
+		let mut held = escrow();
+		*held.entry(credential).or_default() += amount;
+		put_escrow(&held);
 	}
 
 	fn escrows_after(after: Option<StakeCredential>, max: u32) -> Vec<StakeCredential> {
-		with_state(|s| {
-			s.escrow
-				.iter()
-				.filter(|(c, held)| **held > 0 && after.is_none_or(|a| **c > a))
-				.map(|(c, _)| *c)
-				.take(max as usize)
-				.collect()
-		})
+		escrow()
+			.into_iter()
+			.filter(|(c, held)| *held > 0 && after.is_none_or(|a| *c > a))
+			.map(|(c, _)| c)
+			.take(max as usize)
+			.collect()
 	}
 
 	fn release_escrow(
 		_snapshot: McEpochNumber,
 		credential: StakeCredential,
 	) -> Option<([u8; 32], u128)> {
-		with_state(|s| {
-			let address = *s.owner_addresses.get(&credential)?;
-			let amount = s.escrow.remove(&credential).filter(|a| *a > 0)?;
-			Some((address, amount))
-		})
+		let address = with_state(|s| s.owner_addresses.get(&credential).copied())?;
+		let mut held = escrow();
+		let amount = held.remove(&credential).filter(|a| *a > 0)?;
+		put_escrow(&held);
+		Some((address, amount))
 	}
 }
 
 pub struct MockGate;
 impl SettlementGate for MockGate {
 	fn unassigned_released() -> u128 {
-		with_state(|s| s.released - s.settled)
+		released() - settled()
 	}
 
 	fn note_settled(amount: u128) -> bool {
-		with_state(|s| {
-			if amount > s.released - s.settled {
-				return false;
-			}
-			s.settled += amount;
-			true
-		})
+		if amount > Self::unassigned_released() {
+			return false;
+		}
+		unhashed::put(SETTLED, &(settled() + amount));
+		true
 	}
 }
 
 pub struct MockLedger;
 impl RewardLedger for MockLedger {
-	fn credit_reward(address: [u8; 32], amount: u128) -> Result<(), LedgerRejected> {
+	fn apply_reward_chunk(chunk: &RewardChunk) -> Result<(), LedgerRejected> {
 		with_state(|s| {
 			if s.ledger_fails {
 				return Err(LedgerRejected);
 			}
-			s.credits.push((address, amount));
-			Ok(())
-		})
-	}
-
-	fn pay_treasury(amount: u128) -> Result<(), LedgerRejected> {
-		with_state(|s| {
-			if s.ledger_fails {
-				return Err(LedgerRejected);
-			}
-			s.treasury += amount;
+			s.chunks.push(chunk.clone());
 			Ok(())
 		})
 	}

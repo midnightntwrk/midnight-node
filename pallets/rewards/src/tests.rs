@@ -84,10 +84,6 @@ fn snapshot() {
 	});
 }
 
-fn release(star: u128) {
-	with_state(|s| s.released += star);
-}
-
 /// Epoch 5's rewards, closed by a reward of epoch 6.
 fn rewards_of_epoch_5() {
 	Rewards::note_block_reward(e(5), A, P_A - 1, TREASURY);
@@ -113,7 +109,7 @@ fn run_until_settled() -> u32 {
 	panic!("not settled in 50 blocks");
 }
 
-fn settled() -> Vec<(SettlementEntry, Destination, u128)> {
+fn paid() -> Vec<(SettlementEntry, Destination, u128)> {
 	System::events()
 		.into_iter()
 		.filter_map(|r| match r.event {
@@ -181,7 +177,7 @@ fn an_epoch_is_split_then_settled_in_the_mips_order() {
 		assert_eq!(PoolSplits::<Test>::get(e(5), B).map(|s| s.operator), Some(P_B));
 
 		assert_eq!(
-			settled(),
+			paid(),
 			vec![
 				(SettlementEntry::Treasury, Destination::Treasury, TREASURY),
 				(pool(A, RewardPayee::Operator), Destination::Address(A_ADDRESS), 352_001),
@@ -209,9 +205,27 @@ fn an_epoch_is_split_then_settled_in_the_mips_order() {
 			]
 		);
 		// Every STAR of the epoch is settled once; the escrow release moves no more.
-		assert_eq!(with_state(|s| s.settled), P_A + P_B + TREASURY);
-		assert_eq!(with_state(|s| s.treasury), TREASURY);
-		assert!(with_state(|s| s.escrow.is_empty()));
+		assert_eq!(settled(), P_A + P_B + TREASURY);
+		assert!(escrow().is_empty());
+		// The ledger got the treasury and every address credit, in settlement order, chunk by
+		// chunk, each identified by its index in the epoch.
+		let chunks = with_state(|s| s.chunks.clone());
+		assert_eq!(
+			chunks.iter().map(|c| (c.epoch, c.index)).collect::<Vec<_>>(),
+			(0..chunks.len() as u32).map(|i| (e(5), i)).collect::<Vec<_>>()
+		);
+		assert_eq!(chunks.iter().map(|c| c.treasury).sum::<u128>(), TREASURY);
+		assert_eq!(
+			chunks.iter().flat_map(|c| c.credits.clone()).collect::<Vec<_>>(),
+			vec![
+				(A_ADDRESS, 352_001),
+				(D1_ADDRESS, 243_000),
+				(LOCK_ADDRESS, 324_000),
+				(B_ADDRESS, P_B),
+				(D2_ADDRESS, 81_000)
+			]
+		);
+		assert_eq!(ChunkCount::<Test>::get(e(5)), chunks.len() as u32);
 		System::assert_has_event(Event::<Test>::EpochSettled { epoch: e(5) }.into());
 		assert_eq!(SettlementCursor::<Test>::get(), None);
 	});
@@ -227,7 +241,7 @@ fn an_entry_waits_until_released_night_covers_it() {
 		for _ in 0..5 {
 			block();
 		}
-		assert_eq!(settled(), vec![(SettlementEntry::Treasury, Destination::Treasury, TREASURY)]);
+		assert_eq!(paid(), vec![(SettlementEntry::Treasury, Destination::Treasury, TREASURY)]);
 		assert_eq!(
 			SettlementCursor::<Test>::get().map(|c| c.phase),
 			Some(Phase::Pools { pool: A, payees: None })
@@ -235,8 +249,8 @@ fn an_entry_waits_until_released_night_covers_it() {
 
 		release(P_A + P_B);
 		run_until_settled();
-		assert_eq!(settled().len(), 7);
-		assert_eq!(with_state(|s| s.settled), P_A + P_B + TREASURY);
+		assert_eq!(paid().len(), 7);
+		assert_eq!(settled(), P_A + P_B + TREASURY);
 	});
 }
 
@@ -253,7 +267,7 @@ fn a_block_takes_at_most_its_budget_of_steps() {
 		}
 		assert!(steps.iter().all(|s| *s <= MaxSettlementStepsPerBlock::get()));
 		assert!(steps.len() > 1, "more work than one block's budget");
-		assert_eq!(settled().len(), 7);
+		assert_eq!(paid().len(), 7);
 	});
 }
 
@@ -270,27 +284,38 @@ fn a_pool_outside_the_snapshot_is_not_split_and_its_reward_stays_unsettled() {
 			Event::<Test>::PoolNotSplit { epoch: e(5), pool: C, producer_total: 900 }.into(),
 		);
 		assert_eq!(PoolSplits::<Test>::get(e(5), C), None);
-		assert!(settled().iter().all(|(entry, ..)| *entry != pool(C, RewardPayee::Operator)));
-		assert_eq!(with_state(|s| s.settled), P_A + P_B + TREASURY);
+		assert!(paid().iter().all(|(entry, ..)| *entry != pool(C, RewardPayee::Operator)));
+		assert_eq!(settled(), P_A + P_B + TREASURY);
 	});
 }
 
 #[test]
-fn an_operation_the_ledger_refuses_is_retried_and_paid_once() {
+fn a_chunk_the_ledger_refuses_is_rolled_back_and_paid_once_later() {
 	new_test_ext().execute_with(|| {
 		snapshot();
 		release(u128::MAX / 2);
 		with_state(|s| s.ledger_fails = true);
 		rewards_of_epoch_5();
+		// The split moves nothing and goes on; the first chunk with a payment is refused, and
+		// everything its block changed is undone.
 		for _ in 0..5 {
 			block();
 		}
-		assert!(settled().is_empty());
+		assert!(paid().is_empty());
+		assert_eq!(settled(), 0);
+		assert!(escrow().is_empty());
+		assert_eq!(ChunkCount::<Test>::get(e(5)), 0);
+		// The work of a refused block is undone with its payments, so settlement has not got
+		// past the treasury.
+		assert!(matches!(
+			SettlementCursor::<Test>::get().map(|c| c.phase),
+			Some(Phase::Split { .. } | Phase::Treasury)
+		));
 
 		with_state(|s| s.ledger_fails = false);
 		run_until_settled();
-		assert_eq!(settled().len(), 7);
-		assert_eq!(with_state(|s| s.settled), P_A + P_B + TREASURY);
+		assert_eq!(paid().len(), 7);
+		assert_eq!(settled(), P_A + P_B + TREASURY);
 	});
 }
 
@@ -300,7 +325,7 @@ fn without_a_snapshot_only_the_treasury_is_settled() {
 		release(u128::MAX / 2);
 		rewards_of_epoch_5();
 		run_until_settled();
-		assert_eq!(settled(), vec![(SettlementEntry::Treasury, Destination::Treasury, TREASURY)]);
+		assert_eq!(paid(), vec![(SettlementEntry::Treasury, Destination::Treasury, TREASURY)]);
 		assert_eq!(PoolSplits::<Test>::iter().count(), 0);
 	});
 }

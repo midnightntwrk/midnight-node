@@ -16,7 +16,7 @@
 
 use alloc::vec::Vec;
 use midnight_primitives_snapshot::{DelegatorPayout, LockAddresses, SnapshotLock, StakeCredential};
-use pallet_rewards::{LedgerRejected, SplitTerms};
+use pallet_rewards::{LedgerRejected, RewardChunk, SplitTerms};
 use pallet_snapshot::{
 	DelegatorAddresses, Escrow, LocksComplete, PoolLockStake, PoolStakes, SnapshotLocks, StakeRows,
 	StakeRowsChunks, StakeRowsComplete,
@@ -132,24 +132,26 @@ impl pallet_rewards::SettlementGate for BridgeSettlementGate {
 	}
 }
 
-/// Stands in for the ledger's reward operations, which change nothing yet.
-// TODO: credit_reward is the MIP's reward-chunk entry point (Open Question 3), which the
-// ledger does not have yet; pay_treasury becomes `PayBlockRewardsToTreasury`. Until both
-// are wired, settlement records who is owed what without moving any NIGHT.
+/// Stands in for the ledger's reward operations: a no-op that applies nothing, so settlement
+/// records who is owed what without moving any NIGHT.
+// TODO: replace with the ledger's reward-chunk entry point (rewards MIP, Open Question 3),
+// which does not exist yet, applied atomically with the treasury amount. The treasury part
+// could be paid today: `PayBlockRewardsToTreasury` is available and moves STAR from
+// `block_reward_pool` to the treasury.
 pub struct NoopRewardLedger;
 
 impl pallet_rewards::RewardLedger for NoopRewardLedger {
-	fn credit_reward(address: [u8; 32], amount: u128) -> Result<(), LedgerRejected> {
+	fn apply_reward_chunk(chunk: &RewardChunk) -> Result<(), LedgerRejected> {
 		log::debug!(
 			target: "rewards",
-			"Not applied (no ledger operation yet): {amount} STAR to 0x{}",
-			sp_core::hexdisplay::HexDisplay::from(&address),
+			"Not applied (no ledger operation yet): chunk {} of Cardano epoch {}, {} credits of {} \
+			 STAR and {} STAR to the treasury",
+			chunk.index,
+			chunk.epoch.0,
+			chunk.credits.len(),
+			chunk.credits.iter().map(|(_, amount)| amount).sum::<u128>(),
+			chunk.treasury,
 		);
-		Ok(())
-	}
-
-	fn pay_treasury(amount: u128) -> Result<(), LedgerRejected> {
-		log::debug!(target: "rewards", "Not applied (no ledger operation yet): {amount} STAR to the treasury");
 		Ok(())
 	}
 }
