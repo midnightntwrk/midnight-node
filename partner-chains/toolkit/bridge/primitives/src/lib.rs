@@ -126,9 +126,9 @@ use alloc::vec::*;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "std")]
-use sidechain_domain::McBlockHash;
-use sidechain_domain::{AssetId, AssetName, MainchainAddress, McBlockNumber, McTxHash, PolicyId};
+use sidechain_domain::{
+	AssetId, AssetName, MainchainAddress, McBlockHash, McBlockNumber, McTxHash, PolicyId, UtxoId,
+};
 use sp_inherents::*;
 
 #[cfg(feature = "std")]
@@ -258,7 +258,9 @@ impl<RecipientAddress> BridgeTransferV1<RecipientAddress> {
 	/// This is a conscious trade-off in favor of code simplicity over marginal performance gain.
 	pub fn checkpoint(&self) -> BridgeDataCheckpoint {
 		match self.recipient {
-			TransferRecipient::Reserve => BridgeDataCheckpoint::TxReserveTransfer(self.mc_tx_hash),
+			TransferRecipient::Reserve { .. } => {
+				BridgeDataCheckpoint::TxReserveTransfer(self.mc_tx_hash)
+			},
 			TransferRecipient::Address { .. } | TransferRecipient::Invalid => {
 				BridgeDataCheckpoint::Tx(self.mc_tx_hash)
 			},
@@ -276,10 +278,50 @@ pub enum TransferRecipient<RecipientAddress> {
 		/// Address of the transfer recipient
 		recipient: RecipientAddress,
 	},
-	/// Transfer to the reserve
-	Reserve,
+	/// Transfer to the reserve: NIGHT that left the Reserve, a Reserve release under Midnight's
+	/// Reserve logic
+	Reserve {
+		/// What the transaction did to the Reserve's state
+		release: ReserveRelease,
+	},
 	/// Invalid transfer. Amount was deposited but kind designation / recipient was not encoded properly
 	Invalid,
+}
+
+/// The Cardano side of a Reserve release, as Midnight's Reserve logic (`reserve_logic_v2`) records
+/// it in the inline datum of the Reserve's state UTXO, the one holding the forever NFT
+///
+/// A field is `None` when the transaction does not have it in that form, which no transaction the
+/// Reserve logic accepts does: the runtime decides what to make of such a transaction.
+#[derive(
+	Clone, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, PartialEq, Eq, MaxEncodedLen,
+)]
+pub struct ReserveRelease {
+	/// Hash of the Cardano block that holds the transaction
+	pub cardano_block_hash: McBlockHash,
+	/// Number of the Cardano block that holds the transaction
+	pub cardano_block_number: u32,
+	/// The Reserve state UTXO the transaction spent
+	pub reserve_input: Option<UtxoId>,
+	/// The Reserve state before the transaction
+	pub state_before: Option<ReserveRewardState>,
+	/// The Reserve state after the transaction
+	pub state_after: Option<ReserveRewardState>,
+}
+
+/// The Reserve's release state: `reserve_logic_v2`'s `ReserveRewardState` datum
+#[derive(
+	Clone, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, PartialEq, Eq, MaxEncodedLen,
+)]
+pub struct ReserveRewardState {
+	/// NIGHT the release curve has not released yet, in STAR
+	pub curve_remaining_star: u128,
+	/// NIGHT released so far, in STAR
+	pub cumulative_released_star: u128,
+	/// POSIX time in milliseconds at which the next release interval starts
+	pub next_interval_start_ms: u64,
+	/// Whether releases are paused
+	pub paused: bool,
 }
 
 /// Structure representing all token bridge transfers incoming from Cardano that are to be

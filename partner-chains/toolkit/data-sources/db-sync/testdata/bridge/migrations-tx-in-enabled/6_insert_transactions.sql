@@ -39,6 +39,19 @@ DECLARE
 
  unit_datum_hash hash32type := decode('0000000000000000000000000000000000000000000000000000000000000001','hex');
 
+ -- reserve_logic_v2's Reserve: the forever NFT's policy is the script hash of the reserve address
+ reserve_v2_init_tx integer := 81;
+ reserve_release_tx integer := 82;
+ reserve_v2_init_tx_hash hash32type := decode('c00000000000000000000000000000000000000000000000000000000000000a','hex');
+ reserve_release_tx_hash hash32type := decode('c00000000000000000000000000000000000000000000000000000000000000b','hex');
+ forever_hash hash28type := decode('f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0','hex');
+ forever_nft_id integer := 3;
+ state_before_hash hash32type := decode('0000000000000000000000000000000000000000000000000000000000000002','hex');
+ state_after_hash hash32type := decode('0000000000000000000000000000000000000000000000000000000000000003','hex');
+ -- ReserveRewardState { curve_remaining_star, cumulative_released_star, next_interval_start_ms, paused: False }
+ state_before_datum jsonb := '{ "constructor": 0, "fields": [ { "int": 1000 }, { "int": 0 }, { "int": 21600000 }, { "constructor": 0, "fields": [] } ] }';
+ state_after_datum jsonb := '{ "constructor": 0, "fields": [ { "int": 960 }, { "int": 40 }, { "int": 43200000 }, { "constructor": 0, "fields": [] } ] }';
+
 BEGIN
 
 INSERT INTO tx ( id                    , hash                       , block_id, block_index, out_sum, fee, deposit, size, invalid_before, invalid_hereafter, valid_contract, script_size )
@@ -146,6 +159,44 @@ INSERT INTO tx_in (id, tx_in_id               , tx_out_id           , tx_out_ind
                  ,(13 , reserve_and_user_tx   , complex_withdraw_tx   , 0         , NULL        )
                  ,(14 , reserve_and_user_tx   , complex_withdraw_tx   , 1         , NULL        )
                  ,(15 , reserve_and_user_tx   , complex_withdraw_tx   , 2         , NULL        )
+;
+
+
+-- reserve_v2_init_tx puts the Reserve state UTXO (forever NFT, ReserveRewardState datum) and 1000 tokens at 'reserve address'
+-- reserve_release_tx is a reserve_logic_v2 Release: it spends both, sends 40 to 'ics address' and advances the state
+INSERT INTO tx ( id                 , hash                    , block_id, block_index, out_sum, fee, deposit, size, invalid_before, invalid_hereafter, valid_contract, script_size )
+    VALUES     ( reserve_v2_init_tx , reserve_v2_init_tx_hash , 9       , 1          , 0      , 0  , 0      , 1024, NULL          , NULL             , TRUE          , 1024        )
+              ,( reserve_release_tx , reserve_release_tx_hash , 9       , 2          , 0      , 0  , 0      , 1024, NULL          , NULL             , TRUE          , 1024        )
+;
+
+INSERT INTO tx_out ( id, tx_id               , index, address          , address_raw, address_has_script, payment_cred      , stake_address_id, value, data_hash         )
+            VALUES ( 81, reserve_v2_init_tx  , 0    , 'reserve address', ''         , TRUE              , forever_hash      , NULL            , 0    , state_before_hash ) -- Reserve state UTXO: the forever NFT and the state before
+                  ,( 82, reserve_v2_init_tx  , 1    , 'reserve address', ''         , TRUE              , forever_hash      , NULL            , 0    , NULL              ) -- Reserve NIGHT: 1000 tokens
+                  ,( 83, reserve_release_tx  , 0    , 'ics address'    , ''         , TRUE              , NULL              , NULL            , 0    , NULL              ) -- release to ICS: 40 tokens
+                  ,( 84, reserve_release_tx  , 1    , 'reserve address', ''         , TRUE              , forever_hash      , NULL            , 0    , NULL              ) -- Reserve NIGHT left: 960 tokens
+                  ,( 85, reserve_release_tx  , 2    , 'reserve address', ''         , TRUE              , forever_hash      , NULL            , 0    , state_after_hash  ) -- Reserve state UTXO: the forever NFT and the state after
+;
+
+INSERT INTO datum ( id, hash              , tx_id              , value             )
+           VALUES ( 4 , state_before_hash , reserve_v2_init_tx , state_before_datum )
+                , ( 5 , state_after_hash  , reserve_release_tx , state_after_datum  )
+;
+
+INSERT INTO multi_asset ( id             , policy       , name      , fingerprint  )
+VALUES                  ( forever_nft_id , forever_hash , ''::bytea , 'foreverNft' )
+;
+
+INSERT INTO ma_tx_out (id , quantity , tx_out_id , ident           )
+VALUES                (81 , 1        , 81        , forever_nft_id  )
+                     ,(82 , 1000     , 82        , native_token_id )
+                     ,(83 , 40       , 83        , native_token_id )
+                     ,(84 , 960      , 84        , native_token_id )
+                     ,(85 , 1        , 85        , forever_nft_id  )
+;
+
+INSERT INTO tx_in (id, tx_in_id           , tx_out_id          , tx_out_index, redeemer_id )
+           VALUES (16, reserve_release_tx , reserve_v2_init_tx , 0           , NULL        )
+                 ,(17, reserve_release_tx , reserve_v2_init_tx , 1           , NULL        )
 ;
 
 END $$;

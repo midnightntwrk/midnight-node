@@ -42,11 +42,9 @@ pub type MidnightTxHash = [u8; 32];
 
 /// One Cardano Reserve release, as the bridge mirrored it on Midnight with `DistributeReserve`.
 ///
-/// The subset of the Reserve MIP's `ReserveReleaseObservationV1` the bridge's data source
-/// supplies today. TODO: `reserve_input_reference`, `interval_start_ms`,
-/// `curve_remaining_star`, `cardano_block_hash` and `cardano_block_number` need the data
-/// source to read them; the interval and curve fields come from the Reserve datum of the
-/// MIP's release logic.
+/// The Reserve MIP's `ReserveReleaseObservationV1`, as the transaction stated it. The fields read
+/// from the Reserve state are `None` when the transaction had no such state.
+/// TODO: classify the release and recompute `release_delta_star` from the state before it.
 ///
 /// Amounts are `u128` as the MIP's record has them; `u64` would hold any sum, since all NIGHT
 /// is 2.4 × 10^16 STAR.
@@ -57,10 +55,20 @@ pub type MidnightTxHash = [u8; 32];
 pub struct ReserveReleaseObservation {
 	/// The Cardano transaction that released it.
 	pub cardano_transaction_id: sidechain_domain::McTxHash,
+	/// The Reserve state UTXO it spent.
+	pub reserve_input_reference: Option<sidechain_domain::UtxoId>,
+	/// POSIX time in milliseconds at which the released interval starts.
+	pub interval_start_ms: Option<u64>,
 	/// NIGHT released, in STAR.
 	pub release_delta_star: u128,
 	/// NIGHT released by this and every earlier release, in STAR: `L` after it.
 	pub cumulative_released_star: u128,
+	/// NIGHT the release curve has not released after it, in STAR.
+	pub curve_remaining_star: Option<u128>,
+	/// The Cardano block that holds the transaction.
+	pub cardano_block_hash: sidechain_domain::McBlockHash,
+	/// Number of that Cardano block.
+	pub cardano_block_number: u64,
 	/// The Midnight block that applied it.
 	pub observed_at_midnight_block: u64,
 }
@@ -91,7 +99,7 @@ pub mod pallet {
 	use sidechain_domain::McTxHash;
 	use sp_core::hexdisplay::HexDisplay;
 	use sp_partner_chains_bridge::{
-		BridgeTransferV1, SubminimalTransfersConfig, TransferRecipient,
+		BridgeTransferV1, ReserveRelease, SubminimalTransfersConfig, TransferRecipient,
 	};
 
 	#[pallet::pallet]
@@ -415,7 +423,9 @@ pub mod pallet {
 			let mc_tx_hash = transfer.mc_tx_hash;
 			match transfer.recipient {
 				TransferRecipient::Invalid => Self::handle_invalid_transfer(mc_tx_hash, amount),
-				TransferRecipient::Reserve => Self::handle_reserve_transfer(mc_tx_hash, amount),
+				TransferRecipient::Reserve { release } => {
+					Self::handle_reserve_transfer(mc_tx_hash, amount, release)
+				},
 				TransferRecipient::Address { recipient } => {
 					Self::handle_user_transfer(mc_tx_hash, amount, recipient)
 				},
@@ -436,6 +446,8 @@ pub mod pallet {
 		fn handle_reserve_transfer(
 			mc_tx_hash: McTxHash,
 			amount: u64,
+			#[cfg_attr(not(feature = "decentralization"), allow(unused_variables))]
+			release: ReserveRelease,
 		) -> Result<(), TransferHandlerError> {
 			Self::execute_serialized_tx(
 				LedgerApi::construct_distribute_reserve_system_tx(amount.into()),
@@ -443,13 +455,13 @@ pub mod pallet {
 				&alloc::format!("'Reserve' transfer of {} from Cardano Tx: {}", amount, mc_tx_hash),
 			)?;
 			#[cfg(feature = "decentralization")]
-			Self::record_reserve_release(mc_tx_hash, amount);
+			Self::record_reserve_release(mc_tx_hash, amount, release);
 			Ok(())
 		}
 
 		/// Records a release `DistributeReserve` has applied.
 		#[cfg(feature = "decentralization")]
-		fn record_reserve_release(mc_tx_hash: McTxHash, amount: u64) {
+		fn record_reserve_release(mc_tx_hash: McTxHash, amount: u64, release: ReserveRelease) {
 			use frame_support::sp_runtime::traits::UniqueSaturatedInto;
 			let cumulative = CumulativeReleased::<T>::mutate(|released| {
 				*released = released.saturating_add(amount.into());
@@ -464,8 +476,13 @@ pub mod pallet {
 				index,
 				ReserveReleaseObservation {
 					cardano_transaction_id: mc_tx_hash,
+					reserve_input_reference: release.reserve_input,
+					interval_start_ms: release.state_before.map(|s| s.next_interval_start_ms),
 					release_delta_star: amount.into(),
 					cumulative_released_star: cumulative,
+					curve_remaining_star: release.state_after.map(|s| s.curve_remaining_star),
+					cardano_block_hash: release.cardano_block_hash,
+					cardano_block_number: release.cardano_block_number.into(),
 					observed_at_midnight_block: frame_system::Pallet::<T>::block_number()
 						.unique_saturated_into(),
 				},
@@ -529,8 +546,12 @@ pub mod pallet {
 		) -> Result<(), TransferHandlerError> {
 			// A 'Reserve' transfer is not paid out to any address, so the ledger's minimum
 			// bridge amount does not apply to it and it is never subminimal.
-			if matches!(transfer.recipient, TransferRecipient::Reserve) {
-				return Self::handle_reserve_transfer(transfer.mc_tx_hash, transfer.amount);
+			if let TransferRecipient::Reserve { release } = &transfer.recipient {
+				return Self::handle_reserve_transfer(
+					transfer.mc_tx_hash,
+					transfer.amount,
+					release.clone(),
+				);
 			}
 
 			match T::MinBridgeAmountProvider::get_c_to_m_bridge_min_amount() {

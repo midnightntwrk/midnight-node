@@ -40,12 +40,18 @@
 //! A change made in epoch `Y` counts from snapshot `Y + 4`, the first whose snapshot
 //! point follows it.
 //!
+//! ## Activation
+//!
+//! Observation starts at the Cardano position the pallet is configured with, and locks
+//! created before it are disregarded: they count for no snapshot, and spending one is
+//! ignored. No data is migrated in; see the candidate registrations pallet's crate docs.
+//!
 //! ## Removal
 //!
 //! A lock spent in the epoch that created it is counted by no snapshot and is removed
 //! at once. Any other spent lock is still read by snapshots up to `spent_in + 3`, and
 //! [`Pallet::prune_spent`] removes it once the caller says that snapshot is settled.
-//! Nothing calls it yet; until something does, spent locks stay.
+//! The snapshot pallet calls it once it has removed a snapshot.
 //!
 //! ## Flooding
 //!
