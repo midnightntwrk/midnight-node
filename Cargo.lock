@@ -281,21 +281,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ariadne-simulator"
-version = "1.8.1"
-dependencies = [
- "clap",
- "env_logger",
- "itertools 0.14.0",
- "log",
- "rand 0.10.4",
- "rand_chacha 0.10.0",
- "selection",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ark-bls12-377"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11651,21 +11636,6 @@ name = "partial_sort"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7924d1d0ad836f665c9065e26d016c673ece3993f30d340068b16f282afc1156"
-
-[[package]]
-name = "partner-chains-data-sources-cli"
-version = "1.8.1"
-dependencies = [
- "authority-selection-inherents",
- "clap",
- "env_logger",
- "log",
- "partner-chains-db-sync-data-sources",
- "serde_json",
- "sidechain-domain",
- "sp-timestamp",
- "tokio",
-]
 
 [[package]]
 name = "partner-chains-db-sync-data-sources"
