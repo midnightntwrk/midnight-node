@@ -40,6 +40,36 @@ pub const MAX_APPROVALS_PER_BATCH: u32 = 32;
 /// Hash of a Midnight ledger transaction, returned by the system transaction executor.
 pub type MidnightTxHash = [u8; 32];
 
+/// One Cardano Reserve release, as the bridge mirrored it on Midnight with `DistributeReserve`.
+///
+/// The subset of the Reserve MIP's `ReserveReleaseObservationV1` the bridge's data source
+/// supplies today. TODO: `reserve_input_reference`, `interval_start_ms`,
+/// `curve_remaining_star`, `cardano_block_hash` and `cardano_block_number` need the data
+/// source to read them; the interval and curve fields come from the Reserve datum of the
+/// MIP's release logic.
+///
+/// Amounts are `u128` as the MIP's record has them; `u64` would hold any sum, since all NIGHT
+/// is 2.4 × 10^16 STAR.
+#[cfg(feature = "decentralization")]
+#[derive(
+	Clone, Debug, Decode, Encode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen, PartialEq, Eq,
+)]
+pub struct ReserveReleaseObservation {
+	/// The Cardano transaction that released it.
+	pub cardano_transaction_id: sidechain_domain::McTxHash,
+	/// NIGHT released, in STAR.
+	pub release_delta_star: u128,
+	/// NIGHT released by this and every earlier release, in STAR: `L` after it.
+	pub cumulative_released_star: u128,
+	/// The Midnight block that applied it.
+	pub observed_at_midnight_block: u64,
+}
+
+/// Settlement of more NIGHT than has been released and not yet settled.
+#[cfg(feature = "decentralization")]
+#[derive(Debug, PartialEq, Eq)]
+pub struct SettlementExceedsReleased;
+
 #[derive(Debug, Decode, Encode, Default, TypeInfo, MaxEncodedLen, PartialEq, Eq)]
 pub struct SubminimalTransfersState {
 	count: u32,
@@ -157,6 +187,34 @@ pub mod pallet {
 	pub type ApprovedMcTxHashes<T: Config> =
 		StorageMap<_, Blake2_128Concat, McTxHash, (), OptionQuery>;
 
+	// NOTE: `block_reward_pool` and `reserve_pool` are the ledger's, and `L - S` is what their
+	// balances already say (native rewards MIP, `unassigned_released`). Getters for them in the
+	// ledger API would keep that data in one place, and let the runtime check this copy
+	// against it instead of trusting it.
+
+	/// Reserve releases, in the order they were applied, from 0.
+	#[cfg(feature = "decentralization")]
+	#[pallet::storage]
+	pub type ReserveReleases<T: Config> =
+		StorageMap<_, Twox64Concat, u32, ReserveReleaseObservation, OptionQuery>;
+
+	/// Number of [`ReserveReleases`].
+	#[cfg(feature = "decentralization")]
+	#[pallet::storage]
+	pub type ReserveReleaseCount<T: Config> = StorageValue<_, u32, ValueQuery>;
+
+	/// `L`: NIGHT moved from `reserve_pool` to `block_reward_pool` by releases, in STAR. It
+	/// trails Cardano's own total by releases not yet stable there.
+	#[cfg(feature = "decentralization")]
+	#[pallet::storage]
+	pub type CumulativeReleased<T: Config> = StorageValue<_, u128, ValueQuery>;
+
+	/// `S`: NIGHT native settlement has paid out of `block_reward_pool`, in STAR. Never above
+	/// [`CumulativeReleased`].
+	#[cfg(feature = "decentralization")]
+	#[pallet::storage]
+	pub type CumulativeSettled<T: Config> = StorageValue<_, u128, ValueQuery>;
+
 	/// Genesis configuration of the pallet.
 	#[pallet::genesis_config]
 	pub struct GenesisConfig<T: Config> {
@@ -241,6 +299,34 @@ pub mod pallet {
 		/// Returns the full set of mainchain transaction hashes pre-approved by governance.
 		pub fn get_approved_mc_tx_hashes() -> Vec<McTxHash> {
 			ApprovedMcTxHashes::<T>::iter_keys().collect()
+		}
+
+		/// Released NIGHT available to settle, in STAR: `L - S` (native rewards MIP,
+		/// `unassigned_released`).
+		#[cfg(feature = "decentralization")]
+		pub fn unassigned_released() -> u128 {
+			CumulativeReleased::<T>::get().saturating_sub(CumulativeSettled::<T>::get())
+		}
+
+		/// Records `amount` paid out of `block_reward_pool` by native settlement. Refused,
+		/// changing nothing, when it is more than [`Self::unassigned_released`].
+		// TODO: called by the settlement executor, which does not exist yet.
+		#[cfg(feature = "decentralization")]
+		pub fn note_settled(amount: u128) -> Result<(), SettlementExceedsReleased> {
+			if amount > Self::unassigned_released() {
+				return Err(SettlementExceedsReleased);
+			}
+			CumulativeSettled::<T>::mutate(|settled| *settled = settled.saturating_add(amount));
+			Ok(())
+		}
+
+		/// Up to `max` releases, in the order they were applied, from the `from`th.
+		#[cfg(feature = "decentralization")]
+		pub fn reserve_releases(from: u32, max: u32) -> Vec<ReserveReleaseObservation> {
+			(from..ReserveReleaseCount::<T>::get())
+				.take(max as usize)
+				.filter_map(ReserveReleases::<T>::get)
+				.collect()
 		}
 
 		/// Generate a deterministic unique nonce for a bridge transfer.
@@ -355,7 +441,35 @@ pub mod pallet {
 				LedgerApi::construct_distribute_reserve_system_tx(amount.into()),
 				|midnight_tx_hash| Event::ReserveTransfer { mc_tx_hash, amount, midnight_tx_hash },
 				&alloc::format!("'Reserve' transfer of {} from Cardano Tx: {}", amount, mc_tx_hash),
-			)
+			)?;
+			#[cfg(feature = "decentralization")]
+			Self::record_reserve_release(mc_tx_hash, amount);
+			Ok(())
+		}
+
+		/// Records a release `DistributeReserve` has applied.
+		#[cfg(feature = "decentralization")]
+		fn record_reserve_release(mc_tx_hash: McTxHash, amount: u64) {
+			use frame_support::sp_runtime::traits::UniqueSaturatedInto;
+			let cumulative = CumulativeReleased::<T>::mutate(|released| {
+				*released = released.saturating_add(amount.into());
+				*released
+			});
+			let index = ReserveReleaseCount::<T>::mutate(|count| {
+				let index = *count;
+				*count = count.saturating_add(1);
+				index
+			});
+			ReserveReleases::<T>::insert(
+				index,
+				ReserveReleaseObservation {
+					cardano_transaction_id: mc_tx_hash,
+					release_delta_star: amount.into(),
+					cumulative_released_star: cumulative,
+					observed_at_midnight_block: frame_system::Pallet::<T>::block_number()
+						.unique_saturated_into(),
+				},
+			);
 		}
 
 		fn handle_user_transfer(

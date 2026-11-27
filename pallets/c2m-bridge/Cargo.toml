@@ -44,6 +44,8 @@ std = [
     "midnight-node-ledger/std",
     "frame-benchmarking?/std",
 ]
+# Records each Cardano Reserve release for native block rewards.
+decentralization = []
 runtime-benchmarks = [
     "frame-benchmarking/runtime-benchmarks",
     "frame-system/runtime-benchmarks",
