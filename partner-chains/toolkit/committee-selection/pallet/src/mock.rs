@@ -269,6 +269,7 @@ pub fn set_validators_directly(
 		for_epoch,
 		data_hash,
 		MOCK_MC_EPOCH,
+		Some(MOCK_MC_EPOCH),
 	)
 }
 
@@ -279,9 +280,19 @@ pub fn create_inherent_data(validators: &[MockValidator]) -> (InherentData, Size
 	create_inherent_data_with_mc_epoch(validators, MOCK_MC_EPOCH)
 }
 
+/// [create_inherent_data] for Cardano epoch `mc_epoch`, its own snapshot selecting.
 pub fn create_inherent_data_with_mc_epoch(
 	validators: &[MockValidator],
 	mc_epoch: sidechain_domain::McEpochNumber,
+) -> (InherentData, SizedByteString<32>) {
+	create_inherent_data_with_source(validators, mc_epoch, Some(mc_epoch))
+}
+
+/// [create_inherent_data] for Cardano epoch `mc_epoch`, `snapshot` selecting.
+pub fn create_inherent_data_with_source(
+	validators: &[MockValidator],
+	mc_epoch: sidechain_domain::McEpochNumber,
+	snapshot: Option<sidechain_domain::McEpochNumber>,
 ) -> (InherentData, SizedByteString<32>) {
 	let inputs = selection_inputs(validators);
 	let mut inherent_data = InherentData::new();
@@ -291,6 +302,7 @@ pub fn create_inherent_data_with_mc_epoch(
 			&sp_session_validator_management::SelectionInherentData {
 				inputs: inputs.clone(),
 				mc_epoch,
+				snapshot,
 			},
 		)
 		.unwrap();

@@ -651,7 +651,7 @@ where
 	#[cfg(not(feature = "decentralization"))]
 	return {
 		let _ = (client, parent_hash);
-		Ok(RegisteredCandidatesForSelection::from_fn(|_| Ok(Vec::new())))
+		Ok(RegisteredCandidatesForSelection::from_fn(|_| Ok(Default::default())))
 	};
 }
 

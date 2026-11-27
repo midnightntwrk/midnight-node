@@ -141,6 +141,20 @@ pub mod pallet {
 		/// and committees stored before storage version 3. A kept committee keeps its members'
 		/// epoch; one without takes the epoch of the selection that kept it.
 		pub mc_epoch: Option<McEpochNumber>,
+		/// The stake snapshot the registered members were selected from: `mc_epoch`'s, or an
+		/// earlier one while `mc_epoch`'s was not ready. [None] when there was none, and for the
+		/// committees [Self::mc_epoch] is [None] for. Kept with the members, like `mc_epoch`.
+		pub snapshot: Option<McEpochNumber>,
+	}
+
+	/// Where a committee's members were selected from: the Cardano epoch and the stake snapshot
+	/// of [CommitteeInfo].
+	#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+	pub struct SelectionSource {
+		/// [CommitteeInfo::mc_epoch].
+		pub mc_epoch: McEpochNumber,
+		/// [CommitteeInfo::snapshot].
+		pub snapshot: Option<McEpochNumber>,
 	}
 
 	impl<ScEpochNumber: Clone, CommitteeMember: Clone, MaxValidators>
@@ -159,7 +173,12 @@ pub mod pallet {
 		ScEpochNumber: Clone + Zero,
 	{
 		fn default() -> Self {
-			Self { epoch: ScEpochNumber::zero(), committee: BoundedVec::new(), mc_epoch: None }
+			Self {
+				epoch: ScEpochNumber::zero(),
+				committee: BoundedVec::new(),
+				mc_epoch: None,
+				snapshot: None,
+			}
 		}
 	}
 
@@ -233,6 +252,7 @@ pub mod pallet {
 				epoch: T::ScEpochNumber::zero(),
 				committee: initial_authorities,
 				mc_epoch: None,
+				snapshot: None,
 			};
 			CurrentCommittee::<T>::put(committee_info.clone());
 			// The genesis committee is both the active and the queued validator set of the
@@ -279,7 +299,7 @@ pub mod pallet {
 				None
 			} else {
 				let for_epoch_number = QueuedCommittee::<T>::get().epoch + One::one();
-				let (authority_selection_inputs, selection_inputs_hash, provided_mc_epoch) =
+				let (authority_selection_inputs, selection_inputs_hash, provided) =
 					Self::inherent_data_to_authority_selection_inputs(data).expect(
 					"Committee selection inherent data must be SelectionInherentData: the node predates runtime API version 3",
 				);
@@ -290,7 +310,8 @@ pub mod pallet {
 						validators,
 						for_epoch_number,
 						selection_inputs_hash,
-						mc_epoch: provided_mc_epoch,
+						mc_epoch: provided.mc_epoch,
+						snapshot: provided.snapshot,
 					})
 				} else {
 					let queued_committee = QueuedCommittee::<T>::get();
@@ -298,14 +319,14 @@ pub mod pallet {
 					warn!(
 						"Committee for epoch {for_epoch_number} is the same as for epoch {queued_committee_epoch}"
 					);
-					let mc_epoch =
-						Self::kept_committee_mc_epoch(&queued_committee, provided_mc_epoch);
+					let kept = Self::kept_committee_source(&queued_committee, provided);
 					let validators = queued_committee.committee;
 					Some(Call::set {
 						validators,
 						for_epoch_number,
 						selection_inputs_hash,
-						mc_epoch,
+						mc_epoch: kept.mc_epoch,
+						snapshot: kept.snapshot,
 					})
 				}
 			}
@@ -318,29 +339,33 @@ pub mod pallet {
 				for_epoch_number_param,
 				call_selection_inputs_hash,
 				call_mc_epoch,
+				call_snapshot,
 			) = match call {
-				Call::set { validators, for_epoch_number, selection_inputs_hash, mc_epoch } => {
-					(validators, for_epoch_number, selection_inputs_hash, mc_epoch)
-				},
+				Call::set {
+					validators,
+					for_epoch_number,
+					selection_inputs_hash,
+					mc_epoch,
+					snapshot,
+				} => (validators, for_epoch_number, selection_inputs_hash, mc_epoch, snapshot),
 				_ => return Ok(()),
 			};
 
-			let (authority_selection_inputs, computed_selection_inputs_hash, provided_mc_epoch) =
+			let (authority_selection_inputs, computed_selection_inputs_hash, provided) =
 				Self::inherent_data_to_authority_selection_inputs(data)?;
-			let (validators, expected_mc_epoch) = match Self::select_non_empty_authorities(
+			let (validators, expected) = match Self::select_non_empty_authorities(
 				authority_selection_inputs,
 				*for_epoch_number_param,
 			) {
-				Some(validators) => (validators, provided_mc_epoch),
+				Some(validators) => (validators, provided),
 				None => {
 					// Proposed block should keep the same committee if calculation of new one was impossible.
 					// This is code is executed before the committee rotation, so the NextCommittee should be used.
 					let committee_info = NextCommittee::<T>::get()
 						// Needed only for verification of the block no 1, before any `set` call is executed.
 						.unwrap_or_else(QueuedCommittee::<T>::get);
-					let mc_epoch =
-						Self::kept_committee_mc_epoch(&committee_info, provided_mc_epoch);
-					(committee_info.committee, mc_epoch)
+					let kept = Self::kept_committee_source(&committee_info, provided);
+					(committee_info.committee, kept)
 				},
 			};
 
@@ -357,8 +382,11 @@ pub mod pallet {
 				}
 			}
 
-			if *call_mc_epoch != expected_mc_epoch {
-				return Err(InherentError::InvalidMcEpoch(*call_mc_epoch, expected_mc_epoch));
+			if *call_mc_epoch != expected.mc_epoch {
+				return Err(InherentError::InvalidMcEpoch(*call_mc_epoch, expected.mc_epoch));
+			}
+			if *call_snapshot != expected.snapshot {
+				return Err(InherentError::InvalidSnapshot(*call_snapshot, expected.snapshot));
 			}
 
 			Ok(())
@@ -385,7 +413,8 @@ pub mod pallet {
 		/// epoch number is set in Runtime, thus, inherent data provider doesn't have to know about it.
 		/// On top of that, the latter approach is slightly more complicated to code.
 		///
-		/// `mc_epoch` is the Cardano epoch whose stake snapshot selected `validators`.
+		/// `mc_epoch` is the Cardano epoch whose stake snapshot selected `validators`, and
+		/// `snapshot` the snapshot their registered candidates came from.
 		#[pallet::call_index(0)]
 		#[pallet::weight((
 		T::WeightInfo::set(validators.len() as u32),
@@ -397,6 +426,7 @@ pub mod pallet {
 			for_epoch_number: T::ScEpochNumber,
 			selection_inputs_hash: SizedByteString<32>,
 			mc_epoch: McEpochNumber,
+			snapshot: Option<McEpochNumber>,
 		) -> DispatchResult {
 			ensure_none(origin)?;
 			let expected_epoch_number = QueuedCommittee::<T>::get().epoch + One::one();
@@ -413,6 +443,7 @@ pub mod pallet {
 				epoch: for_epoch_number,
 				committee: validators,
 				mc_epoch: Some(mc_epoch),
+				snapshot,
 			});
 			Ok(())
 		}
@@ -479,22 +510,27 @@ pub mod pallet {
 			))
 		}
 
-		/// A kept committee keeps the Cardano epoch of its members. One stored before storage
-		/// version 3 has none, and takes the one provided for this selection instead.
-		fn kept_committee_mc_epoch(
+		/// A kept committee keeps the Cardano epoch and the snapshot of its members. One stored
+		/// before storage version 3 has neither, and takes those provided for this selection.
+		fn kept_committee_source(
 			kept: &CommitteeInfo<T::ScEpochNumber, T::CommitteeMember, T::MaxValidators>,
-			provided: McEpochNumber,
-		) -> McEpochNumber {
-			kept.mc_epoch.unwrap_or(provided)
+			provided: SelectionSource,
+		) -> SelectionSource {
+			match kept.mc_epoch {
+				Some(mc_epoch) => SelectionSource { mc_epoch, snapshot: kept.snapshot },
+				None => provided,
+			}
 		}
 
 		/// Decodes the inherent data, the [SelectionInherentData] of runtime API version 3. The
 		/// selection inputs hash covers the inputs alone, as before version 3.
 		fn inherent_data_to_authority_selection_inputs(
 			data: &InherentData,
-		) -> Result<(T::AuthoritySelectionInputs, SizedByteString<32>, McEpochNumber), InherentError>
-		{
-			let SelectionInherentData { inputs, mc_epoch } = data
+		) -> Result<
+			(T::AuthoritySelectionInputs, SizedByteString<32>, SelectionSource),
+			InherentError,
+		> {
+			let SelectionInherentData { inputs, mc_epoch, snapshot } = data
 				.get_data::<SelectionInherentData<T::AuthoritySelectionInputs>>(
 					&INHERENT_IDENTIFIER,
 				)
@@ -502,7 +538,7 @@ pub mod pallet {
 				.expect("Validator inherent data must be provided");
 			let data_hash = SizedByteString(blake2_256(&inputs.encode()));
 
-			Ok((inputs, data_hash, mc_epoch))
+			Ok((inputs, data_hash, SelectionSource { mc_epoch, snapshot }))
 		}
 
 		/// Calculates committee using configured `select_authorities` function

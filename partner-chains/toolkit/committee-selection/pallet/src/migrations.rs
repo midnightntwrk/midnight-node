@@ -73,7 +73,7 @@ pub mod v3 {
 
 	fn upgrade<T: Config>(old: CommitteeInfoV2Of<T>) -> CommitteeInfoOf<T> {
 		// Nothing on chain records which Cardano epoch selected these committees.
-		CommitteeInfo { epoch: old.epoch, committee: old.committee, mc_epoch: None }
+		CommitteeInfo { epoch: old.epoch, committee: old.committee, mc_epoch: None, snapshot: None }
 	}
 
 	/// Re-encodes the stored committees with no Cardano epoch. Use [MigrateV2ToV3].
@@ -121,6 +121,7 @@ pub mod v3 {
 					old.epoch.encode() == new.epoch.encode()
 						&& old.committee.encode() == new.committee.encode()
 						&& new.mc_epoch.is_none()
+						&& new.snapshot.is_none()
 				},
 				_ => false,
 			};
