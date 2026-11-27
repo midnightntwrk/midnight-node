@@ -48,7 +48,8 @@
 use crate::McFollowerMetrics;
 use crate::db_model::*;
 use crate::metrics::observed_async_trait;
-use sidechain_domain::{McBlockHash, McTxHash};
+use cardano_serialization_lib::{BigNum, PlutusData};
+use sidechain_domain::{McBlockHash, McTxHash, UtxoId};
 use sp_partner_chains_bridge::*;
 use sqlx::PgPool;
 use sqlx::types::JsonValue;
@@ -214,6 +215,7 @@ where
 	RecipientAddress: for<'a> TryFrom<&'a [u8]>,
 {
 	let mc_tx_hash = tx.tx_id();
+	let release = reserve_release(&tx);
 	let reserve_debit: u64 = tx.reserve_in.saturating_sub(tx.reserve_out).into();
 	let ics_credit: u64 = tx.bridge_out.saturating_sub(tx.bridge_in).into();
 	let locked_amount = ics_credit.saturating_sub(reserve_debit);
@@ -221,7 +223,7 @@ where
 	let mut transfers = Vec::with_capacity(2);
 
 	if reserve_debit > 0 {
-		let recipient = TransferRecipient::Reserve;
+		let recipient = TransferRecipient::Reserve { release };
 		transfers.push(BridgeTransferV1 { mc_tx_hash, amount: reserve_debit, recipient })
 	}
 
@@ -231,6 +233,59 @@ where
 	}
 
 	transfers
+}
+
+/// What `tx` did to the Reserve's state. A state is read only from a transaction that spent exactly
+/// one Reserve state UTXO and produced exactly one.
+fn reserve_release(tx: &BridgeTx) -> ReserveRelease {
+	let only = |utxos: &[ReserveStateUtxo]| match utxos {
+		[utxo] => Some(utxo.clone()),
+		_ => None,
+	};
+	let spent = only(&tx.reserve_state.spent);
+	let produced = only(&tx.reserve_state.produced);
+	let state = |utxo: &Option<ReserveStateUtxo>| {
+		utxo.as_ref()
+			.and_then(|utxo| utxo.datum.as_ref())
+			.and_then(|d| reserve_reward_state(&d.0))
+	};
+	ReserveRelease {
+		cardano_block_hash: McBlockHash(tx.block_hash),
+		cardano_block_number: tx.block_number.0,
+		reserve_input: spent.as_ref().map(|utxo| UtxoId::new(utxo.tx_hash, utxo.output_index.0)),
+		state_before: state(&spent),
+		state_after: state(&produced),
+	}
+}
+
+/// Decodes `reserve_logic_v2`'s `ReserveRewardState`:
+/// `Constr 0 [curve_remaining_star, cumulative_released_star, next_interval_start_ms, paused]`,
+/// where `paused` is Aiken's `Bool`, `Constr 0 []` for `False` and `Constr 1 []` for `True`.
+fn reserve_reward_state(datum: &PlutusData) -> Option<ReserveRewardState> {
+	let constr = datum.as_constr_plutus_data()?;
+	if constr.alternative() != BigNum::zero() {
+		return None;
+	}
+	let fields = constr.data();
+	if fields.len() != 4 {
+		return None;
+	}
+	let int = |i: usize| -> Option<u64> { fields.get(i).as_integer()?.as_u64().map(u64::from) };
+	let paused = fields.get(3).as_constr_plutus_data()?;
+	if paused.data().len() != 0 {
+		return None;
+	}
+	let paused = match u64::from(paused.alternative()) {
+		0 => false,
+		1 => true,
+		_ => return None,
+	};
+	Some(ReserveRewardState {
+		curve_remaining_star: int(0)?.into(),
+		cumulative_released_star: int(1)?.into(),
+		next_interval_start_ms: int(2)?,
+		paused,
+	})
 }
 
 fn metadata_to_recipient<RecipientAddress>(

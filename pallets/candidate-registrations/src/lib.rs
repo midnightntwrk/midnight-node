@@ -66,6 +66,17 @@
 //! second deactivation of the pruned `crch` is ignored as unknown instead of
 //! halting.
 //!
+//! ## Activation
+//!
+//! Observation starts at the Cardano position the pallet is configured with, and whatever
+//! the validator address held before it is disregarded: a pool registered earlier is not a
+//! candidate until it posts an Update, and a deactivation of its earlier registration is
+//! ignored. No data is migrated in. The runtime upgrade that adds the pallet starts the
+//! filling, and a snapshot becomes ready only once its registrations, locks and stake have
+//! been read. Committee selection takes registered candidates from ready snapshots only;
+//! until the first one, it selects from permissioned candidates alone. They are assumed to
+//! be present for as long as that takes and until permissionless candidates register.
+//!
 //! ## Session keys
 //!
 //! This pallet never writes `pallet_session`. The committee hand-off is the

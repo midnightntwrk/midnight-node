@@ -17,7 +17,7 @@ use frame_support::{assert_noop, assert_ok, traits::ConstU32};
 use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
 use midnight_primitives::BridgeRecipient;
 use pallet_partner_chains_bridge::{TransferHandler, TransferHandlerError};
-use sidechain_domain::McTxHash;
+use sidechain_domain::{McBlockHash, McTxHash, UtxoId};
 use sp_partner_chains_bridge::*;
 use sp_runtime::{BoundedVec, BuildStorage, DispatchError};
 
@@ -38,11 +38,29 @@ fn addressed_transfer() -> BridgeTransferV1<BridgeRecipient> {
 	}
 }
 
+fn reserve_state(curve_remaining_star: u128, next_interval_start_ms: u64) -> ReserveRewardState {
+	ReserveRewardState {
+		curve_remaining_star,
+		cumulative_released_star: 1_000 - curve_remaining_star,
+		next_interval_start_ms,
+		paused: false,
+	}
+}
+
+/// A release with the Reserve state before and after it.
 fn reserve_transfer() -> BridgeTransferV1<BridgeRecipient> {
 	BridgeTransferV1 {
 		amount: 200,
 		mc_tx_hash: McTxHash([2; 32]),
-		recipient: TransferRecipient::Reserve,
+		recipient: TransferRecipient::Reserve {
+			release: ReserveRelease {
+				cardano_block_hash: McBlockHash([7; 32]),
+				cardano_block_number: 70,
+				reserve_input: Some(UtxoId::new([6; 32], 0)),
+				state_before: Some(reserve_state(1_000, 21_600_000)),
+				state_after: Some(reserve_state(800, 43_200_000)),
+			},
+		},
 	}
 }
 
@@ -69,7 +87,16 @@ fn subminimal_reserve_transfer() -> BridgeTransferV1<BridgeRecipient> {
 	BridgeTransferV1 {
 		amount: 90,
 		mc_tx_hash: McTxHash([5; 32]),
-		recipient: TransferRecipient::Reserve,
+		// A transaction without a Reserve state.
+		recipient: TransferRecipient::Reserve {
+			release: ReserveRelease {
+				cardano_block_hash: McBlockHash([8; 32]),
+				cardano_block_number: 80,
+				reserve_input: None,
+				state_before: None,
+				state_after: None,
+			},
+		},
 	}
 }
 
@@ -677,14 +704,24 @@ mod reserve_releases {
 				vec![
 					ReserveReleaseObservation {
 						cardano_transaction_id: McTxHash([2; 32]),
+						reserve_input_reference: Some(UtxoId::new([6; 32], 0)),
+						interval_start_ms: Some(21_600_000),
 						release_delta_star: 200,
 						cumulative_released_star: 200,
+						curve_remaining_star: Some(800),
+						cardano_block_hash: McBlockHash([7; 32]),
+						cardano_block_number: 70,
 						observed_at_midnight_block: 1,
 					},
 					ReserveReleaseObservation {
 						cardano_transaction_id: McTxHash([5; 32]),
+						reserve_input_reference: None,
+						interval_start_ms: None,
 						release_delta_star: 90,
 						cumulative_released_star: 290,
+						curve_remaining_star: None,
+						cardano_block_hash: McBlockHash([8; 32]),
+						cardano_block_number: 80,
 						observed_at_midnight_block: 2,
 					},
 				]

@@ -318,6 +318,7 @@ impl From<C2mMetadataIfValid> for Option<JsonValue> {
 #[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
 pub(crate) struct BridgeTx {
 	pub(crate) block_number: BlockNumber,
+	pub(crate) block_hash: [u8; 32],
 	pub(crate) tx_ix: TxIndexInBlock,
 	pub(crate) tx_hash: TxHash,
 	/// Value of transaction metadata with a specific C-to-M key.
@@ -335,6 +336,10 @@ pub(crate) struct BridgeTx {
 	pub(crate) reserve_in: NativeTokenAmount,
 	/// Sum of bridge token amounts in outputs at reserve address for given tx
 	pub(crate) reserve_out: NativeTokenAmount,
+	/// The Reserve state UTXOs the transaction spent and produced, read only for a transaction
+	/// that takes bridge tokens out of the reserve
+	#[sqlx(skip)]
+	pub(crate) reserve_state: ReserveStateTransition,
 }
 #[cfg(feature = "bridge")]
 impl BridgeTx {
@@ -349,6 +354,92 @@ impl BridgeTx {
 
 #[cfg(feature = "bridge")]
 pub(crate) type TxOrderingKey = (BlockNumber, TxIndexInBlock);
+
+/// A Reserve state UTXO: an output at the reserve address holding the Reserve's forever NFT, whose
+/// policy is the script hash of that address and whose asset name is empty.
+#[cfg(feature = "bridge")]
+#[derive(Debug, Clone, sqlx::FromRow, PartialEq)]
+pub(crate) struct ReserveStateUtxo {
+	pub(crate) tx_hash: [u8; 32],
+	pub(crate) output_index: TxIndex,
+	/// Its datum; `None` when it has none or one that is not Plutus data.
+	#[sqlx(try_from = "DbDatumIfValid")]
+	pub(crate) datum: Option<DbDatum>,
+}
+
+/// The Reserve state UTXOs a transaction spent and the ones it produced.
+#[cfg(feature = "bridge")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ReserveStateTransition {
+	pub(crate) spent: Vec<ReserveStateUtxo>,
+	pub(crate) produced: Vec<ReserveStateUtxo>,
+}
+
+/// Returns the Reserve state UTXOs transaction `tx_hash` spent and produced at `reserve_address`.
+#[cfg(feature = "bridge")]
+pub(crate) async fn get_reserve_state_transition(
+	tx_in_configuration: TxInConfiguration,
+	pool: &Pool<Postgres>,
+	reserve_address: &Address,
+	tx_hash: TxHash,
+) -> Result<ReserveStateTransition, SqlxError> {
+	// The forever NFT: the policy is the script hash of the address the output sits at.
+	let state_utxo = "
+		JOIN ma_tx_out   ON ma_tx_out.tx_out_id = tx_out.id
+		JOIN multi_asset ON multi_asset.id = ma_tx_out.ident
+		JOIN tx out_tx   ON out_tx.id = tx_out.tx_id
+		LEFT JOIN datum  ON datum.hash = tx_out.data_hash
+		WHERE tx_out.address = $2
+		  AND multi_asset.policy = tx_out.payment_cred
+		  AND multi_asset.name = ''::bytea
+	";
+	let spent_query = match tx_in_configuration {
+		TxInConfiguration::Consumed => format!(
+			"
+			SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.value AS datum
+			FROM tx_out
+				JOIN tx consuming_tx ON consuming_tx.id = tx_out.consumed_by_tx_id
+			{state_utxo}
+			  AND consuming_tx.hash = $1
+			ORDER BY out_tx.hash, tx_out.index
+			"
+		),
+		TxInConfiguration::Enabled => format!(
+			"
+			SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.value AS datum
+			FROM tx_in
+				JOIN tx consuming_tx ON consuming_tx.id = tx_in.tx_in_id
+				JOIN tx_out ON tx_out.tx_id = tx_in.tx_out_id AND tx_out.index = tx_in.tx_out_index
+			{state_utxo}
+			  AND consuming_tx.hash = $1
+			ORDER BY out_tx.hash, tx_out.index
+			"
+		),
+	};
+	let produced_query = format!(
+		"
+		SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.value AS datum
+		FROM tx_out
+		{state_utxo}
+		  AND out_tx.hash = $1
+		ORDER BY tx_out.index
+		"
+	);
+	let fetch = |query: String| {
+		let address = reserve_address.0.clone();
+		async move {
+			sqlx::query_as::<_, ReserveStateUtxo>(&query)
+				.bind(tx_hash)
+				.bind(address)
+				.fetch_all(pool)
+				.await
+		}
+	};
+	Ok(ReserveStateTransition {
+		spent: fetch(spent_query).await?,
+		produced: fetch(produced_query).await?,
+	})
+}
 
 #[cfg(feature = "bridge")]
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -541,6 +632,7 @@ pub(crate) async fn get_bridge_txs(
 		SELECT * FROM
 			(SELECT
 				  block.block_no   AS block_number
+				, block.hash       AS block_hash
 				, tx.block_index   AS tx_ix
 				, tx.hash          AS tx_hash
 				, tx_metadata.json AS c2m_metadata
@@ -568,5 +660,11 @@ pub(crate) async fn get_bridge_txs(
 		.bind(&native_token.asset_name.0)
 		.bind(i64::try_from(TOKEN_TRANSFER_METADATUM_KEY).expect("Constant is valid i64"))
 		.bind(to_block);
-	Ok(query.fetch_all(pool).await?)
+	let mut txs = query.fetch_all(pool).await?;
+	for tx in txs.iter_mut().filter(|tx| tx.reserve_in > tx.reserve_out) {
+		tx.reserve_state =
+			get_reserve_state_transition(tx_in_configuration, pool, reserve_address, tx.tx_hash)
+				.await?;
+	}
+	Ok(txs)
 }

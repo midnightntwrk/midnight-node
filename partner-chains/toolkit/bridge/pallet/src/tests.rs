@@ -7,10 +7,24 @@ use frame_support::{
 	assert_err, assert_ok,
 	inherent::{InherentData, ProvideInherent},
 };
-use sidechain_domain::{AssetName, MainchainAddress, McBlockNumber, McTxHash, PolicyId};
+use sidechain_domain::{
+	AssetName, MainchainAddress, McBlockHash, McBlockNumber, McTxHash, PolicyId,
+};
 use sp_core::bounded_vec;
 use sp_partner_chains_bridge::*;
 use sp_runtime::{AccountId32, BoundedVec};
+
+fn reserve() -> TransferRecipient<RecipientAddress> {
+	Reserve {
+		release: ReserveRelease {
+			cardano_block_hash: McBlockHash([0; 32]),
+			cardano_block_number: 0,
+			reserve_input: None,
+			state_before: None,
+			state_after: None,
+		},
+	}
+}
 
 fn transfers() -> BoundedVec<BridgeTransferV1<RecipientAddress>, MaxTransfersPerBlock> {
 	bounded_vec![
@@ -19,7 +33,7 @@ fn transfers() -> BoundedVec<BridgeTransferV1<RecipientAddress>, MaxTransfersPer
 			recipient: Address { recipient: AccountId32::new([2; 32]) },
 			mc_tx_hash: McTxHash([1; 32]),
 		},
-		BridgeTransferV1 { amount: 200, mc_tx_hash: McTxHash([2; 32]), recipient: Reserve },
+		BridgeTransferV1 { amount: 200, mc_tx_hash: McTxHash([2; 32]), recipient: reserve() },
 		BridgeTransferV1 { amount: 300, mc_tx_hash: McTxHash([3; 32]), recipient: Invalid }
 	]
 }
@@ -100,7 +114,7 @@ mod handle_transfers {
 	{
 		bounded_vec![
 			BridgeTransferV1 { amount: 100, mc_tx_hash: McTxHash([1; 32]), recipient: Invalid },
-			BridgeTransferV1 { amount: 200, mc_tx_hash: McTxHash([2; 32]), recipient: Reserve },
+			BridgeTransferV1 { amount: 200, mc_tx_hash: McTxHash([2; 32]), recipient: reserve() },
 			BridgeTransferV1 {
 				amount: 300,
 				mc_tx_hash: McTxHash([2; 32]),
@@ -230,7 +244,7 @@ mod handle_transfers {
 			let tx = McTxHash([2; 32]);
 			DataCheckpoint::<Test>::put(data_checkpoint());
 			let transfers: BoundedVec<_, MaxTransfersPerBlock> = bounded_vec![
-				BridgeTransferV1 { amount: 200, mc_tx_hash: tx, recipient: Reserve },
+				BridgeTransferV1 { amount: 200, mc_tx_hash: tx, recipient: reserve() },
 				BridgeTransferV1 { amount: 300, mc_tx_hash: tx, recipient: Invalid },
 			];
 			reject(&transfers[1]);
