@@ -317,8 +317,9 @@ chain epochs.
 `docker compose up` brings the stack up in dependency order: the one-shot jobs
 (`contract-compiler` → `init-night-registration` → `init-night-staking` → `mint-cnight-supply` →
 `midnight-setup-configs` → `midnight-setup-genesis` → `midnight-setup` →
-`init-mnight-faucet`, `sign-night-registrations` → `register-night-candidates`) each run to
-completion (`exit 0`) before the next phase starts.
+`init-mnight-faucet`, `sign-night-registrations` → `register-night-candidates`,
+`reserve-release-register` → `reserve-release-promote`) each run to completion (`exit 0`) before
+the next phase starts; `reserve-release-keeper` then keeps running.
 
 | Phase | Container(s)                          | Does                                                                                                                        |
 | ----: | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
@@ -335,6 +336,9 @@ completion (`exit 0`) before the next phase starts.
 |     8 | `init-mnight-faucet`                  | claim the bridged NIGHT + DUST-register wallet `0x..01`                                                                     |
 |     8 | `sign-night-registrations`            | sign nodes 4 and 5's NIGHT registrations with their nodes' keys (`midnight-node night-registration-signatures`)           |
 |     9 | `register-night-candidates`           | register node 4's and node 5's pools in the NIGHT registration set (one `Create` each)                                     |
+|     7 | `reserve-release-register`            | register `reserve_logic_v2`'s stake credential and mint its `"main"`/`"staging"` init tokens                               |
+|     8 | `reserve-release-promote`             | stage and promote `reserve_logic_v2` to the Reserve's logic (contracts CLI, local governance keys)                         |
+|     9 | `reserve-release-keeper`              | `Init` the Reserve's release state, then release one interval to the ICS every minute; Midnight's bridge mirrors each      |
 
 #### NIGHT staking
 
@@ -344,6 +348,19 @@ cNIGHT policy; it needs no initialization, only its stake credential registered.
 `midnight-setup-configs` writes its address to
 `res/local/night_registrations_addresses.json` as `staking_validator_address`, from which a node
 built with the `decentralization` feature observes locks.
+
+#### Reserve release
+
+The Reserve releases NIGHT to the ICS on the fixed timer of the Reserve release MIP, through
+midnight-reserve-contracts' `reserve_logic_v2` (its `docs/transactions/reserve.typ`, diagrams 10,
+12a, 13, 16 and 17). `contract-compiler` compiles it with its init-token seed (simple-tx output 17)
+and the release anchor set to the deploy time; `config.local` sets one-minute intervals and the
+mainnet Reserve of 6,000,000,000,873,988 STAR, which `mint-cnight-supply` seeds. After
+`midnight-setup`, `reserve-release-register` and `reserve-release-promote` make `reserve_logic_v2`
+the Reserve's logic, and `reserve-release-keeper` submits `Init` once and then one `Release` per
+ended interval. Each `Release` reaches Midnight as a bridge Reserve transfer, which
+`pallet-c2m-bridge` applies with `DistributeReserve` and, with the `decentralization` feature,
+records with the Reserve state before and after it.
 
 #### NIGHT registration set
 
