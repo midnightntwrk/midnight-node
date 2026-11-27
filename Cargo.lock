@@ -2105,11 +2105,9 @@ dependencies = [
 name = "cli-commands"
 version = "1.8.1"
 dependencies = [
- "anyhow",
  "clap",
  "ed25519-zebra",
  "hex",
- "k256 0.13.4",
  "plutus",
  "plutus-datum-derive",
  "secp256k1 0.30.0",
