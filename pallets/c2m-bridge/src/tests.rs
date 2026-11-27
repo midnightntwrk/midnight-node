@@ -659,3 +659,73 @@ fn genesis_config_approved_txs_are_hex_encoded() {
 	.expect("hex string array must deserialize");
 	assert_eq!(config.approved_txs, vec![McTxHash([1; 32])]);
 }
+
+#[cfg(feature = "decentralization")]
+mod reserve_releases {
+	use super::*;
+	use crate::{ReserveReleaseObservation, SettlementExceedsReleased};
+
+	#[test]
+	fn each_release_is_recorded_with_the_running_total() {
+		new_test_ext().execute_with(|| {
+			assert_ok!(C2MBridge::handle_incoming_transfer(reserve_transfer()));
+			frame_system::Pallet::<Test>::set_block_number(2);
+			assert_ok!(C2MBridge::handle_incoming_transfer(subminimal_reserve_transfer()));
+
+			assert_eq!(
+				C2MBridge::reserve_releases(0, 10),
+				vec![
+					ReserveReleaseObservation {
+						cardano_transaction_id: McTxHash([2; 32]),
+						release_delta_star: 200,
+						cumulative_released_star: 200,
+						observed_at_midnight_block: 1,
+					},
+					ReserveReleaseObservation {
+						cardano_transaction_id: McTxHash([5; 32]),
+						release_delta_star: 90,
+						cumulative_released_star: 290,
+						observed_at_midnight_block: 2,
+					},
+				]
+			);
+			assert_eq!(C2MBridge::reserve_releases(1, 10).len(), 1);
+			assert_eq!(C2MBridge::reserve_releases(0, 1).len(), 1);
+			assert_eq!(C2MBridge::unassigned_released(), 290);
+		});
+	}
+
+	#[test]
+	fn a_release_the_ledger_did_not_apply_is_not_recorded() {
+		new_test_ext().execute_with(|| {
+			set_executor_fails(true);
+			assert_eq!(
+				C2MBridge::handle_incoming_transfer(reserve_transfer()),
+				Err(TransferHandlerError::Retriable)
+			);
+			assert!(C2MBridge::reserve_releases(0, 10).is_empty());
+			assert_eq!(C2MBridge::unassigned_released(), 0);
+		});
+	}
+
+	#[test]
+	fn other_transfers_release_nothing() {
+		new_test_ext().execute_with(|| {
+			approve(McTxHash([1; 32]));
+			assert_ok!(C2MBridge::handle_incoming_transfer(addressed_transfer()));
+			assert_ok!(C2MBridge::handle_incoming_transfer(invalid_transfer()));
+			assert_eq!(C2MBridge::unassigned_released(), 0);
+		});
+	}
+
+	#[test]
+	fn settlement_never_exceeds_what_is_released() {
+		new_test_ext().execute_with(|| {
+			assert_ok!(C2MBridge::handle_incoming_transfer(reserve_transfer()));
+			assert_eq!(C2MBridge::note_settled(150), Ok(()));
+			assert_eq!(C2MBridge::unassigned_released(), 50);
+			assert_eq!(C2MBridge::note_settled(51), Err(SettlementExceedsReleased));
+			assert_eq!(C2MBridge::unassigned_released(), 50);
+		});
+	}
+}

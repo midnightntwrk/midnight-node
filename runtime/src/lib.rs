@@ -1550,6 +1550,17 @@ impl_runtime_apis! {
 		}
 	}
 
+	#[cfg(feature = "decentralization")]
+	impl pallet_c2m_bridge::ReserveReleaseApi<Block> for Runtime {
+		fn unassigned_released() -> u128 {
+			C2MBridge::unassigned_released()
+		}
+
+		fn reserve_releases(from: u32, max: u32) -> Vec<pallet_c2m_bridge::ReserveReleaseObservation> {
+			C2MBridge::reserve_releases(from, max)
+		}
+	}
+
 	impl sp_api::Metadata<Block> for Runtime {
 		fn metadata() -> OpaqueMetadata {
 			OpaqueMetadata::new(Runtime::metadata().into())
