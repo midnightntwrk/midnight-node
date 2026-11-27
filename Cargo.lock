@@ -9040,7 +9040,6 @@ dependencies = [
  "midnight-primitives-cnight-observation",
  "midnight-primitives-federated-authority-observation",
  "parity-scale-codec",
- "partner-chains-db-sync-data-sources",
  "partner-chains-plutus-data",
  "serde",
  "sidechain-domain",
@@ -11642,9 +11641,7 @@ name = "partner-chains-db-sync-data-sources"
 version = "1.8.1"
 dependencies = [
  "async-trait",
- "authority-selection-inherents",
  "bigdecimal",
- "cardano-serialization-lib",
  "chrono",
  "db-sync-sqlx",
  "derive-new",
@@ -11652,9 +11649,7 @@ dependencies = [
  "futures",
  "hex",
  "hex-literal 1.1.0",
- "itertools 0.14.0",
  "log",
- "lru 0.18.2",
  "pallet-sidechain-rpc",
  "partner-chains-plutus-data",
  "pretty_assertions",
@@ -11669,7 +11664,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time-source",
  "tokio",
- "tokio-test",
 ]
 
 [[package]]
@@ -19535,17 +19529,6 @@ dependencies = [
  "pin-project-lite",
  "tokio",
  "tokio-util",
-]
-
-[[package]]
-name = "tokio-test"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6d24790a10a7af737693a3e8f1d03faef7e6ca0cc99aae5066f533766de545"
-dependencies = [
- "futures-core",
- "tokio",
- "tokio-stream",
 ]
 
 [[package]]

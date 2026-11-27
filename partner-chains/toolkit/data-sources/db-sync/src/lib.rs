@@ -24,9 +24,6 @@
 //! # use std::sync::Arc;
 //! use partner_chains_db_sync_data_sources::*;
 //!
-//! pub const CANDIDATES_FOR_EPOCH_CACHE_SIZE: usize = 64;
-//! pub const STAKE_CACHE_SIZE: usize = 100;
-//!
 //! async fn create_data_sources(
 //!     metrics_registry_opt: Option<&substrate_prometheus_endpoint::Registry>
 //! ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
@@ -39,11 +36,6 @@
 //!     let sidechain_rpc = SidechainRpcDataSourceImpl::new(block.clone(), metrics.clone());
 //!
 //!     let mc_hash = Arc::new(McHashDataSourceImpl::new(block.clone(), metrics.clone()));
-//!
-//!     let authority_selection =
-//!         CandidatesDataSourceImpl::new(pool.clone(), metrics.clone())
-//!     	.await?
-//!     	.cached(CANDIDATES_FOR_EPOCH_CACHE_SIZE)?;
 //!
 //!     Ok(())
 //! }
@@ -70,16 +62,6 @@
 //! they must preserve the values described above. See [Db-Sync configuration docs] for more
 //! information.
 //!
-//! ## Custom Indexes
-//!
-//! In addition to indexes automatically created by Db-Sync itself, data sources in this crate
-//! require additional ones to be created for some of the queries to execute efficiently. These
-//! indexes are:
-//! - `idx_ma_tx_out_ident ON ma_tx_out(ident)`
-//! - `idx_tx_out_address ON tx_out USING hash (address)`
-//!
-//! The data sources in this crate automatically create these indexes when needed at node startup.
-//!
 //! [PgPool]: sqlx::PgPool
 //! [BlockDataSourceImpl]: crate::block::BlockDataSourceImpl
 //! [McFollowerMetrics]: crate::metrics::McFollowerMetrics
@@ -98,8 +80,6 @@ pub use crate::{
 pub use crate::block::{BlockDataSourceImpl, DbSyncBlockDataSourceConfig};
 #[cfg(feature = "bridge")]
 pub use crate::bridge::{TokenBridgeDataSourceImpl, cache::CachedTokenBridgeDataSourceImpl};
-#[cfg(feature = "candidate-source")]
-pub use crate::candidates::CandidatesDataSourceImpl;
 #[cfg(feature = "mc-hash")]
 pub use crate::mc_hash::McHashDataSourceImpl;
 #[cfg(feature = "sidechain-rpc")]
@@ -108,7 +88,6 @@ pub use crate::sidechain_rpc::SidechainRpcDataSourceImpl;
 pub use sidechain_mc_hash::StableBlockByHashResult;
 
 mod data_sources;
-mod db_datum;
 mod db_model;
 mod metrics;
 
@@ -116,8 +95,6 @@ mod metrics;
 mod block;
 #[cfg(feature = "bridge")]
 mod bridge;
-#[cfg(feature = "candidate-source")]
-mod candidates;
 #[cfg(feature = "mc-hash")]
 mod mc_hash;
 #[cfg(feature = "sidechain-rpc")]

@@ -168,7 +168,7 @@ midnight-primitives-system-parameters = { path = "primitives/system-parameters",
 runtime-common = { path = "runtime/common", default-features = false }
 
 # Partnerchains dependencies
-partner-chains-db-sync-data-sources = { default-features = false, path = "partner-chains/toolkit/data-sources/db-sync", features = ["block-source", "candidate-source"] }
+partner-chains-db-sync-data-sources = { default-features = false, path = "partner-chains/toolkit/data-sources/db-sync" }
 partner-chains-mock-data-sources = { default-features = false, path = "partner-chains/toolkit/data-sources/mock" }
 partner-chains-plutus-data = { default-features = false, path = "partner-chains/toolkit/smart-contracts/plutus-data" }
 db-sync-sqlx = { default-features = false, path = "partner-chains/toolkit/utils/db-sync-sqlx" }
