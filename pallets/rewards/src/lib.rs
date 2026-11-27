@@ -1,0 +1,997 @@
+// This file is part of midnight-node.
+// Copyright (C) Midnight Foundation
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 (the "License");
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! # Rewards Pallet
+//!
+//! Splits each Cardano epoch's block rewards among each pool's operator, ADA delegators and
+//! cNIGHT locks, and settles them in bounded chunks, never beyond the NIGHT the Cardano
+//! Reserve has released.
+//!
+//! Implemented against the Native NIGHT Block Production Rewards MIP of
+//! midnight-improvement-proposals PR 406, sections Epoch reward split and Bounded native
+//! settlement.
+//!
+//! ## Input
+//!
+//! Each block's reward is not calculated here yet (the MIP's Per-block reward calculation).
+//! Whatever calculates it reports the producing pool's part and the treasury's with
+//! [`Pallet::note_block_reward`], which adds them to the Cardano epoch's totals. The first
+//! report of a later Cardano epoch closes the epoch before it, and queues it for settlement.
+//!
+//! ## Split
+//!
+//! A closed epoch is split pool by pool with the snapshot its committees were selected from:
+//! the operator takes the fixed cost, then the margin of the rest, and what remains is shared
+//! in proportion to stake among the pool's pledge, its ADA delegators and its locks, the
+//! floors' remainder going to the operator. The operator is paid first, so the split sums
+//! every payee's share before anything is paid, a bounded number of payees per block.
+//!
+//! ## Settlement
+//!
+//! Entries are then paid in the MIP's order: the treasury, then per pool, ascending, its
+//! operator, its delegators by credential and its locks by UTXO, then escrow releases. Each
+//! block pays at most `MaxSettlementStepsPerBlock` entries, and stops before the first one
+//! larger than the released NIGHT not yet paid out, which waits until more is released.
+//! A delegator without a single lock address for the pool is paid into escrow; an escrow
+//! release pays a credential's whole escrow to the one address its locks name.
+//!
+//! The ledger operation that credits a reward address is not in the ledger yet (the MIP's
+//! Open Question 3): the runtime's [`RewardLedger`] stands in for it.
+
+#![cfg_attr(not(feature = "std"), no_std)]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+use frame_support::pallet_prelude::*;
+use frame_system::pallet_prelude::*;
+use midnight_primitives_snapshot::{DelegatorPayout, SnapshotLock, StakeCredential};
+pub use pallet::*;
+use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
+use sp_runtime::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
+
+/// Most payees a block walks or pays, by default: each costs a few storage reads and writes.
+pub const DEFAULT_MAX_SETTLEMENT_STEPS_PER_BLOCK: u32 = 500;
+
+#[cfg(test)]
+mod mock;
+#[cfg(test)]
+mod tests;
+
+/// What the split reads of a pool in the snapshot its epoch's committees were selected from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SplitTerms {
+	/// Where the operator's amount goes.
+	pub reward_address: [u8; 32],
+	/// STAR per Cardano epoch the operator takes before the margin.
+	pub fixed_cost: u128,
+	/// The margin, numerator then denominator.
+	pub margin: (u64, u64),
+	/// The certificate's owners: their rows are the pledge, not delegators.
+	pub owners: Vec<[u8; 28]>,
+	/// `s`, the pool's virtual stake: its ADA plus its locks' terms.
+	pub virtual_stake: u128,
+	/// The snapshot's `cnight_weight`, numerator then denominator.
+	pub cnight_weight: (u64, u64),
+}
+
+/// The stake snapshot, as the split and settlement read it.
+pub trait RewardsSnapshot {
+	/// The snapshot the committees of Cardano epoch `epoch` were selected from.
+	fn selection_snapshot(epoch: McEpochNumber) -> Option<McEpochNumber>;
+	/// The terms of `pool` in `snapshot`; `None` when it is not a registered candidate there.
+	fn split_terms(snapshot: McEpochNumber, pool: MainchainKeyHash) -> Option<SplitTerms>;
+	/// Chunk `chunk` of the pool's stake rows, ascending by credential; `None` past the last.
+	fn rows_chunk(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		chunk: u32,
+	) -> Option<Vec<(StakeCredential, u64)>>;
+	/// Where a delegator's share goes.
+	fn delegator_payout(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		credential: StakeCredential,
+	) -> DelegatorPayout;
+	/// Up to `max` of the pool's locks after `after`, ascending by UTXO.
+	fn locks_after(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		after: Option<UtxoId>,
+		max: u32,
+	) -> Vec<SnapshotLock>;
+	/// Holds `amount` STAR in escrow under `credential`.
+	fn credit_escrow(credential: StakeCredential, amount: u128);
+	/// Up to `max` credentials holding escrow after `after`, ascending.
+	fn escrows_after(after: Option<StakeCredential>, max: u32) -> Vec<StakeCredential>;
+	/// Takes the whole escrow of `credential` with the address `snapshot` releases it to;
+	/// `None`, leaving it held, when there is no such address or nothing held.
+	fn release_escrow(
+		snapshot: McEpochNumber,
+		credential: StakeCredential,
+	) -> Option<([u8; 32], u128)>;
+}
+
+/// The settlement gate: released NIGHT available to settle, `L - S`.
+pub trait SettlementGate {
+	/// `unassigned_released`, in STAR.
+	fn unassigned_released() -> u128;
+	/// Records `amount` paid out of `block_reward_pool`; `false` when it exceeds
+	/// [`Self::unassigned_released`], which changes nothing.
+	fn note_settled(amount: u128) -> bool;
+}
+
+/// The ledger refused a reward operation.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LedgerRejected;
+
+/// The ledger operations settlement applies.
+pub trait RewardLedger {
+	/// Moves `amount` STAR from `block_reward_pool` into the unclaimed rewards of `address`:
+	/// the MIP's reward-chunk entry point.
+	fn credit_reward(address: [u8; 32], amount: u128) -> Result<(), LedgerRejected>;
+	/// Moves `amount` STAR from `block_reward_pool` to the treasury.
+	fn pay_treasury(amount: u128) -> Result<(), LedgerRejected>;
+}
+
+/// A payee of a pool (the MIP's `RewardPayee`).
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum RewardPayee {
+	/// The pool's operator.
+	Operator,
+	/// An ADA delegator that is not one of the pool's owners.
+	Delegator {
+		/// Its stake credential.
+		stake_credential: StakeCredential,
+	},
+	/// A lock naming the pool.
+	Lock {
+		/// The lock's UTXO.
+		utxo: UtxoId,
+	},
+}
+
+/// One entry of an epoch's settlement (the MIP's `SettlementEntry`).
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum SettlementEntry {
+	/// The treasury's amount.
+	Treasury,
+	/// A payee of a pool.
+	Pool {
+		/// The pool.
+		operator_id: MainchainKeyHash,
+		/// The payee.
+		payee: RewardPayee,
+	},
+	/// A credential's whole escrow, paid to the address its locks name.
+	EscrowRelease {
+		/// The credential.
+		stake_credential: StakeCredential,
+	},
+}
+
+/// Where an entry was paid.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum Destination {
+	/// The treasury.
+	Treasury,
+	/// The unclaimed rewards of a Midnight address.
+	Address([u8; 32]),
+	/// Escrow under a stake credential.
+	Escrow(StakeCredential),
+}
+
+/// One pool's split of an epoch (the MIP's Epoch reward split), in STAR.
+#[derive(
+	Clone,
+	Debug,
+	Default,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct PoolSplit {
+	/// `P_pool`: the pool's producer total.
+	pub producer_total: u128,
+	/// The fixed cost.
+	pub fixed_cost: u128,
+	/// The margin, numerator then denominator.
+	pub margin: (u64, u64),
+	/// The fixed cost and the margin the operator takes.
+	pub operator_cut: u128,
+	/// What is shared in proportion to stake.
+	pub shared: u128,
+	/// `s`: the pool's virtual stake.
+	pub stake: u128,
+	/// `s_operator`: the pledge, in lovelace.
+	pub pledge: u128,
+	/// The delegators' shares.
+	pub delegators: u128,
+	/// The locks' shares.
+	pub locks: u128,
+	/// What the floors left of `shared`, paid to the operator.
+	pub remainder: u128,
+	/// The operator's whole amount: the cut, the pledge's share and the remainder.
+	pub operator: u128,
+}
+
+/// A position among a pool's payees: its stake rows, then its locks.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum PayeePos {
+	/// Row `index` of rows chunk `chunk` comes next.
+	Rows {
+		/// The chunk.
+		chunk: u32,
+		/// The row within it.
+		index: u32,
+	},
+	/// The lock after `after` comes next.
+	Locks {
+		/// The last lock taken.
+		after: Option<UtxoId>,
+	},
+	/// No payee is left.
+	Done,
+}
+
+impl PayeePos {
+	/// Before the first payee.
+	pub const START: Self = Self::Rows { chunk: 0, index: 0 };
+}
+
+/// What the split has summed of a pool's payees so far.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	Default,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct SplitProgress {
+	/// The owners' lovelace.
+	pub pledge: u128,
+	/// The delegators' shares.
+	pub delegators: u128,
+	/// The locks' shares.
+	pub locks: u128,
+	/// Every payee's stake, the pledge included, to check against the virtual stake.
+	pub stake: u128,
+}
+
+/// Where the settlement of an epoch stands.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub enum Phase {
+	/// Summing `pool`'s payees' shares.
+	Split {
+		/// The pool.
+		pool: MainchainKeyHash,
+		/// The next payee.
+		payees: PayeePos,
+		/// The sums so far.
+		progress: SplitProgress,
+	},
+	/// The treasury's amount is due.
+	Treasury,
+	/// Paying `pool`'s payees: the operator while `payees` is `None`.
+	Pools {
+		/// The pool.
+		pool: MainchainKeyHash,
+		/// The next payee after the operator.
+		payees: Option<PayeePos>,
+	},
+	/// Releasing escrows, the credential after `after` next.
+	Escrow {
+		/// The last credential taken.
+		after: Option<StakeCredential>,
+	},
+}
+
+/// The epoch being settled.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct Cursor {
+	/// The Cardano epoch.
+	pub epoch: McEpochNumber,
+	/// The snapshot its committees were selected from; `None` when there was none, and so
+	/// no pool to split.
+	pub snapshot: Option<McEpochNumber>,
+	/// Where it stands.
+	pub phase: Phase,
+}
+
+/// The fixed cost and margin the operator takes of `producer_total`, and what is shared.
+pub fn operator_cut(producer_total: u128, fixed_cost: u128, margin: (u64, u64)) -> (u128, u128) {
+	let fixed = producer_total.min(fixed_cost);
+	let rest = producer_total - fixed;
+	let (m_n, m_d) = margin;
+	let margin_cut =
+		if m_d == 0 { rest } else { mul_div(rest, u128::from(m_n.min(m_d)), u128::from(m_d)) };
+	let cut = fixed + margin_cut;
+	(cut, producer_total - cut)
+}
+
+/// `floor(shared × stake / total)`; 0 when `total` is 0.
+pub fn share(shared: u128, stake: u128, total: u128) -> u128 {
+	if total == 0 { 0 } else { mul_div(shared, stake, total) }
+}
+
+/// A lock's term of stake, `floor(cnight × w_n / w_d)`.
+pub fn lock_stake(cnight: u128, cnight_weight: (u64, u64)) -> u128 {
+	let (w_n, w_d) = cnight_weight;
+	if w_d == 0 { 0 } else { mul_div(cnight, u128::from(w_n), u128::from(w_d)) }
+}
+
+/// `floor(a × b / c)` for `c > 0`, with a 256-bit intermediate; saturates if the result does
+/// not fit, which no STAR amount reaches.
+fn mul_div(a: u128, b: u128, c: u128) -> u128 {
+	multiply_by_rational_with_rounding(a, b, c, Rounding::Down).unwrap_or(u128::MAX)
+}
+
+/// One of a pool's stake rows or locks, as the split and settlement walk them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PayeeItem {
+	/// A row of one of the pool's owners: part of the pledge.
+	Owner {
+		/// Its lovelace.
+		lovelace: u64,
+	},
+	/// Another row.
+	Delegator {
+		/// The credential.
+		credential: StakeCredential,
+		/// Its lovelace.
+		lovelace: u64,
+		/// Where its share goes.
+		payout: DelegatorPayout,
+	},
+	/// A lock.
+	Lock(SnapshotLock),
+}
+
+/// How a settlement step ended.
+enum Flow {
+	/// It can go on.
+	Continue,
+	/// It must wait for a later block: released NIGHT is short, or the ledger refused an
+	/// operation.
+	Wait,
+	/// Every entry of the epoch is paid.
+	Finished,
+}
+
+#[frame_support::pallet]
+// clippy 1.100 lints FRAME-generated code; these fire on macro output, not on this module.
+#[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
+pub mod pallet {
+	use super::*;
+
+	#[pallet::pallet]
+	pub struct Pallet<T>(_);
+
+	#[pallet::config]
+	pub trait Config: frame_system::Config<RuntimeEvent: From<Event<Self>>> {
+		/// The stake snapshot.
+		type Snapshot: RewardsSnapshot;
+		/// Released NIGHT available to settle.
+		type Gate: SettlementGate;
+		/// The ledger's reward operations.
+		type Ledger: RewardLedger;
+		/// Most payees a block walks or pays.
+		#[pallet::constant]
+		type MaxSettlementStepsPerBlock: Get<u32>;
+	}
+
+	#[pallet::event]
+	#[pallet::generate_deposit(pub(super) fn deposit_event)]
+	pub enum Event<T: Config> {
+		/// A pool's split of an epoch.
+		PoolSplit {
+			/// The Cardano epoch.
+			epoch: McEpochNumber,
+			/// The pool.
+			pool: MainchainKeyHash,
+			/// The split.
+			split: PoolSplit,
+		},
+		/// A pool with a producer total is not a registered candidate of the epoch's snapshot,
+		/// so it cannot be split; its reward stays unsettled.
+		PoolNotSplit {
+			/// The Cardano epoch.
+			epoch: McEpochNumber,
+			/// The pool.
+			pool: MainchainKeyHash,
+			/// Its producer total.
+			producer_total: u128,
+		},
+		/// An entry was paid.
+		RewardSettled {
+			/// The Cardano epoch.
+			epoch: McEpochNumber,
+			/// The entry.
+			entry: SettlementEntry,
+			/// Where it went.
+			to: Destination,
+			/// STAR.
+			amount: u128,
+		},
+		/// Every entry of an epoch is paid.
+		EpochSettled {
+			/// The Cardano epoch.
+			epoch: McEpochNumber,
+		},
+	}
+
+	/// Each pool's producer total per Cardano epoch, `P_pool`. Keyed by the pool's id as
+	/// is, a hash, so a prefix iterates ascending by pool.
+	#[pallet::storage]
+	pub type PoolRewards<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		Identity,
+		MainchainKeyHash,
+		u128,
+		ValueQuery,
+	>;
+
+	/// The treasury's total per Cardano epoch.
+	#[pallet::storage]
+	pub type TreasuryRewards<T: Config> =
+		StorageMap<_, Twox64Concat, McEpochNumber, u128, ValueQuery>;
+
+	/// The Cardano epoch whose rewards are being added up.
+	#[pallet::storage]
+	pub type OpenEpoch<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
+
+	/// Closed epochs awaiting settlement, oldest first; the head is the one being settled.
+	#[pallet::storage]
+	pub type ClosedEpochs<T: Config> =
+		StorageValue<_, BoundedVec<McEpochNumber, ConstU32<16>>, ValueQuery>;
+
+	/// Each pool's split per Cardano epoch, once its payees are summed.
+	#[pallet::storage]
+	pub type PoolSplits<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		Identity,
+		MainchainKeyHash,
+		PoolSplit,
+		OptionQuery,
+	>;
+
+	/// Where the settlement of the head of [`ClosedEpochs`] stands.
+	#[pallet::storage]
+	pub type SettlementCursor<T: Config> = StorageValue<_, Cursor, OptionQuery>;
+
+	#[pallet::hooks]
+	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
+		fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
+			let steps = Self::settle();
+			// Placeholder until the pallet is benchmarked: a few reads and writes per payee.
+			T::DbWeight::get().reads_writes(
+				u64::from(steps).saturating_mul(4).saturating_add(3),
+				u64::from(steps).saturating_mul(3).saturating_add(1),
+			)
+		}
+	}
+
+	impl<T: Config> Pallet<T> {
+		/// Adds a block's reward to Cardano epoch `epoch`'s totals: `producer` STAR to
+		/// `pool`'s, `treasury` STAR to the treasury's. A report for a later epoch than the
+		/// open one closes it and queues it for settlement.
+		// TODO: the MIP splits an epoch once its last block is finalized; this closes it at the
+		// first block reward of a later epoch, which fork choice can still roll back.
+		pub fn note_block_reward(
+			epoch: McEpochNumber,
+			pool: MainchainKeyHash,
+			producer: u128,
+			treasury: u128,
+		) {
+			match OpenEpoch::<T>::get() {
+				Some(open) if epoch < open => {
+					log::error!(
+						target: "rewards",
+						"A block reward for Cardano epoch {} after epoch {} was closed; ignored.",
+						epoch.0, open.0,
+					);
+					return;
+				},
+				Some(open) if epoch > open => Self::close(open),
+				_ => {},
+			}
+			OpenEpoch::<T>::put(epoch);
+			if producer > 0 {
+				PoolRewards::<T>::mutate(epoch, pool, |total| {
+					*total = total.saturating_add(producer)
+				});
+			}
+			if treasury > 0 {
+				TreasuryRewards::<T>::mutate(epoch, |total| {
+					*total = total.saturating_add(treasury)
+				});
+			}
+		}
+
+		fn close(epoch: McEpochNumber) {
+			ClosedEpochs::<T>::mutate(|queue| {
+				if queue.try_push(epoch).is_err() {
+					log::error!(
+						target: "rewards",
+						"The settlement queue is full; Cardano epoch {} is not settled.",
+						epoch.0,
+					);
+				}
+			});
+		}
+
+		/// One block's share of settlement; returns how many steps it took.
+		pub(crate) fn settle() -> u32 {
+			let max = T::MaxSettlementStepsPerBlock::get();
+			let mut budget = max;
+			while budget > 0 {
+				let mut cursor = match SettlementCursor::<T>::get() {
+					Some(cursor) => cursor,
+					None => match Self::start() {
+						Some(cursor) => cursor,
+						None => break,
+					},
+				};
+				let flow = match cursor.phase {
+					Phase::Split { .. } => Self::split_step(&mut cursor, &mut budget),
+					Phase::Treasury => Self::treasury_step(&mut cursor, &mut budget),
+					Phase::Pools { .. } => Self::pools_step(&mut cursor, &mut budget),
+					Phase::Escrow { .. } => Self::escrow_step(&mut cursor, &mut budget),
+				};
+				match flow {
+					Flow::Continue => SettlementCursor::<T>::put(cursor),
+					Flow::Wait => {
+						SettlementCursor::<T>::put(cursor);
+						break;
+					},
+					Flow::Finished => Self::finish(cursor.epoch),
+				}
+			}
+			max - budget
+		}
+
+		/// Starts the settlement of the oldest closed epoch, if any.
+		fn start() -> Option<Cursor> {
+			let epoch = *ClosedEpochs::<T>::get().first()?;
+			let snapshot = T::Snapshot::selection_snapshot(epoch);
+			let phase = match (snapshot, Self::next_pool(epoch, None)) {
+				(Some(_), Some(pool)) => {
+					Phase::Split { pool, payees: PayeePos::START, progress: Default::default() }
+				},
+				_ => Phase::Treasury,
+			};
+			Some(Cursor { epoch, snapshot, phase })
+		}
+
+		fn finish(epoch: McEpochNumber) {
+			ClosedEpochs::<T>::mutate(|queue| {
+				queue.remove(0);
+			});
+			SettlementCursor::<T>::kill();
+			// TODO: this is where pruning of the epoch's snapshot should be triggered, in place of
+			// the snapshot pallet's fixed distance.
+			Self::deposit_event(Event::<T>::EpochSettled { epoch });
+		}
+
+		/// The first pool of `epoch` with a producer total after `after`, ascending.
+		fn next_pool(
+			epoch: McEpochNumber,
+			after: Option<MainchainKeyHash>,
+		) -> Option<MainchainKeyHash> {
+			match after {
+				None => PoolRewards::<T>::iter_key_prefix(epoch).next(),
+				Some(pool) => PoolRewards::<T>::iter_key_prefix_from(
+					epoch,
+					PoolRewards::<T>::hashed_key_for(epoch, pool),
+				)
+				.next(),
+			}
+		}
+
+		/// Up to `max` of the pool's payees from `pos`, each with the position after it, and
+		/// the position after the last one returned.
+		pub(crate) fn payees(
+			snapshot: McEpochNumber,
+			pool: MainchainKeyHash,
+			owners: &[[u8; 28]],
+			mut pos: PayeePos,
+			max: u32,
+		) -> (Vec<(PayeeItem, PayeePos)>, PayeePos) {
+			let mut out = Vec::new();
+			while (out.len() as u32) < max {
+				match pos {
+					PayeePos::Rows { chunk, index } => {
+						let Some(rows) = T::Snapshot::rows_chunk(snapshot, pool, chunk) else {
+							pos = PayeePos::Locks { after: None };
+							continue;
+						};
+						let room = (max as usize).saturating_sub(out.len());
+						for (i, (credential, lovelace)) in
+							rows.iter().enumerate().skip(index as usize).take(room)
+						{
+							let item = match credential {
+								StakeCredential::Key(hash) if owners.contains(hash) => {
+									PayeeItem::Owner { lovelace: *lovelace }
+								},
+								_ => PayeeItem::Delegator {
+									credential: *credential,
+									lovelace: *lovelace,
+									payout: T::Snapshot::delegator_payout(
+										snapshot,
+										pool,
+										*credential,
+									),
+								},
+							};
+							pos = PayeePos::Rows { chunk, index: i as u32 + 1 };
+							out.push((item, pos));
+						}
+						if let PayeePos::Rows { chunk, index } = pos {
+							if index as usize >= rows.len() {
+								pos = PayeePos::Rows { chunk: chunk + 1, index: 0 };
+							}
+						}
+					},
+					PayeePos::Locks { after } => {
+						let room = max - out.len() as u32;
+						let locks = T::Snapshot::locks_after(snapshot, pool, after, room);
+						let full = locks.len() as u32 == room;
+						for lock in locks {
+							pos = PayeePos::Locks { after: Some(lock.utxo) };
+							out.push((PayeeItem::Lock(lock), pos));
+						}
+						if !full {
+							pos = PayeePos::Done;
+						}
+					},
+					PayeePos::Done => break,
+				}
+			}
+			(out, pos)
+		}
+
+		fn split_step(cursor: &mut Cursor, budget: &mut u32) -> Flow {
+			let (Some(snapshot), Phase::Split { pool, payees, mut progress }) =
+				(cursor.snapshot, cursor.phase)
+			else {
+				return Flow::Continue;
+			};
+			let epoch = cursor.epoch;
+			let producer_total = PoolRewards::<T>::get(epoch, pool);
+			let Some(terms) = T::Snapshot::split_terms(snapshot, pool) else {
+				*budget -= 1;
+				Self::deposit_event(Event::<T>::PoolNotSplit { epoch, pool, producer_total });
+				cursor.phase = Self::after_split(epoch, pool);
+				return Flow::Continue;
+			};
+			let (_, shared) = operator_cut(producer_total, terms.fixed_cost, terms.margin);
+			let s = terms.virtual_stake;
+			let (items, end) = Self::payees(snapshot, pool, &terms.owners, payees, *budget);
+			*budget = budget.saturating_sub((items.len() as u32).max(1));
+			for (item, _) in items {
+				match item {
+					PayeeItem::Owner { lovelace } => {
+						progress.pledge += u128::from(lovelace);
+						progress.stake += u128::from(lovelace);
+					},
+					PayeeItem::Delegator { lovelace, .. } => {
+						progress.delegators += share(shared, u128::from(lovelace), s);
+						progress.stake += u128::from(lovelace);
+					},
+					PayeeItem::Lock(lock) => {
+						let stake = lock_stake(lock.cnight, terms.cnight_weight);
+						progress.locks += share(shared, stake, s);
+						progress.stake += stake;
+					},
+				}
+			}
+			if end != PayeePos::Done {
+				cursor.phase = Phase::Split { pool, payees: end, progress };
+				return Flow::Continue;
+			}
+			if progress.stake != s {
+				log::error!(
+					target: "rewards",
+					"Pool {pool} in snapshot {}: its rows and locks add up to {} but its virtual stake \
+					 is {s}; the floors' remainder absorbs the difference.",
+					snapshot.0, progress.stake,
+				);
+			}
+			Self::store_split(epoch, pool, producer_total, &terms, progress);
+			cursor.phase = Self::after_split(epoch, pool);
+			Flow::Continue
+		}
+
+		fn store_split(
+			epoch: McEpochNumber,
+			pool: MainchainKeyHash,
+			producer_total: u128,
+			terms: &SplitTerms,
+			progress: SplitProgress,
+		) {
+			let (cut, shared) = operator_cut(producer_total, terms.fixed_cost, terms.margin);
+			let pledge_share = share(shared, progress.pledge, terms.virtual_stake);
+			let remainder = shared
+				.saturating_sub(pledge_share)
+				.saturating_sub(progress.delegators)
+				.saturating_sub(progress.locks);
+			let split = PoolSplit {
+				producer_total,
+				fixed_cost: terms.fixed_cost,
+				margin: terms.margin,
+				operator_cut: cut,
+				shared,
+				stake: terms.virtual_stake,
+				pledge: progress.pledge,
+				delegators: progress.delegators,
+				locks: progress.locks,
+				remainder,
+				operator: cut + pledge_share + remainder,
+			};
+			PoolSplits::<T>::insert(epoch, pool, &split);
+			Self::deposit_event(Event::<T>::PoolSplit { epoch, pool, split });
+		}
+
+		fn after_split(epoch: McEpochNumber, pool: MainchainKeyHash) -> Phase {
+			match Self::next_pool(epoch, Some(pool)) {
+				Some(pool) => {
+					Phase::Split { pool, payees: PayeePos::START, progress: Default::default() }
+				},
+				None => Phase::Treasury,
+			}
+		}
+
+		/// Pays `amount` of `entry` to `to` if released NIGHT covers it.
+		fn pay(
+			epoch: McEpochNumber,
+			entry: SettlementEntry,
+			to: Destination,
+			amount: u128,
+		) -> Flow {
+			if amount > 0 {
+				if amount > T::Gate::unassigned_released() {
+					return Flow::Wait;
+				}
+				let applied = match to {
+					Destination::Treasury => T::Ledger::pay_treasury(amount),
+					Destination::Address(address) => T::Ledger::credit_reward(address, amount),
+					Destination::Escrow(credential) => {
+						T::Snapshot::credit_escrow(credential, amount);
+						Ok(())
+					},
+				};
+				if applied.is_err() {
+					log::warn!(target: "rewards", "The ledger refused {entry:?} of epoch {}; retrying.", epoch.0);
+					return Flow::Wait;
+				}
+				if !T::Gate::note_settled(amount) {
+					log::error!(target: "rewards", "Settled {amount} STAR above the released NIGHT.");
+				}
+			}
+			Self::deposit_event(Event::<T>::RewardSettled { epoch, entry, to, amount });
+			Flow::Continue
+		}
+
+		fn treasury_step(cursor: &mut Cursor, budget: &mut u32) -> Flow {
+			*budget -= 1;
+			let epoch = cursor.epoch;
+			if let Flow::Wait = Self::pay(
+				epoch,
+				SettlementEntry::Treasury,
+				Destination::Treasury,
+				TreasuryRewards::<T>::get(epoch),
+			) {
+				return Flow::Wait;
+			}
+			if cursor.snapshot.is_none() {
+				return Flow::Finished;
+			}
+			cursor.phase = match Self::next_pool(epoch, None) {
+				Some(pool) => Phase::Pools { pool, payees: None },
+				None => Phase::Escrow { after: None },
+			};
+			Flow::Continue
+		}
+
+		fn after_pool(cursor: &mut Cursor, pool: MainchainKeyHash) {
+			cursor.phase = match Self::next_pool(cursor.epoch, Some(pool)) {
+				Some(pool) => Phase::Pools { pool, payees: None },
+				None => Phase::Escrow { after: None },
+			};
+		}
+
+		fn pools_step(cursor: &mut Cursor, budget: &mut u32) -> Flow {
+			let (Some(snapshot), Phase::Pools { pool, payees }) = (cursor.snapshot, cursor.phase)
+			else {
+				return Flow::Continue;
+			};
+			let epoch = cursor.epoch;
+			let (Some(split), Some(terms)) =
+				(PoolSplits::<T>::get(epoch, pool), T::Snapshot::split_terms(snapshot, pool))
+			else {
+				*budget -= 1;
+				Self::after_pool(cursor, pool);
+				return Flow::Continue;
+			};
+			let entry = |payee| SettlementEntry::Pool { operator_id: pool, payee };
+			let Some(mut pos) = payees else {
+				*budget -= 1;
+				let flow = Self::pay(
+					epoch,
+					entry(RewardPayee::Operator),
+					Destination::Address(terms.reward_address),
+					split.operator,
+				);
+				if let Flow::Continue = flow {
+					cursor.phase = Phase::Pools { pool, payees: Some(PayeePos::START) };
+				}
+				return flow;
+			};
+			let (items, end) = Self::payees(snapshot, pool, &terms.owners, pos, *budget);
+			if items.is_empty() {
+				*budget -= 1;
+			}
+			for (item, after) in items {
+				*budget -= 1;
+				let flow = match item {
+					PayeeItem::Owner { .. } => Flow::Continue,
+					PayeeItem::Delegator { credential, lovelace, payout } => Self::pay(
+						epoch,
+						entry(RewardPayee::Delegator { stake_credential: credential }),
+						match payout {
+							DelegatorPayout::Address(address) => Destination::Address(address),
+							DelegatorPayout::Escrow => Destination::Escrow(credential),
+						},
+						share(split.shared, u128::from(lovelace), split.stake),
+					),
+					PayeeItem::Lock(lock) => Self::pay(
+						epoch,
+						entry(RewardPayee::Lock { utxo: lock.utxo }),
+						Destination::Address(lock.reward_address),
+						share(
+							split.shared,
+							lock_stake(lock.cnight, terms.cnight_weight),
+							split.stake,
+						),
+					),
+				};
+				if let Flow::Wait = flow {
+					cursor.phase = Phase::Pools { pool, payees: Some(pos) };
+					return Flow::Wait;
+				}
+				pos = after;
+			}
+			if end == PayeePos::Done {
+				Self::after_pool(cursor, pool);
+			} else {
+				cursor.phase = Phase::Pools { pool, payees: Some(end) };
+			}
+			Flow::Continue
+		}
+
+		fn escrow_step(cursor: &mut Cursor, budget: &mut u32) -> Flow {
+			*budget -= 1;
+			let (Some(snapshot), Phase::Escrow { mut after }) = (cursor.snapshot, cursor.phase)
+			else {
+				return Flow::Finished;
+			};
+			let epoch = cursor.epoch;
+			let credentials = T::Snapshot::escrows_after(after, *budget + 1);
+			if credentials.is_empty() {
+				return Flow::Finished;
+			}
+			*budget += 1;
+			for credential in credentials {
+				*budget -= 1;
+				if let Some((address, amount)) = T::Snapshot::release_escrow(snapshot, credential) {
+					// Escrow is already settled, out of the released NIGHT: releasing it changes
+					// neither `S` nor what is left to settle.
+					if T::Ledger::credit_reward(address, amount).is_err() {
+						T::Snapshot::credit_escrow(credential, amount);
+						cursor.phase = Phase::Escrow { after };
+						return Flow::Wait;
+					}
+					Self::deposit_event(Event::<T>::RewardSettled {
+						epoch,
+						entry: SettlementEntry::EscrowRelease { stake_credential: credential },
+						to: Destination::Address(address),
+						amount,
+					});
+				}
+				after = Some(credential);
+			}
+			cursor.phase = Phase::Escrow { after };
+			Flow::Continue
+		}
+	}
+}

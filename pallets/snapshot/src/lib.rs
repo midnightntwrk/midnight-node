@@ -428,9 +428,11 @@ pub mod pallet {
 		OptionQuery,
 	>;
 
-	/// The STAR held for each stake credential whose share had no address to go to.
+	/// The STAR held for each stake credential whose share had no address to go to. Keyed by
+	/// the credential as is, whose hash is already uniform, so the map iterates ascending by
+	/// credential, the order escrow is released in.
 	#[pallet::storage]
-	pub type Escrow<T: Config> = StorageMap<_, Blake2_128Concat, StakeCredential, u128, ValueQuery>;
+	pub type Escrow<T: Config> = StorageMap<_, Identity, StakeCredential, u128, ValueQuery>;
 
 	/// The `cnight_weight` each snapshot took, fixed with its headers.
 	#[pallet::storage]
