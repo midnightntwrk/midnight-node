@@ -12,6 +12,7 @@ members = [
     "pallets/candidate-registrations",
     "pallets/night-staking",
     "pallets/snapshot",
+    "pallets/rewards",
     "pallets/cnight-observation",
     "pallets/cnight-observation/mock",
     "pallets/midnight-system",
@@ -174,6 +175,7 @@ pallet-c2m-bridge = { path = "pallets/c2m-bridge", default-features = false }
 pallet-candidate-registrations = { path = "pallets/candidate-registrations", default-features = false }
 pallet-night-staking = { path = "pallets/night-staking", default-features = false }
 pallet-snapshot = { path = "pallets/snapshot", default-features = false }
+pallet-rewards = { path = "pallets/rewards", default-features = false }
 pallet-cnight-observation = { path = "pallets/cnight-observation", default-features = false }
 pallet-cnight-observation-mock = { path = "pallets/cnight-observation/mock", default-features = false }
 pallet-version = { path = "pallets/version", default-features = false }

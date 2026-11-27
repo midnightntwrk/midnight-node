@@ -1,0 +1,45 @@
+[package]
+name = "pallet-rewards"
+version = "0.1.0"
+edition = "2024"
+description = "Splits each Cardano epoch's block rewards among a pool's operator, delegators and locks, and settles them in bounded chunks."
+license-file.workspace = true
+
+[dependencies]
+frame-support.workspace = true
+frame-system.workspace = true
+midnight-primitives-snapshot.workspace = true
+sidechain-domain.workspace = true
+parity-scale-codec.workspace = true
+scale-info.workspace = true
+log.workspace = true
+sp-runtime.workspace = true
+
+[dev-dependencies]
+sp-io.workspace = true
+sp-core.workspace = true
+
+[features]
+default = ["std"]
+std = [
+    "frame-support/std",
+    "frame-system/std",
+    "log/std",
+    "midnight-primitives-snapshot/std",
+    "parity-scale-codec/std",
+    "scale-info/std",
+    "sidechain-domain/std",
+    "sp-runtime/std",
+]
+runtime-benchmarks = [
+    "frame-support/runtime-benchmarks",
+    "frame-system/runtime-benchmarks",
+]
+try-runtime = [
+    "frame-support/try-runtime",
+    "frame-system/try-runtime",
+    "sp-runtime/try-runtime",
+]
+
+[lints]
+workspace = true

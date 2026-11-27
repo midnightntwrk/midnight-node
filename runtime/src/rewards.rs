@@ -1,0 +1,155 @@
+// This file is part of midnight-node.
+// Copyright (C) Midnight Foundation
+// SPDX-License-Identifier: Apache-2.0
+// Licensed under the Apache License, Version 2.0 (the "License");
+// You may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+// http://www.apache.org/licenses/LICENSE-2.0
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What `pallet-rewards` needs from this runtime: the stake snapshot, the settlement gate of
+//! `pallet-c2m-bridge`, and the ledger's reward operations.
+
+use alloc::vec::Vec;
+use midnight_primitives_snapshot::{DelegatorPayout, LockAddresses, SnapshotLock, StakeCredential};
+use pallet_rewards::{LedgerRejected, SplitTerms};
+use pallet_snapshot::{
+	DelegatorAddresses, Escrow, LocksComplete, PoolLockStake, PoolStakes, SnapshotLocks, StakeRows,
+	StakeRowsChunks, StakeRowsComplete,
+};
+use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
+
+use crate::Runtime;
+
+/// The stake snapshot `pallet-snapshot` holds.
+pub struct SnapshotForRewards;
+
+impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
+	fn selection_snapshot(epoch: McEpochNumber) -> Option<McEpochNumber> {
+		crate::Snapshot::selection_snapshot(epoch)
+	}
+
+	fn split_terms(snapshot: McEpochNumber, pool: MainchainKeyHash) -> Option<SplitTerms> {
+		if !LocksComplete::<Runtime>::get(snapshot) || !StakeRowsComplete::<Runtime>::get(snapshot)
+		{
+			return None;
+		}
+		let stake =
+			PoolStakes::<Runtime>::get(snapshot, pool).filter(|s| s.status.is_registered())?;
+		Some(SplitTerms {
+			reward_address: stake.terms.reward_address,
+			fixed_cost: stake.terms.fixed_cost,
+			margin: stake.margin,
+			owners: stake.owners.into_inner(),
+			virtual_stake: u128::from(stake.ada)
+				.saturating_add(PoolLockStake::<Runtime>::get(snapshot, pool)),
+			cnight_weight: crate::Snapshot::cnight_weight(snapshot)?,
+		})
+	}
+
+	fn rows_chunk(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		chunk: u32,
+	) -> Option<Vec<(StakeCredential, u64)>> {
+		(chunk < StakeRowsChunks::<Runtime>::get(snapshot, pool).unwrap_or(0)).then(|| {
+			StakeRows::<Runtime>::get((snapshot, pool, chunk))
+				.unwrap_or_default()
+				.into_inner()
+		})
+	}
+
+	fn delegator_payout(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		credential: StakeCredential,
+	) -> DelegatorPayout {
+		match DelegatorAddresses::<Runtime>::get((snapshot, pool, credential)) {
+			Some(LockAddresses::Single(address)) => DelegatorPayout::Address(address),
+			Some(LockAddresses::Conflict) | None => DelegatorPayout::Escrow,
+		}
+	}
+
+	fn locks_after(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		after: Option<UtxoId>,
+		max: u32,
+	) -> Vec<SnapshotLock> {
+		let take = max as usize;
+		match after {
+			None => SnapshotLocks::<Runtime>::iter_prefix_values((snapshot, pool))
+				.take(take)
+				.collect(),
+			Some(utxo) => SnapshotLocks::<Runtime>::iter_prefix_from(
+				(snapshot, pool),
+				SnapshotLocks::<Runtime>::hashed_key_for((snapshot, pool, utxo)),
+			)
+			.map(|(_, lock)| lock)
+			.take(take)
+			.collect(),
+		}
+	}
+
+	fn credit_escrow(credential: StakeCredential, amount: u128) {
+		crate::Snapshot::credit_escrow(credential, amount)
+	}
+
+	fn escrows_after(after: Option<StakeCredential>, max: u32) -> Vec<StakeCredential> {
+		let take = max as usize;
+		match after {
+			None => Escrow::<Runtime>::iter_keys().take(take).collect(),
+			Some(credential) => {
+				Escrow::<Runtime>::iter_keys_from(Escrow::<Runtime>::hashed_key_for(credential))
+					.take(take)
+					.collect()
+			},
+		}
+	}
+
+	fn release_escrow(
+		snapshot: McEpochNumber,
+		credential: StakeCredential,
+	) -> Option<([u8; 32], u128)> {
+		crate::Snapshot::release_escrow(snapshot, credential)
+	}
+}
+
+/// Released NIGHT available to settle, as `pallet-c2m-bridge` counts it.
+pub struct BridgeSettlementGate;
+
+impl pallet_rewards::SettlementGate for BridgeSettlementGate {
+	fn unassigned_released() -> u128 {
+		crate::C2MBridge::unassigned_released()
+	}
+
+	fn note_settled(amount: u128) -> bool {
+		crate::C2MBridge::note_settled(amount).is_ok()
+	}
+}
+
+/// Stands in for the ledger's reward operations, which change nothing yet.
+// TODO: credit_reward is the MIP's reward-chunk entry point (Open Question 3), which the
+// ledger does not have yet; pay_treasury becomes `PayBlockRewardsToTreasury`. Until both
+// are wired, settlement records who is owed what without moving any NIGHT.
+pub struct NoopRewardLedger;
+
+impl pallet_rewards::RewardLedger for NoopRewardLedger {
+	fn credit_reward(address: [u8; 32], amount: u128) -> Result<(), LedgerRejected> {
+		log::debug!(
+			target: "rewards",
+			"Not applied (no ledger operation yet): {amount} STAR to 0x{}",
+			sp_core::hexdisplay::HexDisplay::from(&address),
+		);
+		Ok(())
+	}
+
+	fn pay_treasury(amount: u128) -> Result<(), LedgerRejected> {
+		log::debug!(target: "rewards", "Not applied (no ledger operation yet): {amount} STAR to the treasury");
+		Ok(())
+	}
+}

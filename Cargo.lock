@@ -8883,6 +8883,7 @@ dependencies = [
  "pallet-night-staking",
  "pallet-partner-chains-bridge",
  "pallet-preimage",
+ "pallet-rewards",
  "pallet-safe-mode",
  "pallet-scheduler",
  "pallet-session",
@@ -11669,6 +11670,22 @@ dependencies = [
  "parity-scale-codec",
  "polkadot-sdk-frame",
  "scale-info",
+]
+
+[[package]]
+name = "pallet-rewards"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "log",
+ "midnight-primitives-snapshot",
+ "parity-scale-codec",
+ "scale-info",
+ "sidechain-domain",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
 ]
 
 [[package]]

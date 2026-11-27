@@ -120,6 +120,8 @@ mod currency;
 #[cfg(feature = "fork-transition")]
 pub mod fork_transition;
 mod migrations;
+#[cfg(feature = "decentralization")]
+pub mod rewards;
 pub mod weights;
 
 use check_call_filter::CheckCallFilter;
@@ -1009,6 +1011,7 @@ parameter_types! {
 	pub const MaxPrunedPerBlock: u32 = midnight_primitives_snapshot::DEFAULT_MAX_PRUNED_PER_BLOCK;
 	pub const MaxLocksVisitedPerBlock: u32 =
 		midnight_primitives_snapshot::DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK;
+	pub const MaxSettlementStepsPerBlock: u32 = pallet_rewards::DEFAULT_MAX_SETTLEMENT_STEPS_PER_BLOCK;
 }
 
 #[cfg(feature = "decentralization")]
@@ -1023,6 +1026,14 @@ impl pallet_snapshot::Config for Runtime {
 	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
 	// Placeholder weights until the pallet is benchmarked.
 	type WeightInfo = pallet_snapshot::weights::SubstrateWeight<Runtime>;
+}
+
+#[cfg(feature = "decentralization")]
+impl pallet_rewards::Config for Runtime {
+	type Snapshot = rewards::SnapshotForRewards;
+	type Gate = rewards::BridgeSettlementGate;
+	type Ledger = rewards::NoopRewardLedger;
+	type MaxSettlementStepsPerBlock = MaxSettlementStepsPerBlock;
 }
 
 impl pallet_system_parameters::Config for Runtime {
@@ -1245,6 +1256,10 @@ mod runtime {
 	#[cfg(feature = "decentralization")]
 	#[runtime::pallet_index(25)]
 	pub type Snapshot = pallet_snapshot::Pallet<Runtime>;
+
+	#[cfg(feature = "decentralization")]
+	#[runtime::pallet_index(26)]
+	pub type Rewards = pallet_rewards::Pallet<Runtime>;
 
 	#[runtime::pallet_index(32)]
 	pub type Bridge = pallet_partner_chains_bridge::Pallet<Runtime>;
