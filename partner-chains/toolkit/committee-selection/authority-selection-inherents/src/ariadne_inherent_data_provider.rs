@@ -27,6 +27,8 @@ pub use {sidechain_domain::mainchain_epoch::MainchainEpochConfig, sidechain_slot
 pub struct AriadneInherentDataProvider {
 	/// Authority selection inputs.
 	pub data: Option<AuthoritySelectionInputs>,
+	/// The stake snapshot the inputs' registered candidates come from.
+	pub snapshot: Option<sidechain_domain::McEpochNumber>,
 	/// Format of the data the runtime takes.
 	pub format: InherentDataFormat,
 }
@@ -168,7 +170,7 @@ impl AriadneInherentDataProvider {
 			)
 			.await?)
 		} else {
-			Ok(AriadneInherentDataProvider { data: None, format })
+			Ok(AriadneInherentDataProvider { data: None, snapshot: None, format })
 		}
 	}
 
@@ -179,18 +181,14 @@ impl AriadneInherentDataProvider {
 		scripts: MainChainScripts,
 		format: InherentDataFormat,
 	) -> Result<Self, InherentProviderCreationError> {
-		Ok(Self {
-			data: Some(
-				AuthoritySelectionInputs::from_mc_data(
-					candidate_data_source,
-					registered_candidates_source,
-					for_epoch,
-					scripts,
-				)
-				.await?,
-			),
-			format,
-		})
+		let (inputs, snapshot) = AuthoritySelectionInputs::from_mc_data(
+			candidate_data_source,
+			registered_candidates_source,
+			for_epoch,
+			scripts,
+		)
+		.await?;
+		Ok(Self { data: Some(inputs), snapshot, format })
 	}
 }
 
@@ -281,7 +279,7 @@ impl sp_inherents::InherentDataProvider for AriadneInherentDataProvider {
 			},
 			// Encodes as `SelectionInherentData` without cloning the inputs.
 			(Some(inputs), InherentDataFormat::WithMcEpoch(mc_epoch)) => {
-				inherent_data.put_data(INHERENT_IDENTIFIER, &(inputs, mc_epoch))
+				inherent_data.put_data(INHERENT_IDENTIFIER, &(inputs, mc_epoch, self.snapshot))
 			},
 		}
 	}
@@ -505,6 +503,8 @@ mod tests {
 			.unwrap();
 		assert_eq!(Some(data.inputs.encode()), provider.data.map(|inputs| inputs.encode()));
 		assert_eq!(data.mc_epoch, McEpochNumber(4));
+		// The mock source reads the snapshot of the epoch it is asked for.
+		assert_eq!(data.snapshot, Some(McEpochNumber(4)));
 	}
 
 	#[tokio::test]

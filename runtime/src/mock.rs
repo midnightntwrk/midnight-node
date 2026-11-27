@@ -433,6 +433,7 @@ pub fn create_inherent_data_struct(
 			registered_candidates: candidates,
 			epoch_nonce: EpochNonce(DUMMY_EPOCH_NONCE.to_vec()),
 		}),
+		snapshot: Some(MOCK_MC_EPOCH),
 		format: authority_selection_inherents::InherentDataFormat::WithMcEpoch(MOCK_MC_EPOCH),
 	}
 }
