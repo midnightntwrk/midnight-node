@@ -86,10 +86,10 @@ fn snapshot() {
 
 /// Epoch 5's rewards, closed by a reward of epoch 6.
 fn rewards_of_epoch_5() {
-	Rewards::note_block_reward(e(5), A, P_A - 1, TREASURY);
-	Rewards::note_block_reward(e(5), A, 1, 0);
-	Rewards::note_block_reward(e(5), B, P_B, 0);
-	Rewards::note_block_reward(e(6), A, 1, 0);
+	Rewards::note_block_reward(e(5), Some(A), P_A - 1, TREASURY);
+	Rewards::note_block_reward(e(5), Some(A), 1, 0);
+	Rewards::note_block_reward(e(5), Some(B), P_B, 0);
+	Rewards::note_block_reward(e(6), Some(A), 1, 0);
 }
 
 fn block() -> u32 {
@@ -276,7 +276,7 @@ fn a_pool_outside_the_snapshot_is_not_split_and_its_reward_stays_unsettled() {
 	new_test_ext().execute_with(|| {
 		snapshot();
 		release(u128::MAX / 2);
-		Rewards::note_block_reward(e(5), C, 900, 0);
+		Rewards::note_block_reward(e(5), Some(C), 900, 0);
 		rewards_of_epoch_5();
 		run_until_settled();
 
@@ -334,7 +334,7 @@ fn without_a_snapshot_only_the_treasury_is_settled() {
 fn a_reward_for_a_closed_epoch_is_ignored() {
 	new_test_ext().execute_with(|| {
 		rewards_of_epoch_5();
-		Rewards::note_block_reward(e(5), B, 1_000, 0);
+		Rewards::note_block_reward(e(5), Some(B), 1_000, 0);
 		assert_eq!(PoolRewards::<Test>::get(e(5), B), P_B);
 		assert_eq!(Rewards::closed_epochs(), vec![e(5)]);
 		assert_eq!(OpenEpoch::<Test>::get(), Some(e(6)));
@@ -358,9 +358,9 @@ fn epochs_waiting_for_released_night_queue_up_without_limit_and_all_settle() {
 		snapshot();
 		// Nothing released: every epoch's settlement waits, and 40 of them close meanwhile.
 		for epoch in 5..45 {
-			Rewards::note_block_reward(e(epoch), A, 10, 1);
+			Rewards::note_block_reward(e(epoch), Some(A), 10, 1);
 		}
-		Rewards::note_block_reward(e(45), A, 10, 1);
+		Rewards::note_block_reward(e(45), Some(A), 10, 1);
 		for _ in 0..10 {
 			block();
 		}
@@ -401,4 +401,98 @@ fn the_split_waits_for_a_snapshot_whose_rows_are_still_coming_in() {
 		run_until_settled();
 		assert_eq!(paid().len(), 7);
 	});
+}
+
+mod block_rewards {
+	use super::*;
+
+	fn authored_by(epoch: u32, pool: Option<MainchainKeyHash>) {
+		with_state(|s| s.author = Some(Authorship { mc_epoch: e(epoch), pool }));
+	}
+
+	fn records() -> Vec<(u32, Option<MainchainKeyHash>, u128, u128, u128)> {
+		System::events()
+			.into_iter()
+			.filter_map(|r| match r.event {
+				RuntimeEvent::Rewards(Event::BlockRewardRecorded {
+					cardano_epoch,
+					operator_id,
+					base_draw,
+					producer_reward,
+					treasury_reward,
+				}) => Some((
+					cardano_epoch.0,
+					operator_id,
+					base_draw,
+					producer_reward,
+					treasury_reward,
+				)),
+				_ => None,
+			})
+			.collect()
+	}
+
+	#[test]
+	fn a_registered_author_s_block_draws_from_the_outstanding_reserve() {
+		new_test_ext().execute_with(|| {
+			authored_by(5, Some(A));
+			block();
+			block();
+			// N_b = floor(B_s / 1000): 1,000,000,000 of 10^12, then 999,000,000 of what is left;
+			// the pool gets 95% and the treasury the rest.
+			assert_eq!(
+				records(),
+				vec![
+					(5, Some(A), 1_000_000_000, 950_000_000, 50_000_000),
+					(5, Some(A), 999_000_000, 949_050_000, 49_950_000),
+				]
+			);
+			let state = Rewards::rewards_state();
+			assert_eq!(state.cumulative_base_draw, 1_999_000_000);
+			assert_eq!(state.reserve_outstanding + state.cumulative_base_draw, 1_000_000_000_000);
+			assert_eq!(PoolRewards::<Test>::get(e(5), A), 950_000_000 + 949_050_000);
+			assert_eq!(TreasuryRewards::<Test>::get(e(5)), 50_000_000 + 49_950_000);
+		});
+	}
+
+	#[test]
+	fn a_permissioned_author_s_block_draws_nothing_but_still_closes_epochs() {
+		new_test_ext().execute_with(|| {
+			authored_by(5, Some(A));
+			block();
+			authored_by(6, None);
+			block();
+			assert_eq!(records()[1], (6, None, 0, 0, 0));
+			assert_eq!(Rewards::rewards_state().cumulative_base_draw, 1_000_000_000);
+			assert_eq!(Rewards::closed_epochs().first(), Some(&e(5)), "epoch 6's block closed 5");
+		});
+	}
+
+	#[test]
+	fn a_block_without_a_known_author_records_nothing() {
+		new_test_ext().execute_with(|| {
+			block();
+			assert!(records().is_empty());
+			assert_eq!(Rewards::rewards_state().cumulative_base_draw, 0);
+		});
+	}
+
+	#[test]
+	fn settlement_records_what_each_address_was_credited() {
+		new_test_ext().execute_with(|| {
+			snapshot();
+			release(u128::MAX / 2);
+			rewards_of_epoch_5();
+			run_until_settled();
+			let credited: std::collections::BTreeMap<_, _> =
+				Rewards::credited_rewards().into_iter().collect();
+			assert_eq!(credited.get(&A_ADDRESS), Some(&352_001));
+			assert_eq!(credited.get(&D2_ADDRESS), Some(&81_000), "its escrow, released");
+			assert_eq!(Rewards::rewards_state().treasury_paid, TREASURY);
+			let epoch = Rewards::epoch_rewards(e(5));
+			assert_eq!(epoch.treasury, TREASURY);
+			assert_eq!(epoch.pools.len(), 2);
+			assert!(epoch.pools.iter().all(|(_, _, split)| split.is_some()));
+		});
+	}
 }

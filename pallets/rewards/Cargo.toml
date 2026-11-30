@@ -14,6 +14,7 @@ parity-scale-codec.workspace = true
 scale-info.workspace = true
 log.workspace = true
 sp-runtime.workspace = true
+sp-api.workspace = true
 
 [dev-dependencies]
 sp-io.workspace = true
@@ -30,6 +31,7 @@ std = [
     "scale-info/std",
     "sidechain-domain/std",
     "sp-runtime/std",
+    "sp-api/std",
 ]
 runtime-benchmarks = [
     "frame-support/runtime-benchmarks",

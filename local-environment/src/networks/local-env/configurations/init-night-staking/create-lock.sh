@@ -20,8 +20,10 @@
 # POOL_DIR holds the pool's cold.vkey (its hash is the lock's pool_id), as
 # configurations/midnight-nodes/midnight-node-N/keys does. REWARD_ADDRESS is the 32-byte
 # Midnight address, in hex, that claims the lock's rewards. CNIGHT_STARS of the wallet's
-# cNIGHT go into the lock. The funded wallet (/keys/funded_address.*) is the lock's owner
-# and return address and pays the deposit and fee. From local-environment/src/networks/local-env:
+# cNIGHT go into the lock. The funded wallet (/keys/funded_address.*) pays the deposit and fee,
+# and is the lock's owner and return address unless OWNER_DIR names a delegator's directory
+# (delegate-stake.sh), whose stake key then owns the lock: its ADA delegation is then paid at
+# REWARD_ADDRESS. From local-environment/src/networks/local-env:
 #
 #   docker run --rm --entrypoint /bin/bash -e LANG=C.UTF-8 \
 #     -e CARDANO_NODE_SOCKET_PATH=/data/node.socket \
@@ -74,7 +76,13 @@ CNIGHT_ASSET_NAME_HEX=$(jq -r '
   | if any(. > 127) then error("cnight_asset_name must be ASCII") else . end
   | map((. / 16 | floor | hexdigit) + (. % 16 | hexdigit)) | join("")' /res/local/cnight-config.json)
 CNIGHT_UNIT="${CNIGHT_POLICY}.${CNIGHT_ASSET_NAME_HEX}"
-OWNER_HASH=$(cardano-cli latest address key-hash --payment-verification-key-file /keys/funded_address.vkey)
+OWNER_SIGNING_KEYS=(/keys/funded_address.skey)
+if [ -n "${OWNER_DIR:-}" ]; then
+  OWNER_HASH=$(cardano-cli latest stake-address key-hash --stake-verification-key-file "$OWNER_DIR/stake.vkey")
+  OWNER_SIGNING_KEYS+=("$OWNER_DIR/stake.skey")
+else
+  OWNER_HASH=$(cardano-cli latest address key-hash --payment-verification-key-file /keys/funded_address.vkey)
+fi
 
 # DelegationLock { owner, pool_id, reward_address, return_address, unbond_at: None,
 # attributes }: the wallet owns it and gets the cNIGHT back.
@@ -124,5 +132,5 @@ cardano-cli latest transaction build \
   --change-address "$WALLET_ADDR" \
   --out-file /tmp/tx.raw
 
-LOCK_TX=$(nr_sign_submit_wait /keys/funded_address.skey)
+LOCK_TX=$(nr_sign_submit_wait "${OWNER_SIGNING_KEYS[@]}")
 echo "=== lock ${LOCK_TX}#0 for pool $POOL_ID ==="

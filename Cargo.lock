@@ -9307,7 +9307,7 @@ dependencies = [
  "minicbor 2.2.1",
  "parity-scale-codec",
  "partner-chains-plutus-data",
- "rand 0.10.0",
+ "rand 0.10.4",
  "serde",
  "sidechain-domain",
  "sp-api",
@@ -9332,7 +9332,7 @@ dependencies = [
  "sidechain-domain",
  "sp-api",
  "sp-inherents",
- "thiserror 2.0.18",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -9360,7 +9360,7 @@ dependencies = [
  "sidechain-domain",
  "sp-api",
  "sp-inherents",
- "thiserror 2.0.18",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -11683,6 +11683,7 @@ dependencies = [
  "parity-scale-codec",
  "scale-info",
  "sidechain-domain",
+ "sp-api",
  "sp-core",
  "sp-io",
  "sp-runtime",

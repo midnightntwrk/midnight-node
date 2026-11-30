@@ -15,7 +15,8 @@
 
 use crate as pallet_rewards;
 use crate::{
-	LedgerRejected, RewardChunk, RewardLedger, RewardsSnapshot, SettlementGate, SplitTerms,
+	Authorship, BlockAuthorship, LedgerRejected, RewardChunk, RewardLedger, RewardsSnapshot,
+	SettlementGate, SplitTerms,
 };
 use frame_support::storage::unhashed;
 use frame_support::{construct_runtime, derive_impl, parameter_types};
@@ -39,6 +40,9 @@ impl frame_system::Config for Test {
 
 parameter_types! {
 	pub const MaxSettlementStepsPerBlock: u32 = 4;
+	pub const InitialRewardReserve: u128 = 1_000_000_000_000;
+	pub const DistributionRate: (u128, u128) = (1, 1_000);
+	pub const FixedSubsidy: (u128, u128) = (95, 100);
 }
 
 /// A pool of the mock snapshot.
@@ -68,6 +72,8 @@ pub struct State {
 	pub snapshot_incomplete: bool,
 	/// The epochs reported settled, in order.
 	pub settled_epochs: Vec<u32>,
+	/// The author of the blocks being executed.
+	pub author: Option<Authorship>,
 }
 
 // `L`, `S` and escrow live in storage, as the runtime's do, so a refused chunk rolls them back.
@@ -207,11 +213,22 @@ impl RewardLedger for MockLedger {
 	}
 }
 
+pub struct MockAuthor;
+impl BlockAuthorship for MockAuthor {
+	fn block_author() -> Option<Authorship> {
+		with_state(|s| s.author)
+	}
+}
+
 impl pallet_rewards::Config for Test {
 	type Snapshot = MockSnapshot;
 	type Gate = MockGate;
 	type Ledger = MockLedger;
 	type MaxSettlementStepsPerBlock = MaxSettlementStepsPerBlock;
+	type BlockAuthor = MockAuthor;
+	type InitialRewardReserve = InitialRewardReserve;
+	type DistributionRate = DistributionRate;
+	type FixedSubsidy = FixedSubsidy;
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {

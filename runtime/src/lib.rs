@@ -1015,6 +1015,12 @@ parameter_types! {
 	pub const MaxLocksVisitedPerBlock: u32 =
 		midnight_primitives_snapshot::DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK;
 	pub const MaxSettlementStepsPerBlock: u32 = pallet_rewards::DEFAULT_MAX_SETTLEMENT_STEPS_PER_BLOCK;
+	// The native rewards MIP's provisional values, to be ratified: the reward Reserve at
+	// activation (the Cardano Reserve's NIGHT), `R = R_a / gamma` with `R_a = 21/250` and
+	// six-second blocks, and the 95/100 fixed subsidy.
+	pub const InitialRewardReserve: u128 = 6_000_000_000_873_988;
+	pub const DistributionRate: (u128, u128) = (7, 438_000_000);
+	pub const FixedSubsidy: (u128, u128) = (95, 100);
 }
 
 #[cfg(feature = "decentralization")]
@@ -1037,6 +1043,10 @@ impl pallet_rewards::Config for Runtime {
 	type Gate = rewards::BridgeSettlementGate;
 	type Ledger = rewards::NoopRewardLedger;
 	type MaxSettlementStepsPerBlock = MaxSettlementStepsPerBlock;
+	type BlockAuthor = rewards::CommitteeBlockAuthor;
+	type InitialRewardReserve = InitialRewardReserve;
+	type DistributionRate = DistributionRate;
+	type FixedSubsidy = FixedSubsidy;
 }
 
 impl pallet_system_parameters::Config for Runtime {
@@ -1569,6 +1579,21 @@ impl_runtime_apis! {
 	impl pallet_c2m_bridge::C2MBridgeApi<Block> for Runtime {
 		fn get_approved_mc_tx_hashes() -> Vec<sidechain_domain::McTxHash> {
 			C2MBridge::get_approved_mc_tx_hashes()
+		}
+	}
+
+	#[cfg(feature = "decentralization")]
+	impl pallet_rewards::RewardsApi<Block> for Runtime {
+		fn rewards_state() -> pallet_rewards::RewardsState {
+			Rewards::rewards_state()
+		}
+
+		fn epoch_rewards(epoch: sidechain_domain::McEpochNumber) -> pallet_rewards::EpochRewards {
+			Rewards::epoch_rewards(epoch)
+		}
+
+		fn credited_rewards() -> Vec<([u8; 32], u128)> {
+			Rewards::credited_rewards()
 		}
 	}
 

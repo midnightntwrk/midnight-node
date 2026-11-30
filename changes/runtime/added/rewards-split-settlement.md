@@ -26,7 +26,16 @@ settled, the snapshot pallet removes every snapshot up to it. Every block, an in
 included, must report its rewards (zero for an ineligible author), or epochs do not close and
 nothing is pruned.
 
-Not yet: the per-block reward calculation that calls `note_block_reward`, and the ledger's
+Each block draws its reward when it is executed: its author is read from the consensus engine's
+pre-runtime digest and matched by key to a seat of the current committee. A registered pool's block
+draws `N_b = floor(B_s × R)` of the outstanding reward Reserve (`R = 7/438,000,000`, provisional),
+95% to the pool and the rest to the treasury, with utilization taken as 0 until the MIP defines it;
+a permissioned author's block draws nothing. Each block emits `BlockRewardRecorded`. The new
+`RewardsApi` serves the reward Reserve (`B_o`, `D`), each epoch's pool totals and splits, and what
+settlement has credited to each reward address. Rewards are runtime state and roll back with their
+block; what settlement depends on from Cardano is read only from blocks final there.
+
+Not yet: the ledger's
 reward-chunk entry point, which a no-op stands in for, treasury included, so settlement records who
 is owed what without moving NIGHT. `PayBlockRewardsToTreasury` could pay the treasury part today.
 Locks are paid in storage key order, which for an output index above 255 is not the MIP's numeric
