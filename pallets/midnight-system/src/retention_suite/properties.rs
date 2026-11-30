@@ -144,8 +144,8 @@ pub fn well_formed(history: &History) -> Result<(), String> {
 		None => Ok(()),
 	}
 }
-/// P2, the test only produces histories the node can run (test-code check). Checked on every
-/// generated history, and on every shrink of one.
+/// P2, the test only produces histories the node can run (test-code check). Checked by
+/// [`shrinks_stay_well_formed`], over samples from both generators and their shrinks.
 ///
 /// A history the node cannot produce can fail a property for a reason production never meets.
 pub fn history_is_well_formed(history: &History) -> Result<(), TestCaseError> {

@@ -626,7 +626,6 @@ impl World {
 /// `finalize_block`, then replays it in the model, checking P5 per call. Records the cases the
 /// real world meets into `classes`.
 pub fn check_history(history: &History, classes: &mut Classes) -> Result<(), TestCaseError> {
-	properties::history_is_well_formed(history)?;
 	let _lock = world::lock();
 	let mut real = World::new(false);
 	let mut outcomes = Vec::with_capacity(history.len());
