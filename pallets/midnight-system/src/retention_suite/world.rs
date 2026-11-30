@@ -34,22 +34,22 @@ use std::{
 pub type Hash = ArenaHash<<DefaultDB as DB>::Hasher>;
 pub type Root = ArenaKey<<DefaultDB as DB>::Hasher>;
 
-/// Holds the worlds for one history at a time: they are process-wide.
+/// Holds the suite storage for one history at a time: it is process-wide.
 pub fn lock() -> MutexGuard<'static, ()> {
 	static LOCK: Mutex<()> = Mutex::new(());
 	LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Gives world `W` an empty storage, and an off-chain storage reading through it. Returns its
+/// Gives the suite an empty storage, and an off-chain storage reading through it. Returns its
 /// disk.
-pub fn reset<const W: u8>() -> DefaultDB {
+pub fn reset() -> DefaultDB {
 	let disk = DefaultDB::default();
-	unsafe_drop_default_storage::<SuiteDb<W>>();
-	unsafe_drop_default_storage::<EphemeralDb<SuiteDb<W>>>();
-	let db = SuiteDb::<W>(disk.clone());
+	unsafe_drop_default_storage::<SuiteDb>();
+	unsafe_drop_default_storage::<EphemeralDb<SuiteDb>>();
+	let db = SuiteDb(disk.clone());
 	let set = set_default_storage(|| Storage::new(DEFAULT_CACHE_SIZE, db)).is_ok()
 		&& set_default_storage(|| {
-			Storage::new(DEFAULT_CACHE_SIZE, EphemeralDb::<SuiteDb<W>>::default())
+			Storage::new(DEFAULT_CACHE_SIZE, EphemeralDb::<SuiteDb>::default())
 		})
 		.is_ok();
 	assert!(set, "the lock keeps other cases out");

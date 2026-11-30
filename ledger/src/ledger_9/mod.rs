@@ -1809,7 +1809,7 @@ fn scale_normalized_cost(normalized: &LedgerNormalizedCost, max_weight: u64) -> 
 	max_fp.into_atomic_units(max_weight as u128).min(max_weight as u128) as u64
 }
 
-/// Hooks for tests that run worlds on [`crate::suite_storage`].
+/// Hooks for tests that run on [`crate::suite_storage`].
 #[cfg(feature = "suite-storage")]
 pub mod suite {
 	use super::*;
@@ -1830,13 +1830,13 @@ pub mod suite {
 		SOFT_TX_VALIDATION_CACHE.sync();
 	}
 
-	type Suite<const W: u8> = Sp<Ledger<SuiteDb<W>>, SuiteDb<W>>;
-	type Hasher = <SuiteDb<0> as DB>::Hasher;
+	type Suite = Sp<Ledger<SuiteDb>, SuiteDb>;
+	type Hasher = <SuiteDb as DB>::Hasher;
 
 	/// The state key of a state [`LedgerStatesExt`](midnight_primitives_ledger::LedgerStatesExt)
-	/// holds in world `W`.
-	pub fn held_key<const W: u8>(state: &(dyn Any + Send)) -> Vec<u8> {
-		let state = state.downcast_ref::<Suite<W>>().expect("a ledger 9 state of world W");
+	/// holds.
+	pub fn held_key(state: &(dyn Any + Send)) -> Vec<u8> {
+		let state = state.downcast_ref::<Suite>().expect("a ledger 9 suite state");
 		api::new()
 			.tagged_serialize(&state.as_typed_key())
 			.expect("a state key serializes")
@@ -1844,28 +1844,28 @@ pub mod suite {
 
 	/// The arena root a state key names.
 	pub fn root(state_key: &[u8]) -> ArenaKey<Hasher> {
-		let key: TypedArenaKey<Ledger<SuiteDb<0>>, Hasher> =
+		let key: TypedArenaKey<Ledger<SuiteDb>, Hasher> =
 			api::new().tagged_deserialize(state_key).expect("a ledger 9 state key");
 		key.into()
 	}
 
-	/// Persists `genesis_state` in world `W`'s storage, flushed, and returns its state key.
-	pub fn genesis<const W: u8>(genesis_state: &[u8]) -> Vec<u8> {
-		storage::alloc_with_initial_state::<TransactionSignature, SuiteDb<W>>(genesis_state)
+	/// Persists `genesis_state` in the suite storage, flushed, and returns its state key.
+	pub fn genesis(genesis_state: &[u8]) -> Vec<u8> {
+		storage::alloc_with_initial_state::<TransactionSignature, SuiteDb>(genesis_state)
 	}
 
-	/// Persists the state at `state_key` in world `W`: on-chain in its storage, off-chain in its
-	/// ephemeral storage.
-	pub fn persist<const W: u8>(state_key: &[u8], onchain: bool) {
+	/// Persists the state at `state_key`: on-chain in the suite storage, off-chain in its ephemeral
+	/// storage.
+	pub fn persist(state_key: &[u8], onchain: bool) {
 		fn persist<D: DB<Hasher = Hasher>>(state_key: &[u8]) {
 			Bridge::<TransactionSignature, D>::get_ledger(&api::new(), state_key)
 				.expect("the model keeps every state")
 				.persist();
 		}
 		if onchain {
-			persist::<SuiteDb<W>>(state_key)
+			persist::<SuiteDb>(state_key)
 		} else {
-			persist::<crate::ephemeral::EphemeralDb<SuiteDb<W>>>(state_key)
+			persist::<crate::ephemeral::EphemeralDb<SuiteDb>>(state_key)
 		}
 	}
 }

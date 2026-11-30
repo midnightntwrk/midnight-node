@@ -72,7 +72,7 @@ use super::{
 	Call, Class, Classes, Entry, History, Outcome, Step, check_history, history, world::Hash,
 };
 use proptest::{prelude::*, strategy::ValueTree, test_runner::TestRunner};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // --- Properties ---
 
@@ -108,7 +108,7 @@ pub fn roots_are_tips(
 /// `finalize_block`. Which tip an `Index` picks is settled when the history runs.
 pub fn well_formed(history: &History) -> Result<(), String> {
 	let mut live = BTreeMap::new();
-	let mut ended = std::collections::BTreeSet::new();
+	let mut ended = BTreeSet::new();
 	for (i, call) in history.iter().enumerate() {
 		let id = call.exec();
 		let fail = |why: &str| Err(format!("call {i}, {call:?}: {why}"));
@@ -123,7 +123,7 @@ pub fn well_formed(history: &History) -> Result<(), String> {
 			return fail("the execution is not running");
 		};
 		match call {
-			Call::Start { .. } => {},
+			Call::Start { .. } => unreachable!("a start continues above"),
 			_ if *finalized && !matches!(call, Call::End { .. }) => {
 				return fail("after finalize_block");
 			},
@@ -144,8 +144,9 @@ pub fn well_formed(history: &History) -> Result<(), String> {
 		None => Ok(()),
 	}
 }
-/// P2, the test only produces histories the node can run (test-code check). Checked on every
-/// generated history, and on every shrink of one.
+
+/// P2, the test only produces histories the node can run (test-code check). Checked by
+/// [`shrinks_stay_well_formed`], over samples from both generators and their shrinks.
 ///
 /// A history the node cannot produce can fail a property for a reason production never meets.
 pub fn history_is_well_formed(history: &History) -> Result<(), TestCaseError> {
@@ -189,7 +190,8 @@ pub fn disk_reachable_from_roots(step: Step, unreachable: &[Hash]) -> Result<(),
 /// what it returns against a store that keeps every state forever, with the execution's
 /// `StateKey` after it.
 ///
-/// The model is the same runtime in a storage of its own, which persists every produced state.
+/// The model is the same runtime and storage, replaying the history after the real world has
+/// run it, persisting every produced state.
 /// A state the real world released too early shows up as an error, and a key serialized in
 /// another form as different bytes.
 pub fn same_results(step: Step, real: &Outcome, model: &Outcome) -> Result<(), TestCaseError> {

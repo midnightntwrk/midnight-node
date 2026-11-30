@@ -59,37 +59,31 @@ fn is_unified(mut ext: &mut dyn Externalities) -> bool {
 	)
 }
 
-/// The world a test chose with [`crate::suite_storage::SuiteStorageExt`], if any.
+/// Whether a test chose [`crate::suite_storage::SuiteDb`] with
+/// [`crate::suite_storage::SuiteStorageExt`].
 #[cfg(feature = "std")]
-fn suite_world(mut _ext: &mut dyn Externalities) -> Option<u8> {
+fn is_suite(mut _ext: &mut dyn Externalities) -> bool {
 	#[cfg(feature = "suite-storage")]
-	if let Some(ext) = _ext.extension::<crate::suite_storage::SuiteStorageExt>() {
-		return Some(**ext);
-	}
-	None
+	return _ext.extension::<crate::suite_storage::SuiteStorageExt>().is_some();
+	#[cfg(not(feature = "suite-storage"))]
+	false
 }
 
 /// Evaluate `$body` with `$db` naming the ledger storage's `DB` type for this call.
 #[cfg(feature = "std")]
 macro_rules! with_db {
 	($ext:expr, $db:ident => $body:expr) => {
-		match suite_world($ext) {
+		match (is_suite($ext), is_unified($ext)) {
 			#[cfg(feature = "suite-storage")]
-			Some(0) => {
-				type $db = crate::suite_storage::SuiteDb<0>;
+			(true, _) => {
+				type $db = crate::suite_storage::SuiteDb;
 				$body
 			},
-			#[cfg(feature = "suite-storage")]
-			Some(1) => {
-				type $db = crate::suite_storage::SuiteDb<1>;
-				$body
-			},
-			Some(world) => panic!("no suite storage for world {world}"),
-			None if is_unified($ext) => {
+			(_, true) => {
 				type $db = DbUnified;
 				$body
 			},
-			None => {
+			(_, false) => {
 				type $db = DbSeparate;
 				$body
 			},
@@ -848,9 +842,7 @@ pub trait Ledger9Bridge {
 			return false;
 		}
 
-		if let Some(world) = suite_world(*self) {
-			panic!("suite world {world} runs the runtime before the test set its storage");
-		}
+		assert!(!is_suite(*self), "the runtime ran before the test set the suite storage");
 		crate::drop_all_default_storage();
 		// Initialize normal storage
 		with_db!(*self, Db => Bridge::<Signature, Db>::set_default_storage(*self));
