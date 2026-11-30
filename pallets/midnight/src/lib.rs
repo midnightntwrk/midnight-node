@@ -154,7 +154,7 @@ pub mod pallet {
 	///
 	/// Theoretical maximum: 40 + 1 + 1024 = 1065 bytes
 	pub type StateKeyLength = ConstU32<1065>;
-	/// Lower bound on DAG nodes per operation; ledger_9's
+	/// Lower bound on DAG nodes per operation; the latest ledger module's
 	/// `byte_limited_payload_cannot_declare_unbounded_work` asserts it.
 	pub const NODES_PER_OPERATION: u32 = 4;
 	type MaxNetworkIdLength = ConstU32<64>;

@@ -474,7 +474,7 @@ mod tests {
 		// would be the real-head block's historic tblock instead of
 		// wall-clock-now.
 		match fork_ctx_2 {
-			ForkAwareLedgerContext::Ledger9(ctx) => {
+			ForkAwareLedgerContext::Ledger10(ctx) => {
 				let ctx_tblock = ctx.latest_block_context().tblock.to_secs();
 				assert!(
 					ctx_tblock >= test_start_secs,
@@ -484,7 +484,7 @@ mod tests {
 				);
 			},
 			ForkAwareLedgerContext::Ledger8(_) => {
-				panic!("post-fork context should be on Ledger9 after replay")
+				panic!("post-fork context should be on Ledger10 after replay")
 			},
 		}
 

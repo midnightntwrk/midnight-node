@@ -173,7 +173,7 @@ pub async fn sync_indexer(
 mod tests {
 	use super::*;
 	use crate::fetcher::fetch_storage::file_backend::FileBackend;
-	use ledger_9::{
+	use ledger_10::{
 		BuilderContext, DefaultDB, DustWallet, HashMapStorage, HashOutput, INITIAL_PARAMETERS,
 		Intent, IntentHash, SeedableRng, SerdeTransaction, ShieldedWallet, Signature, StdRng,
 		Timestamp, Transaction, UnshieldedOffer, UnshieldedTokenType, UnshieldedWallet, Utxo,
@@ -182,7 +182,7 @@ mod tests {
 	use midnight_ledger_unsafe_helpers::UnshieldedUtxoRaw;
 	use std::num::NonZeroUsize;
 
-	fn wallet(seed: &ledger_9::WalletSeed) -> Wallet<DefaultDB> {
+	fn wallet(seed: &ledger_10::WalletSeed) -> Wallet<DefaultDB> {
 		Wallet {
 			root_seed: Some(seed.clone()),
 			shielded: ShieldedWallet::default(seed.clone()),
@@ -194,7 +194,7 @@ mod tests {
 	#[tokio::test]
 	async fn pending_tx_changes_the_context_but_not_the_cache() {
 		let (alice, bob) =
-			(ledger_9::WalletSeed::Short([1; 16]), ledger_9::WalletSeed::Short([2; 16]));
+			(ledger_10::WalletSeed::Short([1; 16]), ledger_10::WalletSeed::Short([2; 16]));
 		let (alice_wallet, bob_wallet) = (wallet(&alice), wallet(&bob));
 		let token = UnshieldedTokenType(HashOutput([0; 32]));
 		let coin = Utxo {
@@ -214,7 +214,7 @@ mod tests {
 		let bob_address = bob_wallet.unshielded.user_address;
 
 		// Unroutable: any indexer query fails the test.
-		let ctx = ledger_9::IndexerContext::<DefaultDB>::new(
+		let ctx = ledger_10::IndexerContext::<DefaultDB>::new(
 			"http://127.0.0.1:1/api/v4",
 			"undeployed",
 			NonZeroUsize::MIN,
@@ -232,7 +232,7 @@ mod tests {
 		let key = indexer_wallet_cache_key(
 			&alice,
 			UnshieldedSignatureScheme::Schnorr,
-			LedgerVersion::Ledger9,
+			LedgerVersion::Ledger10,
 		);
 		let entry = CachedWalletState::from_sync_state(
 			key,
@@ -250,11 +250,11 @@ mod tests {
 			},
 		);
 		let synced = SyncedIndexer {
-			context: IndexerLedgerContext::Ledger9(Arc::new(ctx)),
+			context: IndexerLedgerContext::Ledger10(Arc::new(ctx)),
 			cache: Some((chain_id, Box::new(FileBackend::new(dir.path())))),
 			entries: vec![entry.clone()],
 		};
-		let IndexerLedgerContext::Ledger9(ctx) = &synced.context else { unreachable!() };
+		let IndexerLedgerContext::Ledger10(ctx) = &synced.context else { unreachable!() };
 
 		let mut rng = StdRng::seed_from_u64(0);
 		let offer = UnshieldedOffer {

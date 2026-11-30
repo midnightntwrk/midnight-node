@@ -39,7 +39,7 @@ mod common;
 
 use common::{test_image, wait_for_node::wait_for_finalized_block};
 use midnight_ledger_unsafe_helpers::IndexerClient;
-use midnight_ledger_unsafe_helpers::ledger_9::{
+use midnight_ledger_unsafe_helpers::ledger_10::{
 	BuilderContext, DefaultDB, IndexerContext, IntoWalletAddress, UnshieldedWallet, WalletSeed,
 };
 use midnight_node_toolkit::client::MidnightNodeClient;

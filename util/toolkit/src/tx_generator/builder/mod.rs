@@ -2144,7 +2144,7 @@ mod tests {
 	}
 
 	#[test]
-	fn ecdsa_guard_rejects_pre_ledger9_sources() {
+	fn ecdsa_guard_rejects_pre_ledger10_sources() {
 		let version = LedgerVersion::Ledger8;
 		let err = ensure_ecdsa_supported(version, &ecdsa_schemes())
 			.expect_err("ECDSA on a pre-ledger-9 source must be rejected");
@@ -2155,8 +2155,8 @@ mod tests {
 	}
 
 	#[test]
-	fn ecdsa_guard_allows_ledger9() {
-		assert!(ensure_ecdsa_supported(LedgerVersion::Ledger9, &ecdsa_schemes()).is_ok());
+	fn ecdsa_guard_allows_ledger10() {
+		assert!(ensure_ecdsa_supported(LedgerVersion::Ledger10, &ecdsa_schemes()).is_ok());
 	}
 
 	#[test]
@@ -2230,7 +2230,7 @@ mod tests {
 		assert_eq!(schemes.len(), 1, "only the ECDSA authority should be recorded");
 		ensure_ecdsa_supported(LedgerVersion::Ledger8, &schemes)
 			.expect_err("an ECDSA committee on a pre-ledger-9 source must be rejected");
-		assert!(ensure_ecdsa_supported(LedgerVersion::Ledger9, &schemes).is_ok());
+		assert!(ensure_ecdsa_supported(LedgerVersion::Ledger10, &schemes).is_ok());
 	}
 
 	#[test]
@@ -2253,7 +2253,7 @@ mod tests {
 			WalletSeed::Short([7u8; 16]),
 			UnshieldedSignatureScheme::Schnorr,
 		)]);
-		for version in [LedgerVersion::Ledger8, LedgerVersion::Ledger9] {
+		for version in [LedgerVersion::Ledger8, LedgerVersion::Ledger10] {
 			assert!(ensure_ecdsa_supported(version, &WalletSchemes::new()).is_ok());
 			assert!(ensure_ecdsa_supported(version, &schnorr).is_ok());
 		}
@@ -2280,7 +2280,7 @@ mod tests {
 	fn chain(l8: u64, l9: u64) -> Vec<RawBlockData> {
 		(0..l8)
 			.map(|n| block(n, LedgerVersion::Ledger8))
-			.chain((l8..l8 + l9).map(|n| block(n, LedgerVersion::Ledger9)))
+			.chain((l8..l8 + l9).map(|n| block(n, LedgerVersion::Ledger10)))
 			.collect()
 	}
 
@@ -2313,7 +2313,7 @@ mod tests {
 	}
 
 	#[test]
-	fn cache_predicate_keeps_ledger9_entries_at_any_height() {
+	fn cache_predicate_keeps_ledger10_entries_at_any_height() {
 		let (uncached, cached) = run(&[3], vec![entry(1, 6), entry(2, 8)], &chain(5, 5));
 		assert_eq!(uncached, vec![seed(3)]);
 		assert_eq!(cached.len(), 2);
@@ -2334,7 +2334,7 @@ mod tests {
 	}
 
 	#[test]
-	fn cache_predicate_keeps_ledger9_and_drops_ledger8_entries_once_chain_crossed() {
+	fn cache_predicate_keeps_ledger10_and_drops_ledger8_entries_once_chain_crossed() {
 		let (uncached, cached) = run(&[], vec![entry(1, 3), entry(2, 7)], &chain(5, 5));
 		assert_eq!(uncached, vec![seed(1)]);
 		assert_eq!(cached.len(), 1);
@@ -2387,7 +2387,7 @@ mod tests {
 		);
 
 		// Ledger-9 genesis: built with their real scheme, nothing to key at a fork.
-		assert!(ecdsa_seeds_keyed_at_fork(&seeds, &schemes, LedgerVersion::Ledger9).is_empty());
+		assert!(ecdsa_seeds_keyed_at_fork(&seeds, &schemes, LedgerVersion::Ledger10).is_empty());
 	}
 
 	/// GH #2180: an ECDSA wallet gets its keys at the fork; Schnorr wallets cross unchanged.
@@ -2402,7 +2402,7 @@ mod tests {
 			&[schnorr.clone(), ecdsa.clone()],
 			&schemes,
 		)
-		.into_ledger9()
+		.into_ledger10()
 		.expect("a forked chain ends on ledger 9");
 
 		let wallets = ctx.wallets.lock().unwrap();
@@ -2425,14 +2425,14 @@ mod tests {
 
 		let as_ecdsa =
 			build_fork_aware_context_raw_with_schemes(&source, &[ecdsa.clone()], &schemes)
-				.into_ledger9()
+				.into_ledger10()
 				.expect("a forked chain ends on ledger 9");
 		let as_schnorr = build_fork_aware_context_raw(&source, &[ecdsa.clone()])
-			.into_ledger9()
+			.into_ledger10()
 			.expect("a forked chain ends on ledger 9");
 
 		let shielded = |ctx: &LedgerContext<DefaultDB>| {
-			midnight_ledger_unsafe_helpers::ledger_9::serialize_untagged(
+			midnight_ledger_unsafe_helpers::ledger_10::serialize_untagged(
 				&ctx.wallets.lock().unwrap()[&ecdsa].shielded.state,
 			)
 			.expect("serialize shielded state")

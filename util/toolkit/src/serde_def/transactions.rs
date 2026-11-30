@@ -249,16 +249,16 @@ mod tests {
 		let forked = vec![
 			block_at_version(1, LedgerVersion::Ledger8),
 			block_at_version(2, LedgerVersion::Ledger8),
-			block_at_version(3, LedgerVersion::Ledger9),
+			block_at_version(3, LedgerVersion::Ledger10),
 		];
 
 		let src = SourceTransactions::from_blocks(forked.clone(), false, Some("test".into()));
 		assert_eq!(src.ledger_version(), LedgerVersion::Ledger8);
-		assert_eq!(src.tip_ledger_version(), LedgerVersion::Ledger9);
+		assert_eq!(src.tip_ledger_version(), LedgerVersion::Ledger10);
 
 		let warped = SourceTransactions::from_blocks(forked, true, Some("test".into()));
-		assert_eq!(warped.blocks.last().unwrap().ledger_version(), LedgerVersion::Ledger9);
-		assert_eq!(warped.tip_ledger_version(), LedgerVersion::Ledger9);
+		assert_eq!(warped.blocks.last().unwrap().ledger_version(), LedgerVersion::Ledger10);
+		assert_eq!(warped.tip_ledger_version(), LedgerVersion::Ledger10);
 
 		let unforked = vec![block_at_version(1, LedgerVersion::Ledger8)];
 		let src = SourceTransactions::from_blocks(unforked, false, Some("test".into()));

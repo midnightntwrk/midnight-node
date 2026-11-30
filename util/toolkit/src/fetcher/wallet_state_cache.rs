@@ -990,7 +990,7 @@ mod tests {
 
 	#[test]
 	fn relaxed_replay_with_state_roots_matches_strict_replay() {
-		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_9;
+		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_10;
 
 		let (source, _) = load_genesis_context(&[]);
 		assert!(source.blocks.iter().all(|b| b.state_root.is_none()));
@@ -999,7 +999,7 @@ mod tests {
 		let strict = LedgerContext::<DefaultDB>::new(&source.network_id);
 		let mut roots = Vec::new();
 		for block in &source.blocks {
-			apply_block_9(&strict, block);
+			apply_block_10(&strict, block);
 			roots.push(strict.state_root().unwrap().expect("local root"));
 		}
 
@@ -1007,7 +1007,7 @@ mod tests {
 		for (block, root) in source.blocks.iter().zip(&roots) {
 			let mut block = block.clone();
 			block.state_root = Some(root.clone());
-			apply_block_9(&relaxed, &block);
+			apply_block_10(&relaxed, &block);
 		}
 
 		let strict_bytes =
@@ -1022,20 +1022,20 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "StateRootMismatch")]
 	fn relaxed_replay_aborts_on_state_root_mismatch() {
-		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_9;
+		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_10;
 
 		let (source, _) = load_genesis_context(&[]);
 		let ctx = LedgerContext::<DefaultDB>::new(&source.network_id);
 		let mut block = source.blocks[0].clone();
 		block.state_root = Some(vec![0xAB; 32]);
-		apply_block_9(&ctx, &block);
+		apply_block_10(&ctx, &block);
 	}
 
 	#[test]
 	fn ledger_snapshot_byte_encoding_roundtrip() {
 		let snapshot = LedgerSnapshot {
 			block_height: 42,
-			ledger_version: LedgerVersion::Ledger9,
+			ledger_version: LedgerVersion::Ledger10,
 			ledger_state_bytes: vec![0xAA; 1024],
 			latest_block_context: SerializableBlockContext {
 				tblock_secs: 1234567890,
@@ -1134,19 +1134,19 @@ mod tests {
 		.unwrap();
 
 		let key = |scheme, version| indexer_wallet_cache_key(&seed, scheme, version);
-		let v9 = key(UnshieldedSignatureScheme::Schnorr, LedgerVersion::Ledger9);
+		let v9 = key(UnshieldedSignatureScheme::Schnorr, LedgerVersion::Ledger10);
 		let v8 = key(UnshieldedSignatureScheme::Schnorr, LedgerVersion::Ledger8);
 		assert_ne!(v8, v9, "a v8 cursor must not be served to a v9 sync");
 		assert_ne!(
 			v9,
-			key(UnshieldedSignatureScheme::Ecdsa, LedgerVersion::Ledger9),
+			key(UnshieldedSignatureScheme::Ecdsa, LedgerVersion::Ledger10),
 			"each identity has its own unshielded address"
 		);
 
 		for scheme in [UnshieldedSignatureScheme::Schnorr, UnshieldedSignatureScheme::Ecdsa] {
 			let replay = wallet_cache_key(&seed, scheme);
 			assert_ne!(replay, key(scheme, LedgerVersion::Ledger8));
-			assert_ne!(replay, key(scheme, LedgerVersion::Ledger9));
+			assert_ne!(replay, key(scheme, LedgerVersion::Ledger10));
 		}
 	}
 
@@ -1415,9 +1415,9 @@ mod tests {
 
 		// Replay remaining blocks
 		use crate::tx_generator::builder::{WalletSchemes, replay_blocks};
-		let fork_ctx = ForkAwareLedgerContext::Ledger9(restored);
+		let fork_ctx = ForkAwareLedgerContext::Ledger10(restored);
 		let fork_ctx = replay_blocks(fork_ctx, &second_half, &[], &WalletSchemes::new(), &[]);
-		let incremental_context = fork_ctx.into_ledger9().expect("expected ledger 9 after replay");
+		let incremental_context = fork_ctx.into_ledger10().expect("expected ledger 9 after replay");
 
 		// Compare ledger state
 		let full_bytes = {
@@ -1463,7 +1463,7 @@ mod tests {
 
 		let mut snapshot = LedgerSnapshot {
 			block_height: 100,
-			ledger_version: LedgerVersion::Ledger9,
+			ledger_version: LedgerVersion::Ledger10,
 			ledger_state_bytes,
 			latest_block_context: SerializableBlockContext {
 				tblock_secs: 1234567890,
