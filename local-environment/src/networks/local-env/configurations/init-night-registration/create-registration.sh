@@ -56,7 +56,9 @@ source "$(dirname "$0")/night-registration-common.sh"
 
 POOL_DIR=${1:-/pool}
 SIGNATURES=${2:-}
-FIXED_COST=340000000
+# STAR per Cardano epoch, below what a pool earns in local-env's one-minute epochs, so the
+# demo's delegators and locks are paid too.
+FIXED_COST=10000000
 
 nr_init
 POOL_ID=$(cardano-cli latest stake-pool id --cold-verification-key-file "$POOL_DIR/cold.vkey" --output-format hex)
@@ -69,7 +71,8 @@ if [ -n "$SIGNATURES" ]; then
   [ "$SIGNED_CRCH" = "$CRCH" ] \
     || { echo "ERROR: $SIGNATURES signs crch $SIGNED_CRCH, not the pool's $CRCH"; exit 1; }
 fi
-REWARD_ADDRESS=$(printf '00%.0s' $(seq 32)) # synthetic Midnight reward address
+# Synthetic Midnight reward address, one per pool: four zero bytes, then the pool id.
+REWARD_ADDRESS="00000000${POOL_ID}"
 echo "=== Create: pool $POOL_ID, crch $CRCH ==="
 
 nr_query_set

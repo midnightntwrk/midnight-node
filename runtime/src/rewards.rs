@@ -11,8 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What `pallet-rewards` needs from this runtime: the stake snapshot, the settlement gate of
-//! `pallet-c2m-bridge`, and the ledger's reward operations.
+//! What `pallet-rewards` needs from this runtime: the block's author, the stake snapshot, the
+//! settlement gate of `pallet-c2m-bridge`, and the ledger's reward operations.
 
 use alloc::vec::Vec;
 use midnight_primitives_snapshot::{DelegatorPayout, LockAddresses, SnapshotLock, StakeCredential};
@@ -24,6 +24,54 @@ use pallet_snapshot::{
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
 
 use crate::Runtime;
+
+/// The author of the block being executed, from the consensus engine's pre-runtime digest and
+/// the committee producing it.
+///
+/// Read in `pallet-rewards`' `on_initialize`, before the session rotates the committee and the
+/// AURA or BABE authorities in this block: the author was chosen from the same authorities,
+/// those of the parent state.
+pub struct CommitteeBlockAuthor;
+
+impl pallet_rewards::BlockAuthorship for CommitteeBlockAuthor {
+	fn block_author() -> Option<pallet_rewards::Authorship> {
+		use frame_support::traits::FindAuthor;
+		use midnight_primitives_consensus_engine::ActiveEngine;
+		use sp_session_validator_management::CommitteeMember as _;
+
+		let digest = frame_system::Pallet::<Runtime>::digest();
+		let index = <crate::ConsensusEngine as FindAuthor<u32>>::find_author(
+			digest.logs.iter().filter_map(|item| item.as_pre_runtime()),
+		)? as usize;
+		let committee = crate::SessionCommitteeManagement::current_committee_storage();
+		let mc_epoch = committee.mc_epoch?;
+		// The member holding the key that signed: an index into the authorities, not into the
+		// committee, which would need the two to list seats in the same order.
+		let member = match crate::ConsensusEngine::active_engine() {
+			ActiveEngine::Aura => {
+				let key = pallet_aura::Authorities::<Runtime>::get().get(index)?.clone();
+				committee.committee.iter().find(|m| m.authority_keys().aura == key)
+			},
+			ActiveEngine::Babe => {
+				let key = pallet_babe::Authorities::<Runtime>::get().get(index)?.0.clone();
+				committee.committee.iter().find(|m| m.authority_keys().babe == key)
+			},
+		};
+		let Some(member) = member else {
+			log::error!(
+				target: "rewards",
+				"The author of block {:?}, authority {index}, is in no seat of the current committee.",
+				frame_system::Pallet::<Runtime>::block_number(),
+			);
+			return None;
+		};
+		let pool = match member {
+			crate::CommitteeMember::Registered { pool_id, .. } => Some(*pool_id),
+			crate::CommitteeMember::Permissioned { .. } => None,
+		};
+		Some(pallet_rewards::Authorship { mc_epoch, pool })
+	}
+}
 
 /// The stake snapshot `pallet-snapshot` holds.
 pub struct SnapshotForRewards;

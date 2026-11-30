@@ -828,6 +828,39 @@ services:
     entrypoint: ["/bin/bash", "/scripts/register-night-candidates.sh"]
     restart: "no"
 
+  # The rewards demo's stake behind the registered pools: an ADA delegator with a lock naming its
+  # pool, one without (paid into escrow), and a cNIGHT lock. Needs the registered pools and the
+  # wallet's cNIGHT.
+  demo-stake:
+    container_name: demo-stake
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      register-night-candidates:
+        condition: service_completed_successfully
+      mint-cnight-supply:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/midnight-nodes:/pools:ro
+      - ./configurations/init-night-registration:/scripts-registration:ro
+      - ./configurations/init-night-staking:/scripts:ro
+      - ./configurations/cardano-utils:/scripts-utils:ro
+      - ../../../../res/:/res/:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+    entrypoint: ["/bin/bash", "/scripts/demo-stake.sh"]
+    restart: "no"
+
   mint-cnight-supply:
     container_name: mint-cnight-supply
     image: ${CARDANO_IMAGE}

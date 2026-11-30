@@ -336,6 +336,7 @@ the next phase starts; `reserve-release-keeper` then keeps running.
 |     8 | `init-mnight-faucet`                  | claim the bridged NIGHT + DUST-register wallet `0x..01`                                                                     |
 |     8 | `sign-night-registrations`            | sign nodes 4 and 5's NIGHT registrations with their nodes' keys (`midnight-node night-registration-signatures`)           |
 |     9 | `register-night-candidates`           | register node 4's and node 5's pools in the NIGHT registration set (one `Create` each)                                     |
+|    10 | `demo-stake`                          | the rewards demo's stake: alice (900 ADA to node 5, with a lock), bob (500 ADA to node 4, no lock), a cNIGHT lock on node 4 |
 |     7 | `reserve-release-register`            | register `reserve_logic_v2`'s stake credential and mint its `"main"`/`"staging"` init tokens                               |
 |     8 | `reserve-release-promote`             | stage and promote `reserve_logic_v2` to the Reserve's logic (contracts CLI, local governance keys)                         |
 |     9 | `reserve-release-keeper`              | `Init` the Reserve's release state, then release one interval to the ICS every minute; Midnight's bridge mirrors each      |
@@ -361,6 +362,26 @@ the Reserve's logic, and `reserve-release-keeper` submits `Init` once and then o
 ended interval. Each `Release` reaches Midnight as a bridge Reserve transfer, which
 `pallet-c2m-bridge` applies with `DistributeReserve` and, with the `decentralization` feature,
 records with the Reserve state before and after it.
+
+#### Rewards demo
+
+With the `decentralization` feature, registered pools are selected by virtual stake from the
+stake snapshot of each Cardano epoch, and their blocks draw block rewards (`pallet-rewards`),
+which settle once the Reserve release covers them. The ledger operation that credits a reward
+address is a no-op stand-in, so settlement records what each address is owed instead.
+
+`demo-stake` puts one payee of each kind behind the two registered pools, and the pools register
+with a fixed cost of 10 NIGHT per Cardano epoch, below what a pool earns in local-env's one-minute
+epochs. A few Cardano epochs after start-up, report the rewards with:
+
+```sh
+python3 src/networks/local-env/configurations/rewards/rewards-report.py
+```
+
+It prints the reward Reserve (outstanding, drawn, released and not yet settled), each recent
+Cardano epoch's split per pool (operator, delegators, locks) and what each reward address has been
+credited: the pools' operators, alice's lock address, the cNIGHT lock's address, and bob's share
+once his escrow has an address to go to (it has none here, so it stays in escrow).
 
 #### NIGHT registration set
 

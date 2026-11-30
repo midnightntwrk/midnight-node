@@ -23,11 +23,12 @@
 //!
 //! ## Input
 //!
-//! Each block's reward is not calculated here yet (the MIP's Per-block reward calculation).
-//! Whatever calculates it reports the producing pool's part and the treasury's with
-//! [`Pallet::note_block_reward`], which adds them to the totals of the Cardano epoch the
-//! producing committee was selected for (its `mc_epoch`), whichever Cardano epoch the block's
-//! own slot is in. Committees produce in the order they were selected, so the first report of a
+//! Each block draws its reward when it is executed (the MIP's Per-block reward calculation):
+//! `N_b = floor(B_s × R)` of the outstanding reward Reserve, of which the fixed subsidy goes to
+//! the producing pool and the rest to the treasury. A permissioned author is not eligible: its
+//! block draws nothing. [`Pallet::note_block_reward`] adds the parts to the totals of the
+//! Cardano epoch the producing committee was selected for (its `mc_epoch`), whichever Cardano
+//! epoch the block's own slot is in. Committees produce in the order they were selected, so the first report of a
 //! later Cardano epoch closes the epoch before it, and queues it for settlement. Every block
 //! reports, an ineligible author's with zero rewards: an epoch closes, is settled, and has its
 //! snapshots pruned only once a later one has a report.
@@ -55,6 +56,13 @@
 //! block. The ledger operation that credits a reward address is not in the ledger yet (the
 //! MIP's Open Question 3): the runtime's [`RewardLedger`] stands in for it.
 //!
+//! ## Finality
+//!
+//! Rewards are runtime state: a block's draw, an epoch's closing, the split and settlement all
+//! roll back with the block that made them, and a reward is final when its block is. What
+//! settlement depends on from Cardano, released NIGHT, registrations, locks and stake, is read
+//! only from blocks final on Cardano, so a Midnight fork cannot make them disagree.
+//!
 //! Locks are taken in storage key order: the transaction hash, then the output index's
 //! little-endian bytes. For an output index above 255 that is not the MIP's numeric order.
 
@@ -72,6 +80,9 @@ use sp_runtime::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
 
 /// Most payees a block walks or pays, by default: each costs a few storage reads and writes.
 pub const DEFAULT_MAX_SETTLEMENT_STEPS_PER_BLOCK: u32 = 500;
+
+mod runtime_api;
+pub use runtime_api::*;
 
 #[cfg(test)]
 mod mock;
@@ -135,6 +146,23 @@ pub trait RewardsSnapshot {
 	fn complete(snapshot: McEpochNumber) -> bool;
 	/// Every Cardano epoch up to `epoch` is settled, so nothing reads their snapshots any more.
 	fn settled(epoch: McEpochNumber);
+}
+
+/// A block's author, as the committee producing it records it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Authorship {
+	/// The Cardano epoch the committee was selected for: the block's rewards belong to it.
+	pub mc_epoch: McEpochNumber,
+	/// The author's pool, for a registered member; `None` for a permissioned one, which earns
+	/// nothing.
+	pub pool: Option<MainchainKeyHash>,
+}
+
+/// Who produced the block being executed.
+pub trait BlockAuthorship {
+	/// The author of the current block; `None` when it cannot be told, or its committee has no
+	/// Cardano epoch (the genesis committee).
+	fn block_author() -> Option<Authorship>;
 }
 
 /// The settlement gate: released NIGHT available to settle, `L - S`.
@@ -497,6 +525,19 @@ pub mod pallet {
 		/// Most payees a block walks or pays.
 		#[pallet::constant]
 		type MaxSettlementStepsPerBlock: Get<u32>;
+		/// Who produced the block being executed.
+		type BlockAuthor: BlockAuthorship;
+		/// The reward Reserve at activation, in STAR: `B_o` before the first draw.
+		#[pallet::constant]
+		type InitialRewardReserve: Get<u128>;
+		/// `R`, the fraction of the outstanding reward Reserve an eligible block draws,
+		/// numerator then denominator.
+		#[pallet::constant]
+		type DistributionRate: Get<(u128, u128)>;
+		/// The fixed subsidy ratio: the producer's share of a draw before utilization,
+		/// numerator then denominator.
+		#[pallet::constant]
+		type FixedSubsidy: Get<(u128, u128)>;
 	}
 
 	#[pallet::event]
@@ -544,6 +585,19 @@ pub mod pallet {
 			credited: u128,
 			/// The treasury's STAR.
 			treasury: u128,
+		},
+		/// A block's reward (the MIP's `BlockRewardRecordV1`, without the fields not kept yet).
+		BlockRewardRecorded {
+			/// The Cardano epoch the producing committee was selected for.
+			cardano_epoch: McEpochNumber,
+			/// The author's pool; `None` for a permissioned author.
+			operator_id: Option<MainchainKeyHash>,
+			/// `N_b`: what the block drew from the reward Reserve, in STAR.
+			base_draw: u128,
+			/// `N_a`: the producing pool's part.
+			producer_reward: u128,
+			/// `N_t`: the treasury's part.
+			treasury_reward: u128,
 		},
 		/// Every entry of an epoch is paid.
 		EpochSettled {
@@ -600,6 +654,24 @@ pub mod pallet {
 		OptionQuery,
 	>;
 
+	/// `B_o`: the reward Reserve not drawn yet, in STAR; `None` before the first draw, when it
+	/// is `InitialRewardReserve`.
+	#[pallet::storage]
+	pub type RewardReserveOutstanding<T: Config> = StorageValue<_, u128, OptionQuery>;
+
+	/// `D`: every draw so far, in STAR. `InitialRewardReserve = B_o + D`.
+	#[pallet::storage]
+	pub type CumulativeBaseDraw<T: Config> = StorageValue<_, u128, ValueQuery>;
+
+	/// STAR credited to each reward address by applied settlement chunks: what each address
+	/// has been paid, while the ledger operation that credits it is not there to show it.
+	#[pallet::storage]
+	pub type CreditedRewards<T: Config> = StorageMap<_, Identity, [u8; 32], u128, ValueQuery>;
+
+	/// STAR paid to the treasury by applied settlement chunks.
+	#[pallet::storage]
+	pub type TreasuryPaid<T: Config> = StorageValue<_, u128, ValueQuery>;
+
 	/// How many chunks of each Cardano epoch's settlement the ledger has applied: the index of
 	/// the next.
 	#[pallet::storage]
@@ -612,25 +684,61 @@ pub mod pallet {
 	#[pallet::hooks]
 	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
 		fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
+			Self::record_block();
 			let steps = Self::settle();
-			// Placeholder until the pallet is benchmarked: a few reads and writes per payee.
+			// Placeholder until the pallet is benchmarked: the block's draw, and a few reads and
+			// writes per payee.
 			T::DbWeight::get().reads_writes(
-				u64::from(steps).saturating_mul(4).saturating_add(3),
-				u64::from(steps).saturating_mul(3).saturating_add(1),
+				u64::from(steps).saturating_mul(4).saturating_add(10),
+				u64::from(steps).saturating_mul(3).saturating_add(6),
 			)
 		}
 	}
 
 	impl<T: Config> Pallet<T> {
+		/// Draws the reward of the block being executed and adds it to its epoch's totals.
+		fn record_block() {
+			let Some(author) = T::BlockAuthor::block_author() else {
+				return;
+			};
+			let (base_draw, producer_reward, treasury_reward) = match author.pool {
+				Some(_) => Self::draw(),
+				None => (0, 0, 0),
+			};
+			Self::deposit_event(Event::<T>::BlockRewardRecorded {
+				cardano_epoch: author.mc_epoch,
+				operator_id: author.pool,
+				base_draw,
+				producer_reward,
+				treasury_reward,
+			});
+			Self::note_block_reward(author.mc_epoch, author.pool, producer_reward, treasury_reward);
+		}
+
+		/// An eligible block's draw from the outstanding reward Reserve: `N_b`, the producer's
+		/// `N_a` and the treasury's `N_t`.
+		fn draw() -> (u128, u128, u128) {
+			let outstanding =
+				RewardReserveOutstanding::<T>::get().unwrap_or_else(T::InitialRewardReserve::get);
+			let (r_n, r_d) = T::DistributionRate::get();
+			let base = if r_d == 0 { 0 } else { mul_div(outstanding, r_n, r_d).min(outstanding) };
+			let (s_n, s_d) = T::FixedSubsidy::get();
+			let fixed = if s_d == 0 { base } else { mul_div(base, s_n.min(s_d), s_d) };
+			// TODO: utilization (the MIP's Open Question 4) is taken as 0, so the producer gets
+			// the fixed subsidy alone and the treasury the rest.
+			let producer = fixed;
+			RewardReserveOutstanding::<T>::put(outstanding - base);
+			CumulativeBaseDraw::<T>::mutate(|drawn| *drawn = drawn.saturating_add(base));
+			(base, producer, base - producer)
+		}
+
 		/// Adds a block's reward to Cardano epoch `epoch`'s totals: `producer` STAR to
 		/// `pool`'s, `treasury` STAR to the treasury's. `epoch` is the producing committee's
 		/// `mc_epoch`. A report for a later epoch than the open one closes it and queues it for
-		/// settlement.
-		// TODO: the MIP splits an epoch once its last block is finalized; this closes it at the
-		// first block reward of a later epoch, which fork choice can still roll back.
+		/// settlement. Every block reports, an ineligible author's with no pool and nothing.
 		pub fn note_block_reward(
 			epoch: McEpochNumber,
-			pool: MainchainKeyHash,
+			pool: Option<MainchainKeyHash>,
 			producer: u128,
 			treasury: u128,
 		) {
@@ -647,7 +755,7 @@ pub mod pallet {
 				_ => {},
 			}
 			OpenEpoch::<T>::put(epoch);
-			if producer > 0 {
+			if let (Some(pool), true) = (pool, producer > 0) {
 				PoolRewards::<T>::mutate(epoch, pool, |total| {
 					*total = total.saturating_add(producer)
 				});
@@ -663,6 +771,33 @@ pub mod pallet {
 			let tail = QueueTail::<T>::get();
 			ClosedEpochs::<T>::insert(tail, epoch);
 			QueueTail::<T>::put(tail.saturating_add(1));
+		}
+
+		/// The reward Reserve and settlement, for [`RewardsApi`].
+		pub fn rewards_state() -> RewardsState {
+			RewardsState {
+				reserve_outstanding: RewardReserveOutstanding::<T>::get()
+					.unwrap_or_else(T::InitialRewardReserve::get),
+				cumulative_base_draw: CumulativeBaseDraw::<T>::get(),
+				treasury_paid: TreasuryPaid::<T>::get(),
+				open_epoch: OpenEpoch::<T>::get(),
+				closed_epochs: Self::closed_epochs(),
+			}
+		}
+
+		/// Cardano epoch `epoch`'s rewards, for [`RewardsApi`].
+		pub fn epoch_rewards(epoch: McEpochNumber) -> EpochRewards {
+			EpochRewards {
+				treasury: TreasuryRewards::<T>::get(epoch),
+				pools: PoolRewards::<T>::iter_prefix(epoch)
+					.map(|(pool, total)| (pool, total, PoolSplits::<T>::get(epoch, pool)))
+					.collect(),
+			}
+		}
+
+		/// STAR credited to each reward address, for [`RewardsApi`].
+		pub fn credited_rewards() -> Vec<([u8; 32], u128)> {
+			CreditedRewards::<T>::iter().collect()
 		}
 
 		/// The closed epochs awaiting settlement, oldest first.
@@ -685,6 +820,14 @@ pub mod pallet {
 				match T::Ledger::apply_reward_chunk(&chunk) {
 					Ok(()) => {
 						ChunkCount::<T>::insert(chunk.epoch, chunk.index + 1);
+						for (address, amount) in &chunk.credits {
+							CreditedRewards::<T>::mutate(address, |credited| {
+								*credited = credited.saturating_add(*amount)
+							});
+						}
+						TreasuryPaid::<T>::mutate(|paid| {
+							*paid = paid.saturating_add(chunk.treasury)
+						});
 						Self::deposit_event(Event::<T>::ChunkApplied {
 							epoch: chunk.epoch,
 							chunk_index: chunk.index,
