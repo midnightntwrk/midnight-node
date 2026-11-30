@@ -35,9 +35,14 @@ a permissioned author's block draws nothing. Each block emits `BlockRewardRecord
 settlement has credited to each reward address. Rewards are runtime state and roll back with their
 block; what settlement depends on from Cardano is read only from blocks final there.
 
-Not yet: the ledger's
-reward-chunk entry point, which a no-op stands in for, treasury included, so settlement records who
-is owed what without moving NIGHT. `PayBlockRewardsToTreasury` could pay the treasury part today.
+Settlement moves NIGHT in the ledger: a chunk's credits are one `DistributeNight` of kind
+`Reward`, which moves them from `block_reward_pool` into each reward address's unclaimed rewards,
+and its treasury amount is `PayBlockRewardsToTreasury`, both through the new
+`apply_rewards_system_transaction` host function, which allows those two and nothing else, and
+`pallet-midnight-system`'s rewards executor. Both run in the chunk's storage transaction, so a
+refusal of either undoes both. Holders claim with the existing `ClaimRewards` transaction. The node
+must be released before a runtime that calls the new host function.
+
 Locks are paid in storage key order, which for an output index above 255 is not the MIP's numeric
 order. The snapshot pallet's escrow map is now keyed by the credential
 as is, so escrow is released in credential order.

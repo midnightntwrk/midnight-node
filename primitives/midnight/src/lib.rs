@@ -74,6 +74,15 @@ pub trait MidnightSystemTransactionBridgeExecutor {
 	fn is_block_limit_exceeded(err: &DispatchError) -> bool;
 }
 
+/// Applies the system transactions of block-rewards settlement: crediting reward addresses and
+/// paying the treasury out of `block_reward_pool`, and nothing else.
+pub trait MidnightSystemTransactionRewardsExecutor {
+	/// Execute a Midnight System Transaction and return a SCALE-compatible result
+	fn execute_system_transaction(
+		serialized_system_transaction: Vec<u8>,
+	) -> Result<Hash, DispatchError>;
+}
+
 #[derive(Clone, Encode, Decode, DecodeWithMemTracking, Debug, TypeInfo)]
 pub enum TransactionType {
 	MidnightTx(Vec<u8>, Option<Tx>),

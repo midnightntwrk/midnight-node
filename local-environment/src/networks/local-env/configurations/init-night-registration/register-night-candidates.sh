@@ -19,12 +19,22 @@
 #
 # NIGHT_REGISTRATION_POOLS names the pools by their node directory under /pools
 # (configurations/midnight-nodes). Pools already registered are skipped. Each pool's
-# signatures come from sign-night-registrations.sh, which ran before.
+# signatures come from sign-night-registrations.sh, which ran before. NIGHT_REWARD_ADDRESSES
+# gives pools a reward address, as space-separated `node=hex` pairs; the others get a synthetic
+# one.
 
 set -euo pipefail
 
+reward_address_of() {
+  local pair
+  for pair in ${NIGHT_REWARD_ADDRESSES:-}; do
+    [ "${pair%%=*}" = "$1" ] && echo "${pair#*=}"
+  done
+  return 0
+}
+
 for node in ${NIGHT_REGISTRATION_POOLS:-midnight-node-5}; do
   bash /scripts/create-registration.sh "/pools/${node}/keys" \
-    "/runtime-values/night-registration-signatures-${node}.json"
+    "/runtime-values/night-registration-signatures-${node}.json" "$(reward_address_of "$node")"
 done
 echo "=== NIGHT registration candidates registered ==="

@@ -825,6 +825,9 @@ services:
       - CARDANO_NODE_SOCKET_PATH=/data/node.socket
       - LANG=C.UTF-8
       - NIGHT_REGISTRATION_POOLS=midnight-node-4 midnight-node-5
+      # node-5's operator is paid at the unshielded address of seed 0x…05, so its rewards can
+      # be claimed (toolkit show-address --unshielded-user-address-untagged).
+      - NIGHT_REWARD_ADDRESSES=midnight-node-5=cedf5ee023d7a4590ea94b112ded9c355f52f9addb0280b95916c3d50e4f5ffa
     entrypoint: ["/bin/bash", "/scripts/register-night-candidates.sh"]
     restart: "no"
 

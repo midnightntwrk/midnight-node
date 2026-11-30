@@ -367,8 +367,8 @@ records with the Reserve state before and after it.
 
 With the `decentralization` feature, registered pools are selected by virtual stake from the
 stake snapshot of each Cardano epoch, and their blocks draw block rewards (`pallet-rewards`),
-which settle once the Reserve release covers them. The ledger operation that credits a reward
-address is a no-op stand-in, so settlement records what each address is owed instead.
+which settle once the Reserve release covers them: each reward address's share is credited to its
+unclaimed rewards in the ledger, out of `block_reward_pool`, and claimable with `ClaimRewards`.
 
 `demo-stake` puts one payee of each kind behind the two registered pools, and the pools register
 with a fixed cost of 10 NIGHT per Cardano epoch, below what a pool earns in local-env's one-minute

@@ -731,6 +731,10 @@ impl pallet_midnight::Config for Runtime {
 	// Bounds RPC response size, not work. Must exceed the operations `MaxTransactionNodes`
 	// admits, so the node cap binds first.
 	type MaxDecodedTxItems = ConstU32<4096>;
+	#[cfg(feature = "decentralization")]
+	type BeforePostBlockUpdate = rewards::SettleRewards;
+	#[cfg(not(feature = "decentralization"))]
+	type BeforePostBlockUpdate = ();
 }
 
 /// Configure the pallet-midnight in pallets/midnight.
@@ -1037,7 +1041,7 @@ impl pallet_snapshot::Config for Runtime {
 impl pallet_rewards::Config for Runtime {
 	type Snapshot = rewards::SnapshotForRewards;
 	type Gate = rewards::BridgeSettlementGate;
-	type Ledger = rewards::NoopRewardLedger;
+	type Ledger = rewards::LedgerRewardLedger;
 	type MaxSettlementStepsPerBlock = MaxSettlementStepsPerBlock;
 	type BlockAuthor = rewards::CommitteeBlockAuthor;
 	type InitialRewardReserve = InitialRewardReserve;

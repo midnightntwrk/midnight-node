@@ -30,8 +30,10 @@ STAR_PER_NIGHT = 1_000_000
 
 # The local-env demo's reward addresses (create-registration.sh, demo-stake.sh).
 NAMES = {
-    "a11ce" + "0" * 59: "alice (delegator of node-5, lock address)",
-    "c0c0c" + "0" * 59: "cNIGHT lock on node-4",
+    "cf18e9ae9634e06bc661f615e18a9e1b2db35ef7d9a3b46b00b147a5008a30d1": "alice (seed 0x…a1), delegator of node-5",
+    "cb8dd4113280370f5a727f92d9ba574097f4efbd8a641d77e92d275a27f61f83": "bob (seed 0x…b0), delegator of node-4",
+    "48f5b6e9efefdc9ccb330174ba5f07a142e1574dab3435788cc886a1fd5d2f98": "cNIGHT lock on node-4 (seed 0x…c0)",
+    "cedf5ee023d7a4590ea94b112ded9c355f52f9addb0280b95916c3d50e4f5ffa": "operator of node-5 (seed 0x…05)",
 }
 
 

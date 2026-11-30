@@ -738,6 +738,23 @@ where
 		)
 	}
 
+	/// Applies a system transaction submitted by `pallet-rewards`' settlement. Only
+	/// `DistributeNight(ClaimKind::Reward, _)` and `PayBlockRewardsToTreasury` are allowed.
+	pub fn apply_rewards_system_transaction(
+		externalities: &mut dyn Externalities,
+		state_key: &[u8],
+		tx_serialized: &[u8],
+		block_context: BlockContext,
+	) -> Result<SystemTransactionAppliedStateRoot, LedgerApiError> {
+		Self::apply_system_transaction_checked(
+			externalities,
+			state_key,
+			tx_serialized,
+			block_context,
+			system_tx::is_rewards_system_tx,
+		)
+	}
+
 	/// Applies a system transaction submitted by `pallet-c2m-bridge`. Only
 	/// `UnlockToTreasury`, `DistributeReserve`, and
 	/// `DistributeNight(ClaimKind::CardanoBridge, _)` are allowed.
@@ -1625,6 +1642,34 @@ where
 		};
 		let system_tx = SystemTransaction::DistributeNight(ClaimKind::CardanoBridge, vec![output]);
 		api.tagged_serialize(&system_tx)
+	}
+
+	/// Credits each `(amount, address, nonce)` to the unclaimed rewards of `address`, out of
+	/// `block_reward_pool`. Each nonce must be unique: it is the output's replay protection.
+	pub fn construct_distribute_night_reward_system_tx(
+		outputs: Vec<(u128, [u8; 32], [u8; 32])>,
+	) -> Result<Vec<u8>, LedgerApiError> {
+		let api = api::new();
+		let outputs = outputs
+			.into_iter()
+			.map(|(amount, address, nonce)| {
+				Ok(OutputInstructionUnshielded {
+					amount,
+					target_address: api.night_address(address)?,
+					nonce: Nonce(HashOutput(nonce)),
+				})
+			})
+			.collect::<Result<Vec<_>, LedgerApiError>>()?;
+		let system_tx = SystemTransaction::DistributeNight(ClaimKind::Reward, outputs);
+		api.tagged_serialize(&system_tx)
+	}
+
+	/// Pays `amount` STAR out of `block_reward_pool` to the treasury.
+	pub fn construct_pay_block_rewards_to_treasury_system_tx(
+		amount: u128,
+	) -> Result<Vec<u8>, LedgerApiError> {
+		let api = api::new();
+		api.tagged_serialize(&SystemTransaction::PayBlockRewardsToTreasury { amount })
 	}
 
 	pub fn construct_distribute_reserve_system_tx(amount: u128) -> Result<Vec<u8>, LedgerApiError> {

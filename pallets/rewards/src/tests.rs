@@ -96,6 +96,7 @@ fn block() -> u32 {
 	let n = System::block_number() + 1;
 	System::set_block_number(n);
 	Rewards::on_initialize(n);
+	Rewards::settle_block();
 	Rewards::settle_steps_taken()
 }
 

@@ -188,26 +188,65 @@ impl pallet_rewards::SettlementGate for BridgeSettlementGate {
 	}
 }
 
-/// Stands in for the ledger's reward operations: a no-op that applies nothing, so settlement
-/// records who is owed what without moving any NIGHT.
-// TODO: replace with the ledger's reward-chunk entry point (rewards MIP, Open Question 3),
-// which does not exist yet, applied atomically with the treasury amount. The treasury part
-// could be paid today: `PayBlockRewardsToTreasury` is available and moves STAR from
-// `block_reward_pool` to the treasury.
-pub struct NoopRewardLedger;
+/// The ledger's block-rewards operations, through `pallet-midnight-system`'s rewards executor
+/// (the `apply_rewards_system_transaction` host function, which allows nothing else): a chunk's
+/// credits as one `DistributeNight` of kind `Reward`, which moves them from `block_reward_pool`
+/// into each address's unclaimed rewards, and its treasury amount as `PayBlockRewardsToTreasury`.
+///
+/// Both run inside the chunk's storage transaction, which also holds the ledger's state root, so
+/// a refusal of either undoes both.
+pub struct LedgerRewardLedger;
 
-impl pallet_rewards::RewardLedger for NoopRewardLedger {
+impl pallet_rewards::RewardLedger for LedgerRewardLedger {
 	fn apply_reward_chunk(chunk: &RewardChunk) -> Result<(), LedgerRejected> {
-		log::debug!(
-			target: "rewards",
-			"Not applied (no ledger operation yet): chunk {} of Cardano epoch {}, {} credits of {} \
-			 STAR and {} STAR to the treasury",
-			chunk.index,
-			chunk.epoch.0,
-			chunk.credits.len(),
-			chunk.credits.iter().map(|(_, amount)| amount).sum::<u128>(),
-			chunk.treasury,
-		);
+		use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
+		use midnight_primitives::MidnightSystemTransactionRewardsExecutor;
+
+		let execute = |what: &str, tx: Result<Vec<u8>, _>| -> Result<(), LedgerRejected> {
+			let tx = tx.map_err(|e| {
+				log::error!(target: "rewards", "Could not build {what}: {e:?}");
+				LedgerRejected
+			})?;
+			crate::MidnightSystem::execute_system_transaction(tx).map(|_| ()).map_err(|e| {
+				log::warn!(target: "rewards", "The ledger refused {what}: {e:?}");
+				LedgerRejected
+			})
+		};
+		if !chunk.credits.is_empty() {
+			let outputs = chunk
+				.credits
+				.iter()
+				.enumerate()
+				.map(|(i, (address, amount))| (*amount, *address, credit_nonce(chunk, i as u32)))
+				.collect();
+			execute(
+				"the reward credits",
+				LedgerApi::construct_distribute_night_reward_system_tx(outputs),
+			)?;
+		}
+		if chunk.treasury > 0 {
+			execute(
+				"the treasury payment",
+				LedgerApi::construct_pay_block_rewards_to_treasury_system_tx(chunk.treasury),
+			)?;
+		}
 		Ok(())
+	}
+}
+
+/// A credit's nonce, its replay protection in the ledger: unique per Cardano epoch, chunk and
+/// position in the chunk, and the same when a refused chunk is applied again.
+fn credit_nonce(chunk: &RewardChunk, position: u32) -> [u8; 32] {
+	use parity_scale_codec::Encode;
+	let mut data = b"midnight:block-reward-credit:".to_vec();
+	(chunk.epoch, chunk.index, position).encode_to(&mut data);
+	<frame_support::Blake2_256 as frame_support::StorageHasher>::hash(&data)
+}
+
+/// Settles block rewards at the end of the block, before pallet-midnight's post-block update.
+pub struct SettleRewards;
+impl pallet_midnight::BeforePostBlockUpdate for SettleRewards {
+	fn before_post_block_update() {
+		crate::Rewards::settle_block();
 	}
 }
