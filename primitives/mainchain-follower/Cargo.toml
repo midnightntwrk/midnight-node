@@ -21,7 +21,6 @@ thiserror = { workspace = true, optional = true }
 cardano-serialization-lib = { workspace = true, optional = true }
 sqlx = { version = "0.8.5",  optional = true,  default-features = false, features = ["runtime-tokio-rustls", "postgres", "macros", "chrono", "migrate", "bigdecimal", "json"]}
 db-sync-sqlx = { workspace = true, optional = true }
-partner-chains-db-sync-data-sources = { default-features = false, workspace = true, optional = true }
 log.workspace = true
 prometheus-endpoint = { workspace = true, optional = true }
 itertools = { workspace = true, optional = true }
@@ -56,7 +55,6 @@ std = [
     "sqlx",
     "db-sync-sqlx",
     "log/std",
-    "partner-chains-db-sync-data-sources",
     "prometheus-endpoint",
     "itertools",
     "authority-selection-inherents",

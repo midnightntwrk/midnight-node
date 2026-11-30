@@ -5,47 +5,43 @@
 //! ## Adding to the node
 //!
 //! All data sources defined in this crate require a Postgres connection pool [PgPool] to run
-//! queries, which should be shared between all data sources. For convenience, this crate provides
-//! a helper function [get_connection_from_env] that will create a connection pool based on
-//! configuration read from node environment.
+//! queries, which should be shared between all data sources.
 //!
 //! Each data source also accepts an optional Prometheus metrics client [McFollowerMetrics] for
 //! reporting metrics to the Substrate's Prometheus metrics service. This client can be obtained
 //! using the [register_metrics_warn_errors] function.
 //!
 //! In addition to these two common arguments, some data sources depend on [BlockDataSourceImpl]
-//! which provides basic queries about blocks, and additional configuration for their data cache
-//! size.
+//! which provides basic queries about blocks. It is created from a [DbSyncBlockDataSourceConfig]
+//! and the Cardano main chain epoch configuration.
 //!
 //! An example node code that creates the data sources can look like the following:
 //!
 //! ```rust
-//! # use std::error::Error;
 //! # use std::sync::Arc;
 //! use partner_chains_db_sync_data_sources::*;
+//! use sidechain_domain::mainchain_epoch::MainchainEpochConfig;
+//! use sqlx::PgPool;
 //!
-//! pub const CANDIDATES_FOR_EPOCH_CACHE_SIZE: usize = 64;
-//! pub const STAKE_CACHE_SIZE: usize = 100;
-//!
-//! async fn create_data_sources(
-//!     metrics_registry_opt: Option<&substrate_prometheus_endpoint::Registry>
-//! ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+//! fn create_data_sources(
+//!     pool: PgPool,
+//!     block_config: DbSyncBlockDataSourceConfig,
+//!     mc_epoch_config: &MainchainEpochConfig,
+//!     metrics_registry_opt: Option<&substrate_prometheus_endpoint::Registry>,
+//! ) {
 //!     let metrics = register_metrics_warn_errors(metrics_registry_opt);
-//!     let pool = get_connection_from_env().await?;
 //!
 //!     // Block data source is shared by others for cache reuse
-//!     let block = Arc::new(BlockDataSourceImpl::new_from_env(pool.clone()).await?);
+//!     let block = Arc::new(BlockDataSourceImpl::from_config_with_metrics(
+//!         pool,
+//!         block_config,
+//!         mc_epoch_config,
+//!         metrics.clone(),
+//!     ));
 //!
 //!     let sidechain_rpc = SidechainRpcDataSourceImpl::new(block.clone(), metrics.clone());
 //!
 //!     let mc_hash = Arc::new(McHashDataSourceImpl::new(block.clone(), metrics.clone()));
-//!
-//!     let authority_selection =
-//!         CandidatesDataSourceImpl::new(pool.clone(), metrics.clone())
-//!     	.await?
-//!     	.cached(CANDIDATES_FOR_EPOCH_CACHE_SIZE)?;
-//!
-//!     Ok(())
 //! }
 //! ```
 //!
@@ -70,36 +66,21 @@
 //! they must preserve the values described above. See [Db-Sync configuration docs] for more
 //! information.
 //!
-//! ## Custom Indexes
-//!
-//! In addition to indexes automatically created by Db-Sync itself, data sources in this crate
-//! require additional ones to be created for some of the queries to execute efficiently. These
-//! indexes are:
-//! - `idx_ma_tx_out_ident ON ma_tx_out(ident)`
-//! - `idx_tx_out_address ON tx_out USING hash (address)`
-//!
-//! The data sources in this crate automatically create these indexes when needed at node startup.
-//!
 //! [PgPool]: sqlx::PgPool
 //! [BlockDataSourceImpl]: crate::block::BlockDataSourceImpl
 //! [McFollowerMetrics]: crate::metrics::McFollowerMetrics
-//! [get_connection_from_env]: crate::data_sources::get_connection_from_env
+//! [DbSyncBlockDataSourceConfig]: crate::block::DbSyncBlockDataSourceConfig
 //! [register_metrics_warn_errors]: crate::metrics::register_metrics_warn_errors
 //! [Db-Sync configuration docs]: https://github.com/IntersectMBO/cardano-db-sync/blob/master/doc/configuration.md
 #![deny(missing_docs)]
 #![allow(rustdoc::private_intra_doc_links)]
 
-pub use crate::{
-	data_sources::{ConnectionConfig, PgPool, get_connection_from_env},
-	metrics::{McFollowerMetrics, register_metrics_warn_errors},
-};
+pub use crate::metrics::{McFollowerMetrics, register_metrics_warn_errors};
 
 #[cfg(feature = "block-source")]
 pub use crate::block::{BlockDataSourceImpl, DbSyncBlockDataSourceConfig};
 #[cfg(feature = "bridge")]
 pub use crate::bridge::{TokenBridgeDataSourceImpl, cache::CachedTokenBridgeDataSourceImpl};
-#[cfg(feature = "candidate-source")]
-pub use crate::candidates::CandidatesDataSourceImpl;
 #[cfg(feature = "mc-hash")]
 pub use crate::mc_hash::McHashDataSourceImpl;
 #[cfg(feature = "sidechain-rpc")]
@@ -107,8 +88,6 @@ pub use crate::sidechain_rpc::SidechainRpcDataSourceImpl;
 #[cfg(feature = "block-source")]
 pub use sidechain_mc_hash::StableBlockByHashResult;
 
-mod data_sources;
-mod db_datum;
 mod db_model;
 mod metrics;
 
@@ -116,8 +95,6 @@ mod metrics;
 mod block;
 #[cfg(feature = "bridge")]
 mod bridge;
-#[cfg(feature = "candidate-source")]
-mod candidates;
 #[cfg(feature = "mc-hash")]
 mod mc_hash;
 #[cfg(feature = "sidechain-rpc")]

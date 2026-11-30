@@ -281,21 +281,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ariadne-simulator"
-version = "1.8.1"
-dependencies = [
- "clap",
- "env_logger",
- "itertools 0.14.0",
- "log",
- "rand 0.10.4",
- "rand_chacha 0.10.0",
- "selection",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "ark-bls12-377"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2120,11 +2105,9 @@ dependencies = [
 name = "cli-commands"
 version = "1.8.1"
 dependencies = [
- "anyhow",
  "clap",
  "ed25519-zebra",
  "hex",
- "k256 0.13.4",
  "plutus",
  "plutus-datum-derive",
  "secp256k1 0.30.0",
@@ -9055,7 +9038,6 @@ dependencies = [
  "midnight-primitives-cnight-observation",
  "midnight-primitives-federated-authority-observation",
  "parity-scale-codec",
- "partner-chains-db-sync-data-sources",
  "partner-chains-plutus-data",
  "serde",
  "sidechain-domain",
@@ -11653,42 +11635,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7924d1d0ad836f665c9065e26d016c673ece3993f30d340068b16f282afc1156"
 
 [[package]]
-name = "partner-chains-data-sources-cli"
-version = "1.8.1"
-dependencies = [
- "authority-selection-inherents",
- "clap",
- "env_logger",
- "log",
- "partner-chains-db-sync-data-sources",
- "serde_json",
- "sidechain-domain",
- "sp-timestamp",
- "tokio",
-]
-
-[[package]]
 name = "partner-chains-db-sync-data-sources"
 version = "1.8.1"
 dependencies = [
  "async-trait",
- "authority-selection-inherents",
  "bigdecimal",
- "cardano-serialization-lib",
  "chrono",
  "db-sync-sqlx",
  "derive-new",
- "figment",
  "futures",
  "hex",
  "hex-literal 1.1.0",
- "itertools 0.14.0",
  "log",
- "lru 0.18.2",
  "pallet-sidechain-rpc",
  "partner-chains-plutus-data",
  "pretty_assertions",
- "serde",
  "sidechain-domain",
  "sidechain-mc-hash",
  "sp-partner-chains-bridge",
@@ -11699,7 +11660,6 @@ dependencies = [
  "thiserror 2.0.21",
  "time-source",
  "tokio",
- "tokio-test",
 ]
 
 [[package]]
@@ -19565,17 +19525,6 @@ dependencies = [
  "pin-project-lite",
  "tokio",
  "tokio-util",
-]
-
-[[package]]
-name = "tokio-test"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6d24790a10a7af737693a3e8f1d03faef7e6ca0cc99aae5066f533766de545"
-dependencies = [
- "futures-core",
- "tokio",
- "tokio-stream",
 ]
 
 [[package]]

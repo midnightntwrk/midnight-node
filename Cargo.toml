@@ -34,8 +34,6 @@ members = [
     "tests/e2e/macros",
     "relay",
     "docs",
-    "partner-chains/toolkit/committee-selection/selection-simulator",
-    "partner-chains/toolkit/data-sources/cli",
     "partner-chains/toolkit/consensus",
     "partner-chains/toolkit/consensus/primitives",
 ]
@@ -170,7 +168,7 @@ midnight-primitives-system-parameters = { path = "primitives/system-parameters",
 runtime-common = { path = "runtime/common", default-features = false }
 
 # Partnerchains dependencies
-partner-chains-db-sync-data-sources = { default-features = false, path = "partner-chains/toolkit/data-sources/db-sync", features = ["block-source", "candidate-source"] }
+partner-chains-db-sync-data-sources = { default-features = false, path = "partner-chains/toolkit/data-sources/db-sync" }
 partner-chains-mock-data-sources = { default-features = false, path = "partner-chains/toolkit/data-sources/mock" }
 partner-chains-plutus-data = { default-features = false, path = "partner-chains/toolkit/smart-contracts/plutus-data" }
 db-sync-sqlx = { default-features = false, path = "partner-chains/toolkit/utils/db-sync-sqlx" }
@@ -301,7 +299,6 @@ parity-scale-codec = { version = "3.7.5", default-features = false, features = [
 scale-info = { version = "2.11.1", default-features = false, features = ["derive"] }
 scale-info-derive = { version = "2.11.1", default-features = false }
 
-env_logger = "0.11.8"
 itertools = { default-features = false, version = "0.14.0", features = ["use_alloc", "use_std"] }
 
 jsonrpsee = { version = "0.24.11", features = ["client-core", "server", "macros"] }
