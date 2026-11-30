@@ -27,8 +27,10 @@ set -euo pipefail
 MARKER=/runtime-values/demo-stake-created
 NODE4=/pools/midnight-node-4/keys
 NODE5=/pools/midnight-node-5/keys
-ALICE_REWARD=a11ce00000000000000000000000000000000000000000000000000000000000
-LOCK_REWARD=c0c0c00000000000000000000000000000000000000000000000000000000000
+# The unshielded addresses of seeds 0x…a1 and 0x…c0 (toolkit show-address
+# --unshielded-user-address-untagged), so their rewards can be claimed.
+ALICE_REWARD=cf18e9ae9634e06bc661f615e18a9e1b2db35ef7d9a3b46b00b147a5008a30d1
+LOCK_REWARD=48f5b6e9efefdc9ccb330174ba5f07a142e1574dab3435788cc886a1fd5d2f98
 LOCK_CNIGHT_STARS=1000000000000
 
 if [ -f "$MARKER" ]; then

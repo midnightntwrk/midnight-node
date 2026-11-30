@@ -50,11 +50,14 @@
 //! A delegator without a single lock address for the pool is paid into escrow; an escrow
 //! release pays a credential's whole escrow to the one address its locks name.
 //!
+//! Settlement runs at the end of the block (see [`Pallet::settle_block`]), the draw at its start.
 //! A block's payments form one atomic chunk, identified by the epoch and the chunk's index in
 //! it. The ledger applies its credits and its treasury amount together, and if it refuses
 //! them, everything the block changed for settlement is rolled back and retried in a later
-//! block. The ledger operation that credits a reward address is not in the ledger yet (the
-//! MIP's Open Question 3): the runtime's [`RewardLedger`] stands in for it.
+//! block. The runtime's [`RewardLedger`] applies them with the ledger's `DistributeNight` of
+//! kind `Reward`, which moves STAR from `block_reward_pool` into each address's unclaimed rewards
+//! (what the MIP's Open Question 3 asks for), and `PayBlockRewardsToTreasury`. Holders withdraw
+//! with the ledger's `ClaimRewards` transaction.
 //!
 //! ## Finality
 //!
@@ -685,17 +688,24 @@ pub mod pallet {
 	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
 		fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
 			Self::record_block();
-			let steps = Self::settle();
 			// Placeholder until the pallet is benchmarked: the block's draw, and a few reads and
-			// writes per payee.
+			// writes per payee for the most `settle_block` may pay at the end of the block.
+			let steps = u64::from(T::MaxSettlementStepsPerBlock::get());
 			T::DbWeight::get().reads_writes(
-				u64::from(steps).saturating_mul(4).saturating_add(10),
-				u64::from(steps).saturating_mul(3).saturating_add(6),
+				steps.saturating_mul(4).saturating_add(10),
+				steps.saturating_mul(3).saturating_add(6),
 			)
 		}
 	}
 
 	impl<T: Config> Pallet<T> {
+		/// The block's share of settlement. The runtime calls it at the end of the block, once
+		/// the timestamp is set and before the ledger's post-block update, so the ledger applies
+		/// the chunk with the block's own `tblock`. Its weight is reserved by `on_initialize`.
+		pub fn settle_block() {
+			Self::settle();
+		}
+
 		/// Draws the reward of the block being executed and adds it to its epoch's totals.
 		fn record_block() {
 			let Some(author) = T::BlockAuthor::block_author() else {

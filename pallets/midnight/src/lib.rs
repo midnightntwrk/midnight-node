@@ -84,6 +84,18 @@ pub mod pallet {
 		}
 	}
 
+	/// Ledger work a runtime runs at the end of each block, after every extrinsic and before
+	/// the ledger's post-block update. Unlike `on_initialize`, it sees the block's own timestamp,
+	/// the `tblock` the toolkit replays system transactions with: a system transaction applied
+	/// before the timestamp inherent records the parent's time, in replay protection for one.
+	pub trait BeforePostBlockUpdate {
+		fn before_post_block_update();
+	}
+
+	impl BeforePostBlockUpdate for () {
+		fn before_post_block_update() {}
+	}
+
 	impl<T: Config> LedgerBlockContextProvider for Pallet<T> {
 		fn get_block_context() -> BlockContext {
 			let parent_hash = <frame_system::Pallet<T>>::parent_hash();
@@ -143,6 +155,10 @@ pub mod pallet {
 		/// `get_decoded_transaction` will materialize from a transaction.
 		#[pallet::constant]
 		type MaxDecodedTxItems: Get<u32>;
+
+		/// Runtime work that changes the ledger at the end of the block, before its post-block
+		/// update.
+		type BeforePostBlockUpdate: BeforePostBlockUpdate;
 	}
 
 	// The pallet's runtime storage items.
@@ -370,6 +386,8 @@ pub mod pallet {
 		}
 
 		fn on_finalize(_block: BlockNumberFor<T>) {
+			T::BeforePostBlockUpdate::before_post_block_update();
+
 			// Post Block Ledger Update
 			let state_key = StateKey::<T>::get();
 			let block_context = Self::get_block_context();
