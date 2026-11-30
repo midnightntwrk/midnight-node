@@ -18,6 +18,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use midnight_ledger_unsafe_helpers::{
 	IndexerClient, UnshieldedSignatureScheme, WalletSeed, WalletSyncState, ledger_8, ledger_9,
+	ledger_10,
 };
 use midnight_node_ledger_helpers::fork::raw_block_data::LedgerVersion;
 use subxt::utils::H256;
@@ -26,7 +27,7 @@ use super::builder::{WalletSchemes, builders::ledger_8::type_convert::convert_wa
 use super::source::{Source, create_file_wallet_cache};
 use crate::fetcher::{
 	fetch_storage::WalletStateCaching,
-	wallet_state_cache::{CachedWalletState, indexer_wallet_cache_key},
+	wallet_state_cache::{CachedWalletState, indexer_wallet_cache_key, seed_9},
 };
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -35,6 +36,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 pub enum IndexerLedgerContext {
 	Ledger8(Arc<ledger_8::IndexerContext<ledger_8::DefaultDB>>),
 	Ledger9(Arc<ledger_9::IndexerContext<ledger_9::DefaultDB>>),
+	Ledger10(Arc<ledger_10::IndexerContext<ledger_10::DefaultDB>>),
 }
 
 /// A context whose wallets are synced to the indexer's tip, plus the cache entries to persist.
@@ -56,7 +58,7 @@ impl SyncedIndexer {
 /// Pick the context matching the indexer chain's ledger generation and sync `seeds` to its tip,
 /// resuming each seed from the wallet cache where possible.
 ///
-/// The indexer carries both ledger generations and serves each chain in its own encodings, so the
+/// The indexer carries every ledger generation and serves each chain in its own encodings, so the
 /// generation is read off the chain rather than assumed.
 pub async fn sync_indexer(
 	source: &Source,
@@ -112,10 +114,28 @@ pub async fn sync_indexer(
 	let network = source.network.as_str();
 	let concurrency = source.indexer_concurrency;
 	let (context, mut synced) = match ledger_version {
-		LedgerVersion::Ledger9 => {
-			let ctx = ledger_9::IndexerContext::with_client(client.clone(), network, concurrency)
+		LedgerVersion::Ledger10 => {
+			let ctx = ledger_10::IndexerContext::with_client(client.clone(), network, concurrency)
 				.with_fast_sync(!source.no_fast_sync);
 			let synced = ctx.init_wallets(seeds, &resume).await?;
+			(IndexerLedgerContext::Ledger10(Arc::new(ctx)), synced)
+		},
+		LedgerVersion::Ledger9 => {
+			// `WalletSeed` is a per-generation type; the replay path converts the same way.
+			let seeds_v9: Vec<_> = seeds.iter().map(seed_9).collect();
+			let resume_v9 = seeds
+				.iter()
+				.zip(&seeds_v9)
+				.filter_map(|(seed, seed_v9)| Some((seed_v9.clone(), resume.get(seed)?.clone())))
+				.collect();
+			let ctx = ledger_9::IndexerContext::with_client(client.clone(), network, concurrency)
+				.with_fast_sync(!source.no_fast_sync);
+			let synced_v9 = ctx.init_wallets(&seeds_v9, &resume_v9).await?;
+			let synced = seeds
+				.iter()
+				.zip(&seeds_v9)
+				.filter_map(|(seed, seed_v9)| Some((seed.clone(), synced_v9.get(seed_v9)?.clone())))
+				.collect();
 			(IndexerLedgerContext::Ledger9(Arc::new(ctx)), synced)
 		},
 		LedgerVersion::Ledger8 => {
