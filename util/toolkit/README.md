@@ -183,6 +183,8 @@ midnight-node-toolkit show-wallet \
 
 `show-wallet` and `generate-txs` support this path, except `generate-txs send`, which forwards source blocks that the indexer path does not have. The node is still used to submit transactions (`--dest-url`). Only the Schnorr NIGHT identity is supported; an `ecdsa:` seed needs the block-replay path.
 
+Synced wallet state is cached in `--ledger-state-db` (`MN_LEDGER_CACHE_DB`) as per-seed stream cursors, separate from the replay path's entries, so a repeat run only syncs what is new since the last one. An empty `MN_LEDGER_CACHE_DB` or `--fetch-cache inmemory` disables it. See [Indexer Backend](docs/architecture.md#indexer-backend) for how the path fits into the toolkit.
+
 | Option | Environment variable | Purpose |
 | --- | --- | --- |
 | `--indexer-url` | `MN_INDEXER_URL` | Indexer base URL. Selects the indexer path. |
