@@ -8428,10 +8428,12 @@ dependencies = [
  "log",
  "midnight-base-crypto",
  "midnight-ledger",
+ "midnight-ledger-v10",
  "midnight-ledger-v9",
  "midnight-node-ledger-helpers",
  "midnight-serialize",
  "midnight-storage 3.0.0",
+ "midnight-storage 4.0.0",
  "midnight-transient-crypto 2.2.0",
  "midnight-zkir 3.2.1",
  "rand 0.8.8",
@@ -8444,6 +8446,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.29.0",
  "v8-to-v9-state-translation",
+ "v9-to-v10-state-translation",
 ]
 
 [[package]]
