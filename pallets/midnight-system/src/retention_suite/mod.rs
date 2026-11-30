@@ -13,7 +13,7 @@
 
 //! Property tests for keeping intra-block ledger states alive. The properties, and every test of
 //! them, are in [`properties`]. The rest is harness: histories of runtime calls, run through the
-//! mock runtime against a real world and a model world, and what each call did.
+//! mock runtime in a real world, then replayed in a model world, and what each call did.
 
 mod properties;
 mod world;
@@ -355,12 +355,12 @@ impl Exec {
 	}
 
 	/// The keys of the states this execution's extensions hold.
-	fn held<const W: u8>(&mut self) -> Vec<Vec<u8>> {
+	fn held(&mut self) -> Vec<Vec<u8>> {
 		let mut ext = self.ext.ext();
 		let mut ext: &mut dyn Externalities = &mut ext;
 		if self.onchain {
 			let held = ext.extension::<LedgerStatesExt>().expect("registered at the start");
-			held.iter().map(|state| suite::held_key::<W>(&**state)).collect()
+			held.iter().map(|state| suite::held_key(&**state)).collect()
 		} else {
 			let held = ext.extension::<LedgerEphemeralExt>().expect("registered at the start");
 			held.iter().map(|(key, _)| key.clone()).collect()
@@ -368,9 +368,10 @@ impl Exec {
 	}
 }
 
-/// A storage and the executions running against it. The model (`W = 1`) also keeps every state
+/// The suite storage and the executions running against it. The model also keeps every state
 /// it produces, persisted, forever.
-struct World<const W: u8> {
+struct World {
+	model: bool,
 	disk: midnight_node_ledger::ledger_9::suite::arena_storage::DefaultDB,
 	tips: Vec<Vec<u8>>,
 	execs: BTreeMap<usize, Exec>,
@@ -379,13 +380,14 @@ struct World<const W: u8> {
 	onchain_parents: Vec<Vec<u8>>,
 }
 
-impl<const W: u8> World<W> {
-	fn new() -> Self {
+impl World {
+	fn new(model: bool) -> Self {
 		// Cached `VerifiedTransaction`s hold nodes of the storage `reset` drops.
 		suite::clear_tx_validation_caches();
-		let disk = world::reset::<W>();
-		let genesis = suite::genesis::<W>(UndeployedNetwork.genesis_state());
+		let disk = world::reset();
+		let genesis = suite::genesis(UndeployedNetwork.genesis_state());
 		Self {
+			model,
 			disk,
 			tips: vec![genesis],
 			execs: BTreeMap::new(),
@@ -397,7 +399,7 @@ impl<const W: u8> World<W> {
 	fn holds(&mut self, except: usize) -> bool {
 		self.execs
 			.iter_mut()
-			.any(|(id, e)| *id != except && e.onchain && !e.held::<W>().is_empty())
+			.any(|(id, e)| *id != except && e.onchain && !e.held().is_empty())
 	}
 
 	/// Starts `exec` on `parent`, with the extensions `node/src/extensions.rs` registers.
@@ -405,7 +407,7 @@ impl<const W: u8> World<W> {
 		let mut ext = mock::new_test_ext();
 		ext.register_extension(LedgerStatesExt::default());
 		ext.register_extension(LedgerEphemeralExt::default());
-		ext.register_extension(SuiteStorageExt::from(W));
+		ext.register_extension(SuiteStorageExt);
 		if onchain {
 			ext.register_extension(LedgerOnchainExt::default());
 		}
@@ -461,7 +463,7 @@ impl<const W: u8> World<W> {
 			},
 			Call::Inherent { txs, .. } => {
 				let e = self.execs.get_mut(&exec).expect("a running execution");
-				let held = e.held::<W>().len();
+				let held = e.held().len();
 				let result = e.ext.execute_with(|| {
 					with_storage_layer(|| {
 						txs.iter().try_for_each(|tx| {
@@ -474,7 +476,7 @@ impl<const W: u8> World<W> {
 				});
 				if result.is_err() {
 					see(Class::Error(Entry::Inherent));
-					if e.held::<W>().len() > held {
+					if e.held().len() > held {
 						see(Class::RollbackAfterApply);
 					}
 				}
@@ -544,17 +546,17 @@ impl<const W: u8> World<W> {
 	/// Records the keys `exec` produced and holds. The model persists each new one.
 	fn observe(&mut self, exec: usize, classes: &mut Classes) {
 		let e = self.execs.get_mut(&exec).expect("a running execution");
-		let (onchain, state_key, held) = (e.onchain, e.state_key(), e.held::<W>());
+		let (onchain, state_key, held) = (e.onchain, e.state_key(), e.held());
 		if held.len() != held.iter().collect::<HashSet<_>>().len() {
 			classes.insert(Class::HeldTwice);
 		}
 		for key in held.iter().chain([&state_key]) {
-			if self.produced.insert((key.clone(), onchain)) && W == 1 {
-				suite::persist::<W>(key, onchain);
+			if self.produced.insert((key.clone(), onchain)) && self.model {
+				suite::persist(key, onchain);
 			}
 		}
 		let others = self.execs.iter_mut().filter(|(id, e)| **id != exec && e.onchain != onchain);
-		let others: HashSet<_> = others.flat_map(|(_, e)| e.held::<W>()).collect();
+		let others: HashSet<_> = others.flat_map(|(_, e)| e.held()).collect();
 		if held.iter().any(|key| others.contains(key)) {
 			classes.insert(Class::SameKeyOnAndOffChain);
 		}
@@ -569,7 +571,7 @@ impl<const W: u8> World<W> {
 			live.push((e.state_key(), e.onchain));
 			if held {
 				let onchain = e.onchain;
-				live.extend(e.held::<W>().into_iter().map(|key| (key, onchain)));
+				live.extend(e.held().into_iter().map(|key| (key, onchain)));
 			}
 		}
 		live
@@ -580,9 +582,9 @@ impl<const W: u8> World<W> {
 		let live = self.live(false).into_iter().map(|(key, onchain)| {
 			let (root, mut found) = (suite::root(&key), HashSet::new());
 			let resolves = if onchain {
-				world::walk::<SuiteDb<W>>(&root, &mut found)
+				world::walk::<SuiteDb>(&root, &mut found)
 			} else {
-				world::walk::<EphemeralDb<SuiteDb<W>>>(&root, &mut found)
+				world::walk::<EphemeralDb<SuiteDb>>(&root, &mut found)
 			};
 			(key, resolves)
 		});
@@ -591,7 +593,7 @@ impl<const W: u8> World<W> {
 
 	/// The arena's root counts, and how many times each tip was produced.
 	fn roots_and_tips(&self) -> (HashMap<Hash, u32>, HashMap<Hash, u32>) {
-		let roots = default_storage::<SuiteDb<W>>().with_backend(|backend| backend.get_roots());
+		let roots = default_storage::<SuiteDb>().with_backend(|backend| backend.get_roots());
 		let mut tips = HashMap::new();
 		for tip in &self.tips {
 			*tips.entry(suite::root(tip).hash().clone()).or_default() += 1;
@@ -614,23 +616,23 @@ impl<const W: u8> World<W> {
 		let onchain_live = roots(&mut live.iter().filter(|(_, o)| *o).map(|(key, _)| key));
 		// The off-chain storage reads through the shared one, so every live key reaches nodes there.
 		let all_live = roots(&mut live.iter().map(|(key, _)| key));
-		let mut leftover = world::leftover::<SuiteDb<W>>(&onchain_live, &onchain);
-		leftover.extend(world::leftover::<EphemeralDb<SuiteDb<W>>>(&all_live, &offchain));
+		let mut leftover = world::leftover::<SuiteDb>(&onchain_live, &onchain);
+		leftover.extend(world::leftover::<EphemeralDb<SuiteDb>>(&all_live, &offchain));
 		leftover
 	}
 }
 
-/// Runs `history` in the real world and the model, checking P1 after every call, P4 after every
-/// `finalize_block`, and P5 per call. Records the cases it meets into `classes`.
+/// Runs `history` in the real world, checking P1 after every call and P4 after every
+/// `finalize_block`, then replays it in the model, checking P5 per call. Records the cases the
+/// real world meets into `classes`.
 pub fn check_history(history: &History, classes: &mut Classes) -> Result<(), TestCaseError> {
 	properties::history_is_well_formed(history)?;
 	let _lock = world::lock();
-	let mut real = World::<0>::new();
-	let mut model = World::<1>::new();
+	let mut real = World::new(false);
+	let mut outcomes = Vec::with_capacity(history.len());
 	for (i, call) in history.iter().enumerate() {
 		let step = (i, call);
-		let outcome = real.call(call, classes);
-		properties::same_results(step, &outcome, &model.call(call, &mut Classes::new()))?;
+		outcomes.push(real.call(call, classes));
 		properties::live_keys_resolve(step, &real.live_keys())?;
 		let (roots, tips) = real.roots_and_tips();
 		properties::roots_are_tips(step, &roots, &tips)?;
@@ -638,6 +640,12 @@ pub fn check_history(history: &History, classes: &mut Classes) -> Result<(), Tes
 			properties::released_states_gone(step, &real.released())?;
 			properties::disk_reachable_from_roots(step, &world::unreachable(&real.disk))?;
 		}
+	}
+	// Every execution has ended, so the real world holds nothing the model's reset drops.
+	drop(real);
+	let mut model = World::new(true);
+	for (i, (call, outcome)) in history.iter().zip(&outcomes).enumerate() {
+		properties::same_results((i, call), outcome, &model.call(call, &mut Classes::new()))?;
 	}
 	Ok(())
 }

@@ -11,8 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A ledger storage that tests choose per execution, so two worlds can run side by side in one
-//! process. Host functions use it in place of the node's ParityDb when [`SuiteStorageExt`] is
+//! An in-memory ledger storage that tests choose per execution, so they can inspect what reached
+//! the disk. Host functions use it in place of the node's ParityDb when [`SuiteStorageExt`] is
 //! registered.
 
 use crate::ledger_9::ledger_storage_local::{
@@ -27,19 +27,19 @@ type Hash = ArenaHash<<DefaultDB as DB>::Hasher>;
 type Object = OnDiskObject<<DefaultDB as DB>::Hasher>;
 
 sp_externalities::decl_extension! {
-	/// Makes the ledger host functions use `SuiteDb<W>`'s storage.
-	pub struct SuiteStorageExt(u8);
+	/// Makes the ledger host functions use `SuiteDb`'s storage.
+	pub struct SuiteStorageExt;
 }
 
-/// An in-memory database. Each `W` is its own `DB` type, so it gets its own process-wide
-/// storage. `DefaultDB`'s clones share their contents, so a clone of the inner database reads
-/// what the storage wrote.
+/// An in-memory database. Its own `DB` type, so it gets its own process-wide storage.
+/// `DefaultDB`'s clones share their contents, so a clone of the inner database reads what the
+/// storage wrote.
 #[derive(Debug, Default)]
-pub struct SuiteDb<const W: u8>(pub DefaultDB);
+pub struct SuiteDb(pub DefaultDB);
 
-impl<const W: u8> DummyArbitrary for SuiteDb<W> {}
+impl DummyArbitrary for SuiteDb {}
 
-impl<const W: u8> DB for SuiteDb<W> {
+impl DB for SuiteDb {
 	type Hasher = <DefaultDB as DB>::Hasher;
 	type ScanResumeHandle = <DefaultDB as DB>::ScanResumeHandle;
 

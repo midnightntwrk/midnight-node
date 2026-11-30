@@ -189,7 +189,8 @@ pub fn disk_reachable_from_roots(step: Step, unreachable: &[Hash]) -> Result<(),
 /// what it returns against a store that keeps every state forever, with the execution's
 /// `StateKey` after it.
 ///
-/// The model is the same runtime in a storage of its own, which persists every produced state.
+/// The model is the same runtime and storage, replaying the history after the real world has
+/// run it, persisting every produced state.
 /// A state the real world released too early shows up as an error, and a key serialized in
 /// another form as different bytes.
 pub fn same_results(step: Step, real: &Outcome, model: &Outcome) -> Result<(), TestCaseError> {

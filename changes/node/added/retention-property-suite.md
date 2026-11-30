@@ -11,9 +11,9 @@ live keys resolve and that the only GC roots are tips. After each `finalize_bloc
 that released states are gone and that the disk holds only what the roots reach. Every call
 is also compared, byte for byte, against a model world that never releases a state.
 
-The two worlds run side by side through a new, non-default `suite-storage` feature of
-`midnight-node-ledger`, which lets a test choose the ledger host functions' storage per
-execution. The node binary does not build it.
+Both worlds run on an in-memory ledger storage, one after the other, through a new,
+non-default `suite-storage` feature of `midnight-node-ledger`, which lets a test choose the
+ledger host functions' storage per execution. The node binary does not build it.
 
 The properties and every test of them are in
 `pallets/midnight-system/src/retention_suite/properties.rs`. Longer histories run nightly
