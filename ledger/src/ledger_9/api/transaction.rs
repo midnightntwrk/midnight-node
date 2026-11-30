@@ -474,7 +474,6 @@ mod tests {
 	};
 	use ledger_storage_local::DefaultDB;
 	use midnight_ledger_unsafe_helpers::ledger_9::extract_tx_with_context;
-	use midnight_node_res::networks::{MidnightNetwork, UndeployedNetwork};
 	use midnight_serialize_local::tagged_deserialize;
 
 	const DEPLOY: &[u8] = midnight_node_res::undeployed::transactions::DEPLOY_TX;
@@ -483,7 +482,9 @@ mod tests {
 	fn prepare_ledger() -> Ledger<DefaultDB> {
 		sp_tracing::try_init_simple();
 
-		let genesis = UndeployedNetwork.genesis_state();
+		// A ledger 9 state of the undeployed network: the live genesis is the latest ledger's.
+		let genesis: &[u8] =
+			include_bytes!("../../../test-data/genesis_state_undeployed_node_2_1_0_rc_4.raw");
 
 		let ledger = tagged_deserialize::<LedgerState<DefaultDB>>(genesis);
 		assert!(ledger.is_ok(), "Can't deserialize ledger from genesis: {}", ledger.unwrap_err());

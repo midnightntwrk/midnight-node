@@ -383,7 +383,7 @@ mod tests {
 
 	/// Ledger-state versions whose `StateKey` contract is pinned by tests: zero end-of-block
 	/// `block_fullness` and a golden block-0 `StateKey` shared with midnight-indexer.
-	const STATE_KEY_CONTRACT_VERSIONS: &[u32] = &[13, 18];
+	const STATE_KEY_CONTRACT_VERSIONS: &[u32] = &[13, 18, 19];
 
 	/// midnight-indexer validates every block by recomputing `StateKey`, so a new ledger-state
 	/// version must not become `latest` without that contract pinned for it.
@@ -400,7 +400,7 @@ mod tests {
 		assert!(
 			STATE_KEY_CONTRACT_VERSIONS.contains(&version),
 			"ledger-state[v{version}] has no pinned StateKey contract: add a golden block-0 StateKey \
-			 test (like `ledger_9::storage::tests`), the end-of-block fullness tests and the \
+			 test (like `ledger_10::storage::tests`), the end-of-block fullness tests and the \
 			 `is_block_start`/`block_start_state_key` dispatch arms, add the same vector to \
 			 midnight-indexer's `node_state_key_matches_node_at_genesis`, then list v{version} here"
 		);

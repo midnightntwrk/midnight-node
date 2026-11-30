@@ -1889,7 +1889,7 @@ mod tests {
 
 	/// The undeployed genesis `StateKey` (see `storage.rs`) with its last hash byte changed:
 	/// well-formed, but naming a root that was never stored.
-	const ABSENT_ROOT_STATE_KEY: &str = "6d69646e696768743a73746f726167652d6b6579286c65646765722d73746174655b7631385d293a0067100cb9fcfc392a863e7b22751c6baf4602e96deef27c4e5339205586ab4400";
+	const ABSENT_ROOT_STATE_KEY: &str = "6d69646e696768743a73746f726167652d6b6579286c65646765722d73746174655b7631395d293a00eb6bb79394e369e8575fa08e641c1357ada6bd8aed1d5085d70ffeddfc5ff500";
 
 	/// A node whose ledger DB lost the root its block state names must get an error back, not
 	/// a host panic on first deref that wedges block authoring.

@@ -224,13 +224,13 @@ pub fn init_storage_paritydb_unified<
 mod tests {
 	use super::get_root;
 
-	/// Genesis ledger state of a local "undeployed" chain run by node 2.1.0-rc.4.
+	/// Genesis ledger state of a local "undeployed" chain run by a node on ledger
+	/// 10.1.0.0-rc.0.
 	const UNDEPLOYED_GENESIS: &[u8] =
-		include_bytes!("../../test-data/genesis_state_undeployed_node_2_1_0_rc_4.raw");
+		include_bytes!("../../test-data/genesis_state_undeployed_ledger_10_1_0_0_rc_0.raw");
 
-	/// `StateKey` that node 2.1.0-rc.4 stored at block 0 of that chain. The indexer pins the same
-	/// pair, so the two sides cannot drift apart unnoticed.
-	const UNDEPLOYED_GENESIS_STATE_KEY: &str = "6d69646e696768743a73746f726167652d6b6579286c65646765722d73746174655b7631385d293a0067100cb9fcfc392a863e7b22751c6baf4602e96deef27c4e5339205586ab44c3";
+	/// `StateKey` that node stored at block 0 of that chain, read back over RPC.
+	const UNDEPLOYED_GENESIS_STATE_KEY: &str = "6d69646e696768743a73746f726167652d6b6579286c65646765722d73746174655b7631395d293a00eb6bb79394e369e8575fa08e641c1357ada6bd8aed1d5085d70ffeddfc5ff565";
 
 	#[test]
 	fn get_root_reproduces_the_genesis_state_key() {
