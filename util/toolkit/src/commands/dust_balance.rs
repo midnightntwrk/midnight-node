@@ -483,7 +483,7 @@ mod tests {
 					 got {ctx_tblock}",
 				);
 			},
-			ForkAwareLedgerContext::Ledger8(_) => {
+			ForkAwareLedgerContext::Ledger8(_) | ForkAwareLedgerContext::Ledger9(_) => {
 				panic!("post-fork context should be on Ledger10 after replay")
 			},
 		}
