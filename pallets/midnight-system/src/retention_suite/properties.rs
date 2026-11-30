@@ -72,7 +72,7 @@ use super::{
 	Call, Class, Classes, Entry, History, Outcome, Step, check_history, history, world::Hash,
 };
 use proptest::{prelude::*, strategy::ValueTree, test_runner::TestRunner};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // --- Properties ---
 
@@ -108,7 +108,7 @@ pub fn roots_are_tips(
 /// `finalize_block`. Which tip an `Index` picks is settled when the history runs.
 pub fn well_formed(history: &History) -> Result<(), String> {
 	let mut live = BTreeMap::new();
-	let mut ended = std::collections::BTreeSet::new();
+	let mut ended = BTreeSet::new();
 	for (i, call) in history.iter().enumerate() {
 		let id = call.exec();
 		let fail = |why: &str| Err(format!("call {i}, {call:?}: {why}"));
@@ -123,7 +123,7 @@ pub fn well_formed(history: &History) -> Result<(), String> {
 			return fail("the execution is not running");
 		};
 		match call {
-			Call::Start { .. } => {},
+			Call::Start { .. } => unreachable!("a start continues above"),
 			_ if *finalized && !matches!(call, Call::End { .. }) => {
 				return fail("after finalize_block");
 			},
@@ -144,6 +144,7 @@ pub fn well_formed(history: &History) -> Result<(), String> {
 		None => Ok(()),
 	}
 }
+
 /// P2, the test only produces histories the node can run (test-code check). Checked by
 /// [`shrinks_stay_well_formed`], over samples from both generators and their shrinks.
 ///

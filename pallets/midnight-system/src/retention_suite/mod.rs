@@ -22,7 +22,10 @@ use crate::mock::{self, AllPalletsWithSystem, MidnightSystem, RuntimeCall, Test}
 use frame_support::storage::with_storage_layer;
 use midnight_node_ledger::{
 	ephemeral::EphemeralDb,
-	ledger_9::suite::{self, arena_storage::storage::default_storage},
+	ledger_9::suite::{
+		self,
+		arena_storage::{DefaultDB, storage::default_storage},
+	},
 	suite_storage::{SuiteDb, SuiteStorageExt},
 	types::active_ledger_bridge as LedgerApi,
 };
@@ -372,7 +375,7 @@ impl Exec {
 /// it produces, persisted, forever.
 struct World {
 	model: bool,
-	disk: midnight_node_ledger::ledger_9::suite::arena_storage::DefaultDB,
+	disk: DefaultDB,
 	tips: Vec<Vec<u8>>,
 	execs: BTreeMap<usize, Exec>,
 	/// Every key a call produced, and whether on-chain.
