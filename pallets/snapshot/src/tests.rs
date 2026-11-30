@@ -568,20 +568,21 @@ mod selection {
 	}
 
 	#[test]
-	fn selection_takes_the_newest_ready_snapshot_until_its_own_is_ready() {
+	fn selection_takes_only_its_own_snapshot() {
 		new_test_ext().execute_with(|| {
 			ready(12);
 			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(11)), None, "none that old");
 			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(12)), Some(McEpochNumber(12)));
 			assert_eq!(
-				Snapshot::selection_snapshot(McEpochNumber(14)),
-				Some(McEpochNumber(12)),
-				"13 and 14 are not ready yet"
+				Snapshot::selection_snapshot(McEpochNumber(13)),
+				None,
+				"13 is not ready, and 12 does not stand in for it"
 			);
+			assert_eq!(Snapshot::selection_stake(McEpochNumber(13)), None);
 
 			ready(13);
 			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(12)), Some(McEpochNumber(12)));
-			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(14)), Some(McEpochNumber(13)));
+			assert_eq!(Snapshot::selection_snapshot(McEpochNumber(13)), Some(McEpochNumber(13)));
 		});
 	}
 
@@ -735,14 +736,31 @@ mod pruning {
 	use super::*;
 	use crate::{
 		DelegatorAddresses, Escrow, LockPools, OwnerAddresses, PoolCnight, PoolLockStake,
-		PoolStakes, PruneQueue, RowsPools, SnapshotCnightWeight, SnapshotLocks, StakeRows,
+		PoolStakes, PruneNext, RowsPools, SnapshotCnightWeight, SnapshotLocks, StakeRows,
 		StakeRowsChunks,
 	};
 
-	// Exercises the removal, queued directly: which snapshot gets queued, and when, is a
-	// placeholder until settlement exists.
+	/// Snapshot `snapshot`, complete: one pool without delegators, its lock pass done.
+	fn complete(snapshot: u32) {
+		set_registrations(Some(snapshot), &[1]);
+		set_locks(snapshot, &[]);
+		assert_ok!(apply(headers(snapshot, &[1])));
+		run_lock_pass();
+	}
+
+	fn pruned_through(snapshot: u32) -> bool {
+		PruneNext::<Test>::get().is_some_and(|next| next.0 > snapshot)
+	}
+
+	fn blocks(n: u32) {
+		for _ in 0..n {
+			System::set_block_number(System::block_number() + 1);
+			Snapshot::on_initialize(System::block_number());
+		}
+	}
+
 	#[test]
-	fn a_queued_snapshot_is_removed_entry_by_entry_and_escrow_stays() {
+	fn a_settled_snapshot_is_removed_entry_by_entry_and_escrow_stays() {
 		new_test_ext().execute_with(|| {
 			set_registrations(Some(12), &[1, 2]);
 			set_owned_locks(12, &[(1, 0x11, 5, 2, 0xa0), (2, 0x12, 7, 3, 0xb0)]);
@@ -756,16 +774,13 @@ mod pruning {
 			Snapshot::credit_escrow(StakeCredential::Key([4; 28]), 9);
 			assert!(Snapshot::is_ready(McEpochNumber(12)));
 
-			Snapshot::schedule_prune(McEpochNumber(12));
+			blocks(30);
+			assert!(Snapshot::is_ready(McEpochNumber(12)), "nothing is removed before settlement");
+
+			Snapshot::prune_through(McEpochNumber(12));
 			assert!(!Snapshot::is_ready(McEpochNumber(12)), "selection no longer takes it");
-			for _ in 0..30 {
-				if PruneQueue::<Test>::get().is_empty() {
-					break;
-				}
-				System::set_block_number(System::block_number() + 1);
-				Snapshot::on_initialize(System::block_number());
-			}
-			assert!(PruneQueue::<Test>::get().is_empty(), "pruning did not finish");
+			blocks(30);
+			assert!(pruned_through(12), "pruning did not finish");
 
 			let s = McEpochNumber(12);
 			assert_eq!(PoolStakes::<Test>::iter_prefix(s).count(), 0);
@@ -787,6 +802,56 @@ mod pruning {
 			System::assert_has_event(crate::Event::SnapshotPruned { snapshot: s }.into());
 		});
 	}
+
+	#[test]
+	fn a_snapshot_still_being_built_waits_until_it_is_complete() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			set_owned_locks(12, &[(1, 0x11, 5, 2, 0xa0)]);
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header_with(1, 2)],
+			}));
+			assert_ok!(apply_rows(page(12, vec![row(1, 1)])));
+			run_lock_pass();
+			assert!(Snapshot::is_ready(McEpochNumber(12)), "ready, though its rows are not all in");
+
+			Snapshot::prune_through(McEpochNumber(12));
+			blocks(10);
+			assert!(!pruned_through(12), "its rows are still coming in");
+			assert!(PoolStakes::<Test>::get(McEpochNumber(12), pool(1)).is_some());
+
+			assert_ok!(apply_rows(page(12, vec![row(1, 2)])));
+			blocks(30);
+			assert!(pruned_through(12));
+		});
+	}
+
+	#[test]
+	fn settling_an_epoch_removes_every_snapshot_up_to_it_in_order() {
+		new_test_ext().execute_with(|| {
+			complete(12);
+			complete(13);
+			complete(14);
+			blocks(10);
+
+			Snapshot::prune_through(McEpochNumber(13));
+			blocks(60);
+			assert!(pruned_through(13));
+			assert_eq!(PruneNext::<Test>::get(), Some(McEpochNumber(14)));
+			assert!(Snapshot::is_ready(McEpochNumber(14)), "a later snapshot stays");
+			let pruned: Vec<_> = System::events()
+				.into_iter()
+				.filter_map(|r| match r.event {
+					RuntimeEvent::Snapshot(crate::Event::SnapshotPruned { snapshot }) => {
+						Some(snapshot.0)
+					},
+					_ => None,
+				})
+				.collect();
+			assert_eq!(pruned, vec![12, 13]);
+		});
+	}
 }
 
 mod pruning_locks_and_registrations {
@@ -798,7 +863,6 @@ mod pruning_locks_and_registrations {
 		Snapshot::on_initialize(System::block_number());
 	}
 
-	// Queued directly, as in `pruning`: the trigger is a placeholder.
 	#[test]
 	fn a_pruned_snapshot_s_spent_locks_are_pruned_until_none_is_left() {
 		new_test_ext().execute_with(|| {
@@ -808,7 +872,7 @@ mod pruning_locks_and_registrations {
 			// MaxPrunedPerBlock is 2: a full call, then a short one that finishes.
 			set_spent_locks_to_prune(&[2, 1]);
 
-			Snapshot::schedule_prune(McEpochNumber(12));
+			Snapshot::prune_through(McEpochNumber(12));
 			for _ in 0..20 {
 				block();
 			}
@@ -825,7 +889,7 @@ mod pruning_locks_and_registrations {
 			assert_ok!(apply(headers(12, &[1])));
 			set_inactive_registrations_to_prune(&[2, 2, 0]);
 
-			Snapshot::schedule_prune(McEpochNumber(12));
+			Snapshot::prune_through(McEpochNumber(12));
 			for _ in 0..20 {
 				block();
 			}

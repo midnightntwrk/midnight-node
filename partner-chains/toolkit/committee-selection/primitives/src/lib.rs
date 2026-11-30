@@ -22,12 +22,9 @@ pub const MC_EPOCH_API_VERSION: u32 = 3;
 pub struct SelectionInherentData<AuthoritySelectionInputs> {
 	/// Inputs of the committee selection
 	pub inputs: AuthoritySelectionInputs,
-	/// Cardano epoch `E` the committee is selected for: the one holding the first slot of its
-	/// Midnight epoch, whose stake snapshot (built from the data of `E − 2`) the inputs carry
+	/// Cardano epoch `E` the committee is selected for: the one the selecting block's slot is
+	/// in, whose stake snapshot (built from the data of `E − 2`) the inputs carry
 	pub mc_epoch: McEpochNumber,
-	/// The stake snapshot the inputs' registered candidates come from: `E`'s, or an earlier one
-	/// while `E`'s is not ready; [None] when none was, and there are no registered candidates
-	pub snapshot: Option<McEpochNumber>,
 }
 
 #[derive(Debug, Encode, PartialEq, Eq)]
@@ -78,12 +75,6 @@ pub enum InherentError {
 	)]
 	/// The inherent data does not decode as [SelectionInherentData].
 	UndecodableSelectionInherentData,
-	#[cfg_attr(
-		feature = "std",
-		error("The committee in the block points to stake snapshot {0:?}, expected {1:?}")
-	)]
-	/// The stake snapshot the committee in the block points to differs from the computed one.
-	InvalidSnapshot(Option<McEpochNumber>, Option<McEpochNumber>),
 }
 
 impl IsFatalError for InherentError {

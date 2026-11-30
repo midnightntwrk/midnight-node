@@ -31,9 +31,7 @@ pub use {
 };
 #[cfg(feature = "std")]
 pub use {
-	authority_selection_inputs::{
-		AuthoritySelectionDataSource, RegisteredCandidates, RegisteredCandidatesSource,
-	},
+	authority_selection_inputs::{AuthoritySelectionDataSource, RegisteredCandidatesSource},
 	filter_invalid_candidates::CandidateValidationApi,
 };
 

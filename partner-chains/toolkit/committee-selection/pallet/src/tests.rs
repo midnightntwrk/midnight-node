@@ -97,7 +97,6 @@ mod inherent_tests {
 				for_epoch_number: pallet::QueuedCommittee::<Test>::get().epoch + 1,
 				selection_inputs_hash,
 				mc_epoch: MOCK_MC_EPOCH,
-				snapshot: Some(MOCK_MC_EPOCH),
 			};
 			assert!(
 				<SessionCommitteeManagement as ProvideInherent>::check_inherent(
@@ -150,13 +149,11 @@ mod inherent_tests {
 				committee: ids_and_keys_fn(&[CHARLIE, DAVE]),
 				epoch: 42,
 				mc_epoch: None,
-				snapshot: None,
 			});
 			pallet::NextCommittee::<Test>::put(CommitteeInfo {
 				committee: ids_and_keys_fn(&[ALICE, BOB]),
 				epoch: 43,
 				mc_epoch: None,
-				snapshot: None,
 			});
 			let (inherent_data_from_which_committee_cannot_be_selected, selection_inputs_hash) =
 				create_inherent_data(&[]);
@@ -165,7 +162,6 @@ mod inherent_tests {
 				for_epoch_number: 43,
 				selection_inputs_hash,
 				mc_epoch: MOCK_MC_EPOCH,
-				snapshot: Some(MOCK_MC_EPOCH),
 			};
 			assert_ok!(<SessionCommitteeManagement as ProvideInherent>::check_inherent(
 				&set_call,
@@ -189,7 +185,6 @@ mod inherent_tests {
 				for_epoch_number: 43,
 				selection_inputs_hash,
 				mc_epoch: MOCK_MC_EPOCH,
-				snapshot: Some(MOCK_MC_EPOCH),
 			};
 			// Should be Ok, because check_inherent should use CurrentCommittee value.
 			assert_ok!(<SessionCommitteeManagement as ProvideInherent>::check_inherent(
@@ -212,7 +207,6 @@ mod inherent_tests {
 				for_epoch_number: 43,
 				selection_inputs_hash: selection_inputs_hash.clone(),
 				mc_epoch: MOCK_MC_EPOCH,
-				snapshot: Some(MOCK_MC_EPOCH),
 			};
 
 			let expected_err =
@@ -243,7 +237,6 @@ mod inherent_tests {
 				for_epoch_number: 43,
 				selection_inputs_hash: incorrect_selection_inputs_hash.clone(),
 				mc_epoch: MOCK_MC_EPOCH,
-				snapshot: Some(MOCK_MC_EPOCH),
 			};
 
 			let expected_err = InherentError::InvalidValidatorsHashMismatch(
@@ -606,88 +599,6 @@ mod mc_epoch {
 		});
 	}
 
-	fn data_with_snapshot(validators: &[MockValidator], snapshot: Option<u32>) -> InherentData {
-		create_inherent_data_with_source(
-			validators,
-			McEpochNumber(501),
-			snapshot.map(McEpochNumber),
-		)
-		.0
-	}
-
-	fn call_snapshot(call: &pallet::Call<Test>) -> Option<McEpochNumber> {
-		let pallet::Call::set { snapshot, .. } = call else { panic!("expected a set call") };
-		*snapshot
-	}
-
-	#[test]
-	fn a_selected_committee_records_the_snapshot_its_candidates_came_from() {
-		// Snapshot 501 was not ready, so the candidates came from 499's; or none was.
-		for snapshot in [Some(499), None] {
-			new_test_ext().execute_with(|| {
-				initialize_first_committee();
-				let data = data_with_snapshot(&[ALICE], snapshot);
-				let call = SessionCommitteeManagement::create_inherent(&data).unwrap();
-				assert_eq!(call_snapshot(&call), snapshot.map(McEpochNumber));
-				assert_ok!(SessionCommitteeManagement::check_inherent(&call, &data));
-				assert_ok!(call.dispatch_bypass_filter(RuntimeOrigin::none()));
-
-				let next = pallet::NextCommittee::<Test>::get().unwrap();
-				assert_eq!(next.mc_epoch, Some(McEpochNumber(501)));
-				assert_eq!(next.snapshot, snapshot.map(McEpochNumber));
-
-				increment_epoch();
-				rotate_committee();
-				increment_epoch();
-				rotate_committee();
-				assert_eq!(
-					pallet::CurrentCommittee::<Test>::get().snapshot,
-					snapshot.map(McEpochNumber)
-				);
-			});
-		}
-	}
-
-	#[test]
-	fn a_kept_committee_keeps_the_snapshot_of_its_members() {
-		new_test_ext().execute_with(|| {
-			initialize_first_committee();
-			pallet::QueuedCommittee::<Test>::mutate(|queued| {
-				queued.mc_epoch = Some(McEpochNumber(499));
-				queued.snapshot = Some(McEpochNumber(498));
-			});
-			SELECT_EMPTY_COMMITTEE.with(|flag| flag.set(true));
-
-			let data = data_with_snapshot(&[], Some(501));
-			let call = SessionCommitteeManagement::create_inherent(&data).unwrap();
-			assert_eq!(call_mc_epoch(&call), McEpochNumber(499));
-			assert_eq!(call_snapshot(&call), Some(McEpochNumber(498)));
-			assert_ok!(SessionCommitteeManagement::check_inherent(&call, &data));
-		});
-	}
-
-	#[test]
-	fn a_block_pointing_to_another_snapshot_than_the_verifier_computes_is_rejected() {
-		new_test_ext().execute_with(|| {
-			initialize_first_committee();
-			let call = SessionCommitteeManagement::create_inherent(&data_with_snapshot(
-				&[ALICE],
-				Some(501),
-			))
-			.unwrap();
-			assert_eq!(
-				SessionCommitteeManagement::check_inherent(
-					&call,
-					&data_with_snapshot(&[ALICE], Some(499))
-				),
-				Err(InherentError::InvalidSnapshot(
-					Some(McEpochNumber(501)),
-					Some(McEpochNumber(499))
-				))
-			);
-		});
-	}
-
 	#[test]
 	#[should_panic(expected = "the node predates runtime API version 3")]
 	fn inputs_without_the_cardano_epoch_cannot_select_a_committee() {
@@ -746,7 +657,6 @@ mod mc_epoch {
 				epoch,
 				committee: ids_and_keys_fn(members),
 				mc_epoch: None,
-				snapshot: None,
 			};
 			let encoded = |info: CommitteeInfo<_, _, _>| info.encode();
 			assert_eq!(

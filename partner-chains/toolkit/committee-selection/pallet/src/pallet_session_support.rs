@@ -198,7 +198,6 @@ mod tests {
 				epoch: queued_committee_epoch,
 				committee: queued_committee,
 				mc_epoch: None,
-				snapshot: None,
 			});
 			CurrentEpoch::<Test>::set(queued_committee_epoch + 2);
 			assert!(!Manager::should_end_session(IRRELEVANT));
@@ -206,7 +205,6 @@ mod tests {
 				epoch: next_committee_epoch,
 				committee: next_committee,
 				mc_epoch: None,
-				snapshot: None,
 			});
 			assert!(Manager::should_end_session(IRRELEVANT));
 		});

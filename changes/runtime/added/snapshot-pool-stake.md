@@ -58,8 +58,8 @@ of the credential's locks in a snapshot name (`SnapshotApi::escrow_release_addre
 
 Ready for selection: a snapshot is ready once its headers are in and its lock pass is
 done. `SnapshotApi::selection_candidates(E)` returns the registered candidates committee
-selection takes for Cardano epoch `E`: those of snapshot `E` once it is ready, or of the
-newest earlier ready snapshot until then, leaving out pools retired on Cardano and pools
+selection takes for Cardano epoch `E`, the epoch of the selecting block's slot: those of snapshot
+`E`, or none while it is not ready, leaving out pools retired on Cardano and pools
 whose virtual stake is 0 (rule 24). Each comes with its keys from that snapshot's
 registration point and its virtual stake saturated to `u64`, selection's stake type.
 
@@ -69,8 +69,9 @@ and `SnapshotApi::stake_rows`, the locks by `SnapshotApi::snapshot_locks`, the w
 node what is due. Committee selection takes its registered candidates from `selection_candidates`, read from
 the parent block's state, weighted by virtual stake; no node reads candidates' stake from its
 own db-sync any more, and the db-sync query that did is removed. The snapshot record's
-`snapshot_id` is not computed yet. Pruning is a placeholder for settlement: when snapshot `X`
-is ready, snapshot `X - 5` stops being selectable and is removed a bounded number of entries per
-block; escrow balances stay. Once a snapshot is removed, the NIGHT staking pallet's spent locks
+`snapshot_id` is not computed yet. Pruning follows settlement: once the rewards of Cardano
+epoch `E` are settled (`pallet-rewards`), every snapshot up to `E` stops being selectable and is
+removed, oldest first and only once complete, a bounded number of entries per block; escrow
+balances stay. Once a snapshot is removed, the NIGHT staking pallet's spent locks
 and the registrations pallet's inactive registrations that no remaining snapshot reads are
 removed too, a bounded number per block. Weights are placeholders until the pallet is benchmarked.

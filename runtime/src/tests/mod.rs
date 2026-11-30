@@ -259,7 +259,6 @@ mod runtime_api_views {
 			epoch: ScEpochNumber(epoch),
 			committee: BoundedVec::truncate_from(members.iter().map(member).collect()),
 			mc_epoch: None,
-			snapshot: None,
 		}
 	}
 
@@ -584,7 +583,6 @@ pub fn set_committee_through_inherent_data(expected_authorities: &[TestKeys]) ->
 			&sp_session_validator_management::SelectionInherentData {
 				inputs: inherent_data_struct.data.unwrap(),
 				mc_epoch: crate::mock::MOCK_MC_EPOCH,
-				snapshot: Some(crate::mock::MOCK_MC_EPOCH),
 			},
 		)
 		.expect("Setting inherent data should not fail");

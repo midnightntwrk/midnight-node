@@ -14,9 +14,7 @@
 //! Candidate Registrations Inherent Data Provider
 
 use crate::CandidateRegistrationsDataSource;
-use authority_selection_inherents::{
-	RegisteredCandidate, RegisteredCandidates, RegisteredCandidatesSource,
-};
+use authority_selection_inherents::{RegisteredCandidate, RegisteredCandidatesSource};
 use midnight_primitives_candidate_registrations::{
 	CandidateRegistrationsApi, INHERENT_IDENTIFIER, InherentError, RegistrationsObservation,
 };
@@ -105,7 +103,7 @@ impl sp_inherents::InherentDataProvider for CandidateRegistrationsInherentDataPr
 
 /// Reads the registered candidates selection takes for a Cardano epoch.
 type SelectionSource<'a> = Box<
-	dyn Fn(McEpochNumber) -> Result<RegisteredCandidates, Box<dyn Error + Send + Sync>>
+	dyn Fn(McEpochNumber) -> Result<Vec<RegisteredCandidate>, Box<dyn Error + Send + Sync>>
 		+ Send
 		+ Sync
 		+ 'a,
@@ -135,37 +133,23 @@ impl<'a> RegisteredCandidatesForSelection<'a> {
 		let has_api = client.runtime_api().has_api::<dyn SnapshotApi<Block>>(parent_hash)?;
 		Ok(Self::from_fn(move |for_epoch| {
 			if !has_api {
-				return Ok(RegisteredCandidates::default());
+				return Ok(Vec::new());
 			}
 			let first_time_for_epoch = first_time_for_epoch(for_epoch);
 			match client.runtime_api().selection_candidates(parent_hash, for_epoch)? {
 				Some(selection) => {
-					if selection.snapshot != for_epoch && first_time_for_epoch {
-						log::info!(
-							"The stake snapshot of Cardano epoch {for_epoch} is not ready; \
-							 selecting from snapshot {} instead.",
-							selection.snapshot
-						);
-					}
-					Ok(RegisteredCandidates {
-						snapshot: Some(selection.snapshot),
-						candidates: selection
-							.candidates
-							.into_iter()
-							.map(registered_candidate)
-							.collect(),
-					})
+					Ok(selection.candidates.into_iter().map(registered_candidate).collect())
 				},
 				// Every node reads the same parent state, so they agree on no registered
 				// candidates.
 				None => {
 					if first_time_for_epoch {
 						log::warn!(
-							"No stake snapshot is ready for Cardano epoch {for_epoch} or earlier. \
+							"The stake snapshot of Cardano epoch {for_epoch} is not ready. \
 							 Selecting no registered candidates."
 						);
 					}
-					Ok(RegisteredCandidates::default())
+					Ok(Vec::new())
 				},
 			}
 		}))
@@ -173,7 +157,9 @@ impl<'a> RegisteredCandidatesForSelection<'a> {
 
 	/// Candidates read by `candidates`.
 	pub fn from_fn(
-		candidates: impl Fn(McEpochNumber) -> Result<RegisteredCandidates, Box<dyn Error + Send + Sync>>
+		candidates: impl Fn(
+			McEpochNumber,
+		) -> Result<Vec<RegisteredCandidate>, Box<dyn Error + Send + Sync>>
 		+ Send
 		+ Sync
 		+ 'a,
@@ -212,7 +198,7 @@ impl RegisteredCandidatesSource for RegisteredCandidatesForSelection<'_> {
 	async fn get_registered_candidates(
 		&self,
 		for_epoch: McEpochNumber,
-	) -> Result<RegisteredCandidates, Box<dyn Error + Send + Sync>> {
+	) -> Result<Vec<RegisteredCandidate>, Box<dyn Error + Send + Sync>> {
 		(self.candidates)(for_epoch)
 	}
 }
@@ -252,14 +238,10 @@ mod tests {
 		let read_for = std::sync::Mutex::new(Vec::new());
 		let source = RegisteredCandidatesForSelection::from_fn(|for_epoch| {
 			read_for.lock().unwrap().push(for_epoch);
-			Ok(RegisteredCandidates {
-				snapshot: Some(McEpochNumber(6)),
-				candidates: vec![registered_candidate(candidate(1, 10))],
-			})
+			Ok(vec![registered_candidate(candidate(1, 10))])
 		});
-		let selected = source.get_registered_candidates(McEpochNumber(7)).await.unwrap();
-		assert_eq!(selected.candidates.len(), 1);
-		assert_eq!(selected.snapshot, Some(McEpochNumber(6)));
+		let candidates = source.get_registered_candidates(McEpochNumber(7)).await.unwrap();
+		assert_eq!(candidates.len(), 1);
 		assert_eq!(*read_for.lock().unwrap(), vec![McEpochNumber(7)]);
 	}
 }

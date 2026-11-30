@@ -69,12 +69,6 @@ pub const DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK: u32 = 1_000;
 /// Default bound on the storage entries pruning removes per block.
 pub const DEFAULT_MAX_PRUNED_PER_BLOCK: u32 = 2_000;
 
-/// How many snapshots older than the newest ready one pruning removes, for now: when snapshot
-/// `X` is ready, snapshot `X - 5` is pruned.
-// TODO: prune a snapshot once its payouts are settled, not at a fixed distance. Until
-// settlement exists, this keeps the snapshots a rewards calculation could still need.
-pub const PRUNE_SNAPSHOT_DISTANCE: u32 = 5;
-
 /// Default bound on a certificate's owners. The ledger sets none; this one is far above
 /// what pools declare.
 pub const DEFAULT_MAX_OWNERS_PER_POOL: u32 = 64;
@@ -279,8 +273,7 @@ pub struct SelectionCandidate {
 /// The registered candidates committee selection takes for a Cardano epoch.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct SelectionCandidates {
-	/// The snapshot they come from: the epoch's own, or the newest earlier one that is
-	/// ready when the epoch's is not.
+	/// The snapshot they come from: the epoch's own.
 	pub snapshot: McEpochNumber,
 	/// The candidates with a virtual stake above 0, ascending by pool.
 	pub candidates: Vec<SelectionCandidate>,
@@ -410,9 +403,7 @@ decl_runtime_apis! {
 		) -> Option<Vec<SnapshotLock>>;
 
 		/// The registered candidates committee selection takes for Cardano epoch
-		/// `for_mc_epoch` (MIP rule 24): those of its snapshot once that is ready, or of the
-		/// newest earlier ready snapshot until then. `None` while no snapshot that old or
-		/// older is ready.
+		/// `for_mc_epoch` (MIP rule 24): those of its snapshot, `None` while that is not ready.
 		fn selection_candidates(for_mc_epoch: McEpochNumber) -> Option<SelectionCandidates>;
 
 		/// The ADA delegators of `pool_id` in `snapshot` and where each one's share goes, and

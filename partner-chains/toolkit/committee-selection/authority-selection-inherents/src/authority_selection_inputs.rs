@@ -37,22 +37,11 @@ pub struct RegisteredCandidate {
 #[async_trait::async_trait]
 pub trait RegisteredCandidatesSource {
 	/// Returns the registered candidates, weighted by the stake effective for the given
-	/// main chain epoch, with the stake snapshot they come from.
+	/// main chain epoch.
 	async fn get_registered_candidates(
 		&self,
 		for_epoch: McEpochNumber,
-	) -> Result<RegisteredCandidates, Box<dyn std::error::Error + Send + Sync>>;
-}
-
-/// The registered candidates of a selection and where they come from.
-#[cfg(feature = "std")]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RegisteredCandidates {
-	/// The stake snapshot they come from: the selected epoch's, or an earlier one while that
-	/// is not ready; `None` when none is, and there are no candidates.
-	pub snapshot: Option<McEpochNumber>,
-	/// The candidates.
-	pub candidates: Vec<RegisteredCandidate>,
+	) -> Result<Vec<RegisteredCandidate>, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 #[cfg(feature = "std")]
@@ -141,7 +130,7 @@ impl AuthoritySelectionInputs {
 		registered_candidates_source: &(dyn RegisteredCandidatesSource + Send + Sync),
 		for_epoch: McEpochNumber,
 		scripts: sp_session_validator_management::MainChainScripts,
-	) -> Result<(Self, Option<McEpochNumber>), AuthoritySelectionInputsCreationError> {
+	) -> Result<Self, AuthoritySelectionInputsCreationError> {
 		let ariadne_parameters_response = candidate_data_source
 			.get_ariadne_parameters(
 				for_epoch,
@@ -173,15 +162,12 @@ impl AuthoritySelectionInputs {
 			Some(permissioned_candidates) => permissioned_candidates,
 		};
 
-		let RegisteredCandidates { snapshot, candidates: registered_candidates } =
-			registered_candidates_source
-				.get_registered_candidates(for_epoch)
-				.await
-				.map_err(|err| {
-					AuthoritySelectionInputsCreationError::GetRegisteredCandidatesQuery(
-						for_epoch, err,
-					)
-				})?;
+		let registered_candidates = registered_candidates_source
+			.get_registered_candidates(for_epoch)
+			.await
+			.map_err(|err| {
+				AuthoritySelectionInputsCreationError::GetRegisteredCandidatesQuery(for_epoch, err)
+			})?;
 		let epoch_nonce = candidate_data_source
 			.get_epoch_nonce(for_epoch)
 			.await
@@ -190,9 +176,6 @@ impl AuthoritySelectionInputs {
 			})?
 			.ok_or(AuthoritySelectionInputsCreationError::EpochNonceNotFound(for_epoch))?;
 
-		Ok((
-			Self { d_parameter, permissioned_candidates, registered_candidates, epoch_nonce },
-			snapshot,
-		))
+		Ok(Self { d_parameter, permissioned_candidates, registered_candidates, epoch_nonce })
 	}
 }

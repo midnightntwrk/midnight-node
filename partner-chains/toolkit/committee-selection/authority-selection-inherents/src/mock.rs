@@ -80,8 +80,8 @@ impl AuthoritySelectionDataSource for MockAuthoritySelectionDataSource {
 	}
 }
 
-/// Mock implementing [RegisteredCandidatesSource]: the same candidates for every epoch, from
-/// the snapshot of the epoch asked for, and the epochs it was asked for.
+/// Mock implementing [RegisteredCandidatesSource]: the same candidates for every epoch, and
+/// the epochs it was asked for.
 #[derive(Default)]
 pub struct MockRegisteredCandidatesSource {
 	/// Candidates returned for every epoch.
@@ -102,8 +102,8 @@ impl RegisteredCandidatesSource for MockRegisteredCandidatesSource {
 	async fn get_registered_candidates(
 		&self,
 		for_epoch: McEpochNumber,
-	) -> Result<RegisteredCandidates, Box<dyn std::error::Error + Send + Sync>> {
+	) -> Result<Vec<RegisteredCandidate>, Box<dyn std::error::Error + Send + Sync>> {
 		self.requested_epochs.lock().unwrap().push(for_epoch);
-		Ok(RegisteredCandidates { snapshot: Some(for_epoch), candidates: self.candidates.clone() })
+		Ok(self.candidates.clone())
 	}
 }

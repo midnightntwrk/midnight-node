@@ -25,12 +25,16 @@
 //!
 //! Each block's reward is not calculated here yet (the MIP's Per-block reward calculation).
 //! Whatever calculates it reports the producing pool's part and the treasury's with
-//! [`Pallet::note_block_reward`], which adds them to the Cardano epoch's totals. The first
-//! report of a later Cardano epoch closes the epoch before it, and queues it for settlement.
+//! [`Pallet::note_block_reward`], which adds them to the totals of the Cardano epoch the
+//! producing committee was selected for (its `mc_epoch`), whichever Cardano epoch the block's
+//! own slot is in. Committees produce in the order they were selected, so the first report of a
+//! later Cardano epoch closes the epoch before it, and queues it for settlement. Every block
+//! reports, an ineligible author's with zero rewards: an epoch closes, is settled, and has its
+//! snapshots pruned only once a later one has a report.
 //!
 //! ## Split
 //!
-//! A closed epoch is split pool by pool with the snapshot its committees were selected from:
+//! A closed epoch `E` is split pool by pool with snapshot `E`, which selected its committees:
 //! the operator takes the fixed cost, then the margin of the rest, and what remains is shared
 //! in proportion to stake among the pool's pledge, its ADA delegators and its locks, the
 //! floors' remainder going to the operator. The operator is paid first, so the split sums
@@ -93,7 +97,8 @@ pub struct SplitTerms {
 
 /// The stake snapshot, as the split and settlement read it.
 pub trait RewardsSnapshot {
-	/// The snapshot the committees of Cardano epoch `epoch` were selected from.
+	/// The snapshot the committees of Cardano epoch `epoch` were selected from: `epoch`'s own,
+	/// `None` when it was not ready and they had no registered members.
 	fn selection_snapshot(epoch: McEpochNumber) -> Option<McEpochNumber>;
 	/// The terms of `pool` in `snapshot`; `None` when it is not a registered candidate there.
 	fn split_terms(snapshot: McEpochNumber, pool: MainchainKeyHash) -> Option<SplitTerms>;
@@ -126,6 +131,10 @@ pub trait RewardsSnapshot {
 		snapshot: McEpochNumber,
 		credential: StakeCredential,
 	) -> Option<([u8; 32], u128)>;
+	/// Whether `snapshot`'s rows and lock pass are both in: the split reads them.
+	fn complete(snapshot: McEpochNumber) -> bool;
+	/// Every Cardano epoch up to `epoch` is settled, so nothing reads their snapshots any more.
+	fn settled(epoch: McEpochNumber);
 }
 
 /// The settlement gate: released NIGHT available to settle, `L - S`.
@@ -565,10 +574,19 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type OpenEpoch<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
-	/// Closed epochs awaiting settlement, oldest first; the head is the one being settled.
+	/// Closed epochs awaiting settlement, by their place in the queue: from [`QueueHead`], the
+	/// one being settled, to [`QueueTail`], exclusive. Unbounded: an epoch whose settlement
+	/// waits for released NIGHT holds up the later ones, and none of them is ever dropped.
 	#[pallet::storage]
-	pub type ClosedEpochs<T: Config> =
-		StorageValue<_, BoundedVec<McEpochNumber, ConstU32<16>>, ValueQuery>;
+	pub type ClosedEpochs<T: Config> = StorageMap<_, Twox64Concat, u64, McEpochNumber, OptionQuery>;
+
+	/// The place in [`ClosedEpochs`] of the epoch being settled.
+	#[pallet::storage]
+	pub type QueueHead<T: Config> = StorageValue<_, u64, ValueQuery>;
+
+	/// The place in [`ClosedEpochs`] the next closed epoch takes.
+	#[pallet::storage]
+	pub type QueueTail<T: Config> = StorageValue<_, u64, ValueQuery>;
 
 	/// Each pool's split per Cardano epoch, once its payees are summed.
 	#[pallet::storage]
@@ -587,7 +605,7 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type ChunkCount<T: Config> = StorageMap<_, Twox64Concat, McEpochNumber, u32, ValueQuery>;
 
-	/// Where the settlement of the head of [`ClosedEpochs`] stands.
+	/// Where the settlement of the epoch at [`QueueHead`] stands.
 	#[pallet::storage]
 	pub type SettlementCursor<T: Config> = StorageValue<_, Cursor, OptionQuery>;
 
@@ -605,8 +623,9 @@ pub mod pallet {
 
 	impl<T: Config> Pallet<T> {
 		/// Adds a block's reward to Cardano epoch `epoch`'s totals: `producer` STAR to
-		/// `pool`'s, `treasury` STAR to the treasury's. A report for a later epoch than the
-		/// open one closes it and queues it for settlement.
+		/// `pool`'s, `treasury` STAR to the treasury's. `epoch` is the producing committee's
+		/// `mc_epoch`. A report for a later epoch than the open one closes it and queues it for
+		/// settlement.
 		// TODO: the MIP splits an epoch once its last block is finalized; this closes it at the
 		// first block reward of a later epoch, which fork choice can still roll back.
 		pub fn note_block_reward(
@@ -641,15 +660,16 @@ pub mod pallet {
 		}
 
 		fn close(epoch: McEpochNumber) {
-			ClosedEpochs::<T>::mutate(|queue| {
-				if queue.try_push(epoch).is_err() {
-					log::error!(
-						target: "rewards",
-						"The settlement queue is full; Cardano epoch {} is not settled.",
-						epoch.0,
-					);
-				}
-			});
+			let tail = QueueTail::<T>::get();
+			ClosedEpochs::<T>::insert(tail, epoch);
+			QueueTail::<T>::put(tail.saturating_add(1));
+		}
+
+		/// The closed epochs awaiting settlement, oldest first.
+		pub fn closed_epochs() -> Vec<McEpochNumber> {
+			(QueueHead::<T>::get()..QueueTail::<T>::get())
+				.filter_map(ClosedEpochs::<T>::get)
+				.collect()
 		}
 
 		/// One block's share of settlement; returns how many steps it took.
@@ -732,7 +752,7 @@ pub mod pallet {
 
 		/// Starts the settlement of the oldest closed epoch, if any.
 		fn start() -> Option<Cursor> {
-			let epoch = *ClosedEpochs::<T>::get().first()?;
+			let epoch = ClosedEpochs::<T>::get(QueueHead::<T>::get())?;
 			let snapshot = T::Snapshot::selection_snapshot(epoch);
 			let phase = match (snapshot, Self::next_pool(epoch, None)) {
 				(Some(_), Some(pool)) => {
@@ -744,12 +764,12 @@ pub mod pallet {
 		}
 
 		fn finish(epoch: McEpochNumber) {
-			ClosedEpochs::<T>::mutate(|queue| {
-				queue.remove(0);
-			});
+			let head = QueueHead::<T>::get();
+			ClosedEpochs::<T>::remove(head);
+			QueueHead::<T>::put(head.saturating_add(1));
 			SettlementCursor::<T>::kill();
-			// TODO: this is where pruning of the epoch's snapshot should be triggered, in place of
-			// the snapshot pallet's fixed distance.
+			// Nothing reads the snapshots of this epoch and earlier ones any more.
+			T::Snapshot::settled(epoch);
 			Self::deposit_event(Event::<T>::EpochSettled { epoch });
 		}
 
@@ -836,6 +856,10 @@ pub mod pallet {
 			else {
 				return Flow::Continue;
 			};
+			// The rows of a large snapshot can still be coming in when its epoch closes.
+			if !T::Snapshot::complete(snapshot) {
+				return Flow::Wait;
+			}
 			let epoch = cursor.epoch;
 			let producer_total = PoolRewards::<T>::get(epoch, pool);
 			let Some(terms) = T::Snapshot::split_terms(snapshot, pool) else {
