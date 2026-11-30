@@ -30,7 +30,7 @@ use midnight_node_toolkit::{
 	},
 	toolkit_js::{CircuitArgs, DeployArgs, RelativePath, ToolkitJs},
 	tx_generator::{
-		builder::{Builder, CustomContractArgs, FUNDING_SEED},
+		builder::{Builder, CustomContractArgs},
 		destination::Destination,
 		source::{FetchCacheConfig, Source},
 	},
@@ -142,7 +142,12 @@ impl ContractSession<'_> {
 		let out = self.read(private_state, call).await;
 		let tx = self
 			.helper
-			.send_intent(&out.intent, &self.compiled_dir, FUNDING_SEED, Some(&out.zswap_state))
+			.send_intent(
+				&out.intent,
+				&self.compiled_dir,
+				&self.helper.funding_seed,
+				Some(&out.zswap_state),
+			)
 			.await
 			.unwrap_or_else(|e| panic!("send {circuit} intent failed: {e}"));
 		for secret in secrets {
@@ -158,6 +163,8 @@ impl ContractSession<'_> {
 
 pub struct ToolkitTestHelper {
 	node_ws: String,
+	/// Pays fees and supplies coins for every transaction the helper builds.
+	pub funding_seed: String,
 	toolkit_js_path: PathBuf,
 	contracts_dir: PathBuf,
 	network: String,
@@ -193,6 +200,12 @@ fn default_source() -> Source {
 		fetch_cache: FetchCacheConfig::InMemory,
 		ledger_state_db: String::new(),
 		replay_checkpoint_interval: 0,
+		indexer_url: None,
+		network: "undeployed".to_string(),
+		indexer_concurrency:
+			midnight_ledger_unsafe_helpers::indexer_client::DEFAULT_WALLET_SYNC_CONCURRENCY,
+		no_fast_sync: false,
+		blockfrost_project_id: None,
 	}
 }
 
@@ -209,10 +222,11 @@ fn compile_cache_key(source: &str, compactc_version: &str) -> String {
 }
 
 impl ToolkitTestHelper {
-	pub fn new(node_ws: &str) -> Self {
+	pub fn new(node_ws: &str, funding_seed: &str) -> Self {
 		let base = manifest_dir();
 		Self {
 			node_ws: node_ws.to_string(),
+			funding_seed: funding_seed.to_string(),
 			toolkit_js_path: std::env::var("TOOLKIT_JS_PATH")
 				.map(PathBuf::from)
 				.unwrap_or_else(|_| base.join(TOOLKIT_JS_RELATIVE_PATH)),
@@ -269,15 +283,19 @@ impl ToolkitTestHelper {
 
 			// COMPACT_HOME wins in run-compactc, so its compiler must match the version
 			// the tests select the toolkit package and cache key for — otherwise we would
-			// silently compile with the wrong compiler. `compactc --version` reports the
-			// bare semver (no tree-hash suffix), so compare against major.minor.patch.
+			// silently compile with the wrong compiler. `compactc --version` leads with the
+			// bare semver (0.35.0+ appends a commit and date), so compare its first word.
 			let expected = format!(
 				"{}.{}.{}",
 				compactc_version.major, compactc_version.minor, compactc_version.patch
 			);
 			match std::process::Command::new(&compactc).arg("--version").output() {
 				Ok(out) if out.status.success() => {
-					let got = String::from_utf8_lossy(&out.stdout).trim().to_string();
+					let got = String::from_utf8_lossy(&out.stdout)
+						.split_whitespace()
+						.next()
+						.unwrap_or_default()
+						.to_string();
 					if got != expected {
 						eprintln!(
 							"Skipping contract integration tests: COMPACT_HOME compactc is {got}, \
@@ -330,6 +348,10 @@ impl ToolkitTestHelper {
 		Source {
 			src_url: Some(self.node_ws.clone()),
 			fetch_concurrency: DEFAULT_FETCH_CONCURRENCY,
+			// Dust-warp stamps DUST spends with wall-clock time while proving against the
+			// finalized state; any DUST change in a not-yet-finalized block (another test's
+			// fee) then fails the spend with InvalidDustSpendProof.
+			dust_warp: false,
 			..default_source()
 		}
 	}
@@ -499,7 +521,7 @@ impl ToolkitTestHelper {
 
 	/// Compiles, configures, and deploys a test contract.
 	pub async fn deploy_contract(&self, spec: ContractSpec<'_>) -> (ContractSession<'_>, PathBuf) {
-		let coin_public = self.show_address_coin_public(FUNDING_SEED);
+		let coin_public = self.show_address_coin_public(&self.funding_seed);
 
 		let source = self.load_contract_file(&format!("{}/{}.compact", spec.dir, spec.source));
 		let compiled_dir = self
@@ -518,7 +540,7 @@ impl ToolkitTestHelper {
 			.await
 			.unwrap_or_else(|e| panic!("generate {} deploy intent failed: {e}", spec.dir));
 		let deploy_tx = self
-			.send_intent(&deploy.intent, &compiled_dir, FUNDING_SEED, None)
+			.send_intent(&deploy.intent, &compiled_dir, &self.funding_seed, None)
 			.await
 			.unwrap_or_else(|e| panic!("send {} deploy intent failed: {e}", spec.dir));
 		for secret in spec.secrets {
@@ -561,14 +583,13 @@ impl ToolkitTestHelper {
 
 		let args = GenerateIntentArgs {
 			js_command: JsCommand::Circuit(CircuitCommandArgs {
-				source: self.source_from_url(),
+				source: Source { network: self.network.clone(), ..self.source_from_url() },
 				wallet_seed: None,
 				toolkit_js: self.toolkit_js(),
 				circuit_call: CircuitArgs {
 					config: RelativePath(config_file.to_path_buf()),
 					contract_address: cli_parsers::contract_address_decode(contract_address)
 						.expect("invalid contract address"),
-					network: self.network.clone(),
 					coin_public: cli_parsers::coin_public_decode(coin_public)
 						.expect("invalid coin public key"),
 					input_onchain_state: RelativePath(onchain_state.to_path_buf()),

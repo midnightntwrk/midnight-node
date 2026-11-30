@@ -306,8 +306,8 @@ pre-configured genesis file (private testnet, no public connectivity).
 
 Once Cardano is synced, Ogmios and DB-Sync connect and begin syncing.
 
-`pc-contracts-cli` inserts D parameter values and registers Midnight Node keys
-with Cardano.
+The `contract-compiler` job compiles and deploys the Aiken governance contracts
+to Cardano.
 
 Once Postgres is populated, Midnight nodes begin block production after 2 main
 chain epochs.
@@ -368,7 +368,7 @@ The same shadowing applies to the node's own config: `default_cfg()` reads
 `missing field <key>` for a key the current default.toml has dropped.
 `configurations/legacy-node-cfg.env` supplies those keys as environment variables (a config
 source of their own), and is wired into every service that runs the node binary. It is a no-op
-for images built from the checkout — build-spec output is byte-identical with and without it.
+for images built from the checkout — the exported chain spec is byte-identical with and without it.
 Across `node-0.22.1` … `node-2.1.0` only `node-1.0.2` needs any (`tblock_correction_offset`,
 `tblock_correction_disable_after`); add a key there if an older image reports one missing.
 
@@ -382,6 +382,30 @@ commands skip it.
 
 With `-p withindexer`, the indexer stack (`postgres-indexer`, `nats`, `chain-indexer`,
 `wallet-indexer`, `indexer-api`) starts alongside the Cardano services.
+
+#### Faucet
+
+`-p withfaucet` (`npm run run:local-env-with-faucet`) adds the
+[faucet](https://github.com/midnightntwrk/midnight-faucet-api), dispensing from the
+`0x..01` wallet that `init-mnight-faucet` funds (see below). It starts the indexer stack
+too, plus `proof-server` (`:6300`), `faucet-postgres` and `faucet` (`:5300` API + UI,
+`:9696` metrics). Images come from `FAUCET_IMAGE` and `PROOF_SERVER_IMAGE` in
+`.env.default`; override them like any other image.
+
+- **UI:** <http://localhost:5300/?isTesting=true>. `isTesting` swaps in Cloudflare's
+  always-pass Turnstile test key; the browser still needs internet access to load it.
+- **Scripted drop:**
+
+  ```bash
+  curl -s localhost:5300/v1/drips -H 'X-API-Key: local-env' -H 'Content-Type: application/json' \
+    -d '{"recipientAddress":"mn_addr_local1…","network":"midnight_local","token":"tNIGHT"}'
+  ```
+
+  The key defaults to `local-env`; set `FAUCET_THIRD_PARTY_API_KEY` to change it.
+
+- **Older faucet images:** v1.2.1 and earlier never drip on a fresh chain; drips stay
+  `PENDING` ([midnight-wallet#924](https://github.com/midnightntwrk/midnight-wallet/issues/924)).
+  Don't override `FAUCET_IMAGE` with one of them.
 
 #### cNIGHT bridge funding
 

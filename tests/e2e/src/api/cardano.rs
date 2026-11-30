@@ -1081,6 +1081,8 @@ impl CardanoClient {
         collateral_utxo: &OgmiosUtxo,
     ) -> Result<SubmitTransactionResponse, OgmiosClientError> {
         let policy_id = config::cnight_token_policy_id();
+        let asset_name_hex = config::cnight_token_asset_name_hex();
+        let cnight_unit = config::cnight_token_unit();
         let minting_script = config::cnight_token_cbor_double_encoding();
         let payment_addr = self.address_as_bech32();
 
@@ -1110,7 +1112,7 @@ impl CardanoClient {
 
         let assets = vec![
             Asset::new_from_str("lovelace", "1500000"),
-            Asset::new_from_str(&policy_id, amount.to_string().as_str()),
+            Asset::new_from_str(&cnight_unit, amount.to_string().as_str()),
         ];
 
         let mut tx_builder = self.new_tx_builder();
@@ -1131,7 +1133,7 @@ impl CardanoClient {
             )
             .tx_out(&payment_addr, &assets)
             .mint_plutus_script_v3()
-            .mint(amount.into(), &policy_id, "")
+            .mint(amount.into(), &policy_id, &asset_name_hex)
             .minting_script(&minting_script)
             .mint_redeemer_value(&WRedeemer {
                 data: WData::JSON(constr0(serde_json::json!([])).to_string()),
@@ -1176,6 +1178,88 @@ impl CardanoClient {
             OgmiosResponse::SubmitTx(res) => {
                 tracing::info!(
                     "  mint_tokens submitted: tx_id=0x{}",
+                    hex::encode(res.transaction.id)
+                );
+                Ok(res)
+            }
+            _ => Err(OgmiosClientError::RequestError(
+                "Unexpected response type".into(),
+            )),
+        }
+    }
+
+    /// Mint `per_output * n_outputs` cNIGHT split across `n_outputs` outputs at
+    /// this wallet's address in one Cardano transaction. Each output is observed
+    /// as its own `AssetCreate`.
+    pub async fn mint_tokens_split(
+        &self,
+        per_output: u64,
+        n_outputs: usize,
+        utxo: &OgmiosUtxo,
+        collateral_utxo: &OgmiosUtxo,
+    ) -> Result<SubmitTransactionResponse, OgmiosClientError> {
+        let policy_id = config::cnight_token_policy_id();
+        let asset_name_hex = config::cnight_token_asset_name_hex();
+        let cnight_unit = config::cnight_token_unit();
+        let minting_script = config::cnight_token_cbor_double_encoding();
+        let payment_addr = self.address_as_bech32();
+        let total = per_output * n_outputs as u64;
+
+        let mut tx_builder = self.new_tx_builder();
+        tx_builder
+            .network(self.network.clone())
+            .set_evaluator(Box::new(OfflineTxEvaluator::new()))
+            .tx_in(
+                &hex::encode(utxo.transaction.id),
+                utxo.index.into(),
+                &Self::build_asset_vector(utxo),
+                &payment_addr,
+            )
+            .tx_in_collateral(
+                &hex::encode(collateral_utxo.transaction.id),
+                collateral_utxo.index.into(),
+                &Self::build_asset_vector(collateral_utxo),
+                &payment_addr,
+            );
+        let output_assets = vec![
+            Asset::new_from_str("lovelace", "1500000"),
+            Asset::new_from_str(&cnight_unit, &per_output.to_string()),
+        ];
+        for _ in 0..n_outputs {
+            tx_builder.tx_out(&payment_addr, &output_assets);
+        }
+        tx_builder
+            .mint_plutus_script_v3()
+            .mint(total as i128, &policy_id, &asset_name_hex)
+            .minting_script(&minting_script)
+            .mint_redeemer_value(&WRedeemer {
+                data: WData::JSON(constr0(serde_json::json!([])).to_string()),
+                ex_units: Budget {
+                    mem: 14000000,
+                    steps: 10000000000,
+                },
+            })
+            .change_address(&payment_addr)
+            .complete_sync(None)
+            .unwrap();
+
+        let tx_hex = tx_builder.tx_hex();
+        tracing::info!(
+            "  mint_tokens_split: {n_outputs} x {per_output} cNIGHT (total {total}), \
+             input {}#{}, tx size {} bytes",
+            hex::encode(utxo.transaction.id),
+            utxo.index,
+            tx_hex.len() / 2,
+        );
+
+        let signed_tx = self.wallet.sign_tx(&tx_hex);
+        let tx_bytes = hex::decode(signed_tx.unwrap()).expect("Failed to decode hex string");
+        let request = OgmiosRequest::SubmitTx { tx_bytes };
+        let response = Self::ogmios_request(&self.ogmios_settings, request).await?;
+        match response {
+            OgmiosResponse::SubmitTx(res) => {
+                tracing::info!(
+                    "  mint_tokens_split submitted: tx_id=0x{}",
                     hex::encode(res.transaction.id)
                 );
                 Ok(res)
@@ -2007,7 +2091,7 @@ impl CardanoClient {
         recipient: BridgeTransferRecipient,
     ) -> Result<SignedBridgeTransaction, OgmiosClientError> {
         const BRIDGE_METADATUM_LABEL: u64 = 6_500_973;
-        let policy_id = config::cnight_token_policy_id();
+        let cnight_unit = config::cnight_token_unit();
         let network = Network::Custom(self.constants.cost_model.clone());
         let payment_addr = self.address_as_bech32();
 
@@ -2019,7 +2103,7 @@ impl CardanoClient {
                     - estimated_fee_and_required_change)
                     .to_string(),
             ),
-            Asset::new_from_str(&policy_id, &amount.to_string()),
+            Asset::new_from_str(&cnight_unit, &amount.to_string()),
         ];
 
         let mut unsigned_tx_hex = TxBuilder::new_core()

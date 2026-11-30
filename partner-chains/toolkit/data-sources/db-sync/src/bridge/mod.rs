@@ -15,19 +15,22 @@
 //!
 //! ```rust
 //! use partner_chains_db_sync_data_sources::*;
+//! use sidechain_domain::mainchain_epoch::MainchainEpochConfig;
 //! use sqlx::PgPool;
-//! use std::{ error::Error, sync::Arc };
+//! use std::sync::Arc;
 //!
 //! // Number of stable blocks ahead the bridge data source should try to cache.
 //! // This is only possible when the node is catching up and speeds up syncing.
 //! const BRIDGE_TRANSFER_CACHE_LOOKAHEAD: u32 = 128;
 //!
-//! pub async fn create_data_sources(
+//! pub fn create_data_sources(
 //!     pool: PgPool,
+//!     block_config: DbSyncBlockDataSourceConfig,
+//!     mc_epoch_config: &MainchainEpochConfig,
 //!     metrics_opt: Option<McFollowerMetrics>,
-//! ) -> Result<(/* other data sources */ CachedTokenBridgeDataSourceImpl), Box<dyn Error + Send + Sync>> {
+//! ) -> (/* other data sources */ CachedTokenBridgeDataSourceImpl) {
 //!     // block data source is reused between various other data sources
-//!     let block = Arc::new(BlockDataSourceImpl::new_from_env(pool.clone()).await?);
+//!     let block = Arc::new(BlockDataSourceImpl::from_config(pool.clone(), block_config, mc_epoch_config));
 //!
 //!     // create other data sources
 //!
@@ -38,7 +41,7 @@
 //!         BRIDGE_TRANSFER_CACHE_LOOKAHEAD,
 //!	    );
 //!
-//!     Ok((/* other data sources */ bridge))
+//!     (/* other data sources */ bridge)
 //! }
 //! ```
 
@@ -114,6 +117,12 @@ observed_async_trait!(
 					ResolvedBridgeDataCheckpoint::Block { number: (*number).into() }
 				},
 			};
+
+			// Moving a checkpoint ahead of the current block back to it would return transfers it
+			// has already passed.
+			if resolved_checkpoint.get_block_number() > current_mc_block.block_no {
+				return Ok((vec![], data_checkpoint));
+			}
 
 			let txs = get_bridge_txs(
 				self.db_sync_config.get_tx_in_config().await?,

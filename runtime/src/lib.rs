@@ -35,8 +35,8 @@ pub use frame_support::{
 	parameter_types, storage,
 	traits::{
 		ConstBool, ConstU8, ConstU32, ConstU64, ConstU128, Contains, EitherOfDiverse,
-		EqualPrivilegeOnly, InsideBoth, KeyOwnerProofSystem, NeverEnsureOrigin, Nothing,
-		Randomness, StorageInfo,
+		EqualPrivilegeOnly, InsideBoth, KeyOwnerProofSystem, NeverEnsureOrigin, Randomness,
+		StorageInfo,
 	},
 	weights::{
 		IdentityFee, Weight,
@@ -47,11 +47,11 @@ pub use frame_support::{
 	},
 };
 pub use frame_system::Call as SystemCall;
-use frame_system::{EnsureNone, EnsureRoot, EnsureRootWithSuccess};
+use frame_system::{EnsureRoot, EnsureRootWithSuccess};
 use midnight_node_ledger::types::{GasCost, Tx, active_version::LedgerApiError};
 use midnight_primitives::BridgeRecipient;
 use midnight_primitives_beefy::BeefyStakes;
-use midnight_primitives_cnight_observation::CardanoPosition;
+use midnight_primitives_cnight_observation::CardanoCursor;
 use opaque::{CrossChainKey, SessionKeys};
 pub use pallet_cnight_observation::Call as CNightObservationCall;
 use pallet_grandpa::AuthorityId as GrandpaId;
@@ -300,7 +300,7 @@ macro_rules! runtime_version {
 			// The version of the runtime specification. A full node will not attempt to use its native
 			//   runtime in substitute for the on-chain Wasm runtime unless all of `spec_name`,
 			//   `spec_version`, and `authoring_version` are the same between Wasm and native.
-			spec_version: 004_000_000,
+			spec_version: 003_000_000,
 			impl_version: 0,
 			apis: RUNTIME_API_VERSIONS,
 			transaction_version: 4,
@@ -343,8 +343,9 @@ parameter_types! {
 		Weight::from_parts(2u64 * WEIGHT_REF_TIME_PER_SECOND, u64::MAX),
 		NORMAL_DISPATCH_RATIO,
 	);
-	pub BlockLength: frame_system::limits::BlockLength = frame_system::limits::BlockLength
-		::max_with_normal_ratio(1024 * 1024, NORMAL_DISPATCH_RATIO);
+	pub BlockLength: frame_system::limits::BlockLength = frame_system::limits::BlockLength::builder()
+		.normal_ratio(1024 * 1024, NORMAL_DISPATCH_RATIO)
+		.build();
 	pub const SS58Prefix: u8 = 42;
 }
 
@@ -411,6 +412,19 @@ impl frame_system::Config for Runtime {
 		// no-op once unset. Remove after it has landed on all live networks and before BEEFY is
 		// re-enabled (see `migrations::beefy_genesis`).
 		migrations::beefy_genesis::ResetBeefyGenesis,
+		// Live networks are still at v0; `DisabledValidators` is empty on all of them.
+		pallet_session::migrations::v1::MigrateV0ToV1<
+			Runtime,
+			pallet_session::migrations::v1::InitOffenceSeverity<Runtime>,
+		>,
+		migrations::bridge_reserve_validator::MigrateMainChainScripts,
+		// polkadot-stable2611 keys collective proposals by `hash((call, threshold))`; re-keys the
+		// active motions of both governance bodies (storage v4 -> v5).
+		pallet_collective::migrations::v5::MigrateToV5<Runtime, CouncilCollectiveInstance>,
+		pallet_collective::migrations::v5::MigrateToV5<
+			Runtime,
+			TechnicalCommitteeCollectiveInstance,
+		>,
 	);
 	type MultiBlockMigrator = MultiBlockMigrations;
 	type PreInherents = ();
@@ -706,6 +720,9 @@ impl Get<BlockReward> for LedgerBlockReward {
 impl pallet_midnight::Config for Runtime {
 	type BlockReward = LedgerBlockReward;
 	type SlotDuration = ConstU64<SLOT_DURATION>;
+	// Bounds RPC response size, not work. Must exceed the operations `MaxTransactionNodes`
+	// admits, so the node cap binds first.
+	type MaxDecodedTxItems = ConstU32<4096>;
 }
 
 /// Configure the pallet-midnight in pallets/midnight.
@@ -733,7 +750,8 @@ impl pallet_tx_pause::Config for Runtime {
 	type RuntimeCall = RuntimeCall;
 	type PauseOrigin = EnsureRoot<AccountId>;
 	type UnpauseOrigin = EnsureRoot<AccountId>;
-	type WhitelistedCalls = Nothing;
+	// Inherents are required in every block, so they cannot be paused.
+	type WhitelistedCalls = check_call_filter::InherentCalls;
 	type MaxNameLen = ConstU32<256>;
 	type WeightInfo = weights::pallet_tx_pause::WeightInfo<Runtime>;
 }
@@ -828,7 +846,7 @@ impl pallet_membership::Config<CouncilMembershipInstance> for Runtime {
 	type SwapOrigin = NeverEnsureOrigin<()>;
 	#[cfg(feature = "runtime-benchmarks")]
 	type SwapOrigin = EnsureRoot<Self::AccountId>;
-	type ResetOrigin = EnsureNone<Self::AccountId>; // To be called by an Inherent with `RawOrigin::None`
+	type ResetOrigin = EnsureRoot<Self::AccountId>;
 	#[cfg(not(feature = "runtime-benchmarks"))]
 	type PrimeOrigin = NeverEnsureOrigin<()>;
 	#[cfg(feature = "runtime-benchmarks")]
@@ -880,7 +898,7 @@ impl pallet_membership::Config<TechnicalCommitteeMembershipInstance> for Runtime
 	type SwapOrigin = NeverEnsureOrigin<()>;
 	#[cfg(feature = "runtime-benchmarks")]
 	type SwapOrigin = EnsureRoot<Self::AccountId>;
-	type ResetOrigin = EnsureNone<Self::AccountId>; // To be called by an Inherent with `RawOrigin::None`
+	type ResetOrigin = EnsureRoot<Self::AccountId>;
 	#[cfg(not(feature = "runtime-benchmarks"))]
 	type PrimeOrigin = NeverEnsureOrigin<()>;
 	#[cfg(feature = "runtime-benchmarks")]
@@ -946,6 +964,7 @@ impl pallet_federated_authority_observation::Config for Runtime {
 
 impl pallet_system_parameters::Config for Runtime {
 	type SystemOrigin = EnsureRoot<AccountId>;
+	type MaxCommitteeSize = MaxAuthorities;
 	type WeightInfo = weights::pallet_system_parameters::WeightInfo<Runtime>;
 }
 
@@ -1497,28 +1516,6 @@ impl_runtime_apis! {
 				return sp_inherents::CheckInherentsResult::new();
 			}
 
-			// Verifiers check the first block after a runtime upgrade with this, the new,
-			// runtime (the node calls this API in the on-chain context, which resolves the
-			// upgrade staged in `:pending_code`), against the parent state the old runtime
-			// left behind. Apply the pending migrations first, so the checks read storage in
-			// the layout they expect. The runtime storage writes are discarded with the
-			// runtime API call; the block's own execution runs the migrations again, for real.
-			//
-			// Host-side effects are NOT discarded: anything a migration does through a host
-			// function (e.g. the ledger v8->v9 translation persisting the translated state in
-			// the ledger arena) happens once per run, and a verifying node runs the migrations
-			// twice for the first post-upgrade block (here, then in `execute_block`). Every
-			// migration must therefore be deterministic and idempotent on the host side. This
-			// was already required (competing children of the upgrade block, abandoned
-			// proposals and resyncs re-run them on the same host state), but it is now the
-			// normal path rather than an edge case.
-			let upgraded = frame_system::LastRuntimeUpgrade::<Runtime>::get()
-				.map(|last| last.was_upgraded(&VERSION))
-				.unwrap_or(true);
-			if upgraded {
-				Executive::execute_on_runtime_upgrade();
-			}
-
 			data.check_extrinsics(&block)
 		}
 	}
@@ -1828,11 +1825,82 @@ impl_runtime_apis! {
 
 	#[cfg(feature = "try-runtime")]
 	impl frame_try_runtime::TryRuntime<Block> for Runtime {
+		/// `Executive::try_runtime_upgrade`, except that the pallet checks run after the
+		/// multi-block migrations: a pallet's storage version only matches once its MBMs finish.
 		fn on_runtime_upgrade(checks: frame_try_runtime::UpgradeCheckSelect) -> (Weight, Weight) {
-			// NOTE: intentional unwrap: we don't want to propagate the error backwards, and want to
-			// have a backtrace here. If any of the pre/post migration checks fail, we shall stop
-			// right here and right now.
-			let weight = Executive::try_runtime_upgrade(checks).unwrap();
+			use frame_support::migrations::MultiStepMigrator;
+			use frame_support::traits::{
+				BeforeAllRuntimeMigrations, OnRuntimeUpgrade, PalletInfoAccess, PalletsInfoAccess,
+				TryDecodeEntireStorage, TryState,
+			};
+			use frame_try_runtime::TryStateSelect;
+			use midnight_primitives_consensus_engine::ActiveEngine;
+
+			type SingleBlockMigrations = <Runtime as frame_system::Config>::SingleBlockMigrations;
+			type MultiBlockMigrator = <Runtime as frame_system::Config>::MultiBlockMigrator;
+
+			fn run_multi_block_migrations() -> Weight {
+				const MAX_STEPS: u32 = 100_000;
+				let mut weight = Weight::zero();
+				for _ in 0..MAX_STEPS {
+					if !MultiBlockMigrator::ongoing() {
+						return weight;
+					}
+					weight.saturating_accrue(MultiBlockMigrator::step());
+				}
+				panic!("multi-block migrations did not finish within {MAX_STEPS} steps");
+			}
+
+			let mut weight = AllPalletsWithSystem::before_all_runtime_migrations();
+			weight.saturating_accrue(
+				SingleBlockMigrations::try_on_runtime_upgrade(checks.pre_and_post())
+					.expect("runtime migrations failed"),
+			);
+			// Unchecked first, to queue and run the MBMs; then checked. The hooks are idempotent.
+			// Only the first pass counts towards the upgrade block's weight; the checked pass
+			// repeats it, and MBM steps run in the blocks that follow.
+			weight.saturating_accrue(AllPalletsWithSystem::on_runtime_upgrade());
+			let mut mbm_weight = run_multi_block_migrations();
+			AllPalletsWithSystem::try_on_runtime_upgrade(checks.pre_and_post())
+				.expect("pallet upgrade checks failed");
+			mbm_weight.saturating_accrue(run_multi_block_migrations());
+			if mbm_weight != Weight::zero() {
+				log::info!(target: "try-runtime", "Multi-block migrations consumed {mbm_weight:?}");
+			}
+
+			frame_system::LastRuntimeUpgrade::<Runtime>::put(
+				frame_system::LastRuntimeUpgradeInfo::from(
+					<Runtime as frame_system::Config>::Version::get(),
+				),
+			);
+
+			let _guard = frame_support::StorageNoopGuard::default();
+
+			if checks.any() {
+				let decoded_bytes = AllPalletsWithSystem::try_decode_entire_state()
+					.expect("state is not decodable by the new runtime");
+				log::info!(target: "try-runtime", "🔍 decoded {decoded_bytes} bytes of storage");
+			}
+
+			if checks.try_state() {
+				// Babe's `CurrentSlot >= GenesisSlot` fails until the AURA->BABE flip replaces
+				// consensus-engine's `GenesisSlot` sentinel.
+				let pallets = if ConsensusEngine::active_engine() == ActiveEngine::Aura {
+					TryStateSelect::Only(
+						AllPalletsWithSystem::infos()
+							.into_iter()
+							.map(|pallet| pallet.name)
+							.filter(|name| *name != Babe::name())
+							.map(|name| name.as_bytes().to_vec())
+							.collect(),
+					)
+				} else {
+					TryStateSelect::All
+				};
+				AllPalletsWithSystem::try_state(frame_system::Pallet::<Runtime>::block_number(), pallets)
+					.expect("try_state failed");
+			}
+
 			(weight, BlockWeights::get().max_block)
 		}
 
@@ -1929,18 +1997,6 @@ impl_runtime_apis! {
 			pallet_cnight_observation::MainChainMappingValidatorAddress::<Runtime>::get().into_inner()
 		}
 
-		fn get_next_cardano_position() -> CardanoPosition {
-			pallet_cnight_observation::NextCardanoPosition::<Runtime>::get()
-		}
-
-		fn get_utxo_capacity_per_block() -> u32 {
-			pallet_cnight_observation::CardanoTxCapacityPerBlock::<Runtime>::get()
-		}
-
-		fn get_cardano_block_window_size() -> u32 {
-			pallet_cnight_observation::CardanoBlockWindowSize::<Runtime>::get()
-		}
-
 		fn get_cnight_token_identifier() -> (Vec<u8>, Vec<u8>) {
 			let (policy_id, asset_name) = pallet_cnight_observation::CNightIdentifier::<Runtime>::get();
 			(policy_id.into_inner(), asset_name.into_inner())
@@ -1948,6 +2004,14 @@ impl_runtime_apis! {
 
 		fn get_auth_token_asset_name() -> Vec<u8> {
 			pallet_cnight_observation::MainChainAuthTokenAssetName::<Runtime>::get().into_inner()
+		}
+
+		fn get_observation_cost_model() -> Option<midnight_primitives_cnight_observation::ObservationCostModel> {
+			CNightObservation::observation_cost_model()
+		}
+
+		fn get_next_cardano_cursor() -> CardanoCursor {
+			pallet_cnight_observation::NextCardanoCursor::<Runtime>::get()
 		}
 	}
 
