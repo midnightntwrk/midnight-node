@@ -27,7 +27,7 @@ type Db10 = crate::ledger_10::DefaultDB;
 use crate::ledger_9::{LedgerContext as LedgerContext9, SecretKeys as SecretKeys9};
 use crate::ledger_10::{
 	BlockContext as BlockContext10, DEFAULT_RESOLVER, DustWallet, HashOutput as HashOutput10,
-	LedgerContext as LedgerContext10, LedgerState as LedgerState9, SecretKeys, ShieldedWallet,
+	LedgerContext as LedgerContext10, LedgerState as LedgerState10, SecretKeys, ShieldedWallet,
 	UnshieldedWallet, Wallet, WalletSeed, WalletState, default_storage,
 };
 
@@ -95,7 +95,7 @@ pub fn fork_context_9_to_10(
 	// through the same `StateTranslationTable` the on-chain migration uses. Db9
 	// == Db10 (both re-export `midnight_storage_core::DefaultDB`), so source and
 	// target share one arena and a single-`D` `TypedTranslationState` applies.
-	let ledger_state: crate::ledger_10::Sp<LedgerState9<Db9>, Db9> = {
+	let ledger_state: crate::ledger_10::Sp<LedgerState10<Db9>, Db9> = {
 		let mut tl = TypedTranslationState::<
 			mn_ledger_9::structure::LedgerState<Db9>,
 			mn_ledger_10::structure::LedgerState<Db10>,
@@ -173,4 +173,54 @@ pub fn fork_context_9_to_10(
 		wallets: wallets.into(),
 		resolver: MutexTokio::new(&DEFAULT_RESOLVER),
 	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ledger_9::{UnshieldedSignatureScheme, WalletSeed as WalletSeed9};
+	use midnight_node_ledger_helpers::ledger_10::Tagged;
+
+	/// The fork keeps every wallet, under the same identities, and leaves the context on a
+	/// ledger 10 state.
+	#[test]
+	fn wallets_and_state_cross_the_fork() {
+		let seeds = [
+			(WalletSeed9::Short([0x42; 16]), UnshieldedSignatureScheme::Schnorr),
+			(WalletSeed9::Medium([0x43; 32]), UnshieldedSignatureScheme::Ecdsa),
+		];
+		let ctx9 = LedgerContext9::<Db9>::new_from_wallet_seeds_with_schemes("undeployed", &seeds);
+		let before: Vec<_> = {
+			let wallets = ctx9.wallets.lock().unwrap();
+			seeds
+				.iter()
+				.map(|(seed, _)| {
+					let wallet = &wallets[seed];
+					(
+						seed.as_bytes().to_vec(),
+						wallet.unshielded.user_address.0.0,
+						wallet.shielded.coin_public_key.0.0,
+						crate::ledger_9::serialize_untagged(&wallet.dust.public_key).unwrap(),
+					)
+				})
+				.collect()
+		};
+
+		let ctx10 = fork_context_9_to_10(ctx9).expect("fork 9 to 10");
+
+		let state = ctx10.ledger_state.lock().unwrap();
+		assert_eq!(state.network_id, "undeployed");
+		assert!(LedgerState10::<Db10>::tag().contains("ledger-state[v19]"));
+		let wallets = ctx10.wallets.lock().unwrap();
+		assert_eq!(wallets.len(), seeds.len());
+		for (seed, address, coin_public_key, dust_public_key) in before {
+			let wallet = &wallets[&WalletSeed::try_from(seed.as_slice()).unwrap()];
+			assert_eq!(wallet.unshielded.user_address.0.0, address);
+			assert_eq!(wallet.shielded.coin_public_key.0.0, coin_public_key);
+			assert_eq!(
+				crate::ledger_10::serialize_untagged(&wallet.dust.public_key).unwrap(),
+				dust_public_key
+			);
+		}
+	}
 }

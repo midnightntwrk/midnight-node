@@ -1580,10 +1580,15 @@ pub(crate) fn replay_blocks(
 	let (l9_blocks, l10_blocks) =
 		rest.split_at(rest.partition_point(|b| b.ledger_version() == LedgerVersion::Ledger9));
 	// An entry cached at height `h` holds the wallet after block `h`, in the types of that
-	// block's generation, so entries from before the first ledger-10 block are ledger 9's.
-	let (cached_9, cached_10) = cached.split_at(cached.partition_point(|(_, ws)| {
-		l10_blocks.first().is_none_or(|first| ws.block_height < first.number)
-	}));
+	// block's generation. A replay starting on ledger 10 only sees ledger 10 entries;
+	// otherwise those from before the first ledger-10 block are ledger 9's.
+	let ledger_9_entries = match fork_ctx {
+		ForkAwareLedgerContext::Ledger10(_) => 0,
+		_ => cached.partition_point(|(_, ws)| {
+			l10_blocks.first().is_none_or(|first| ws.block_height < first.number)
+		}),
+	};
+	let (cached_9, cached_10) = cached.split_at(ledger_9_entries);
 
 	// Replay each generation's blocks in order, forking the context across each boundary the
 	// blocks cross. A fork is a real state translation (see `fork_context_8_to_9` and
@@ -1623,7 +1628,6 @@ pub(crate) fn replay_blocks(
 	};
 	let result = match ctx {
 		ForkAwareLedgerContext::Ledger10(ctx10) => {
-			assert!(l9_blocks.is_empty() || cached_9.is_empty() || !l10_blocks.is_empty());
 			replay_blocks_10(&ctx10, l10_blocks, cached_10, schemes);
 			ForkAwareLedgerContext::Ledger10(ctx10)
 		},
