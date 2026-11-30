@@ -306,8 +306,8 @@ pre-configured genesis file (private testnet, no public connectivity).
 
 Once Cardano is synced, Ogmios and DB-Sync connect and begin syncing.
 
-`pc-contracts-cli` inserts D parameter values and registers Midnight Node keys
-with Cardano.
+The `contract-compiler` job compiles and deploys the Aiken governance contracts
+to Cardano.
 
 Once Postgres is populated, Midnight nodes begin block production after 2 main
 chain epochs.
@@ -368,7 +368,7 @@ The same shadowing applies to the node's own config: `default_cfg()` reads
 `missing field <key>` for a key the current default.toml has dropped.
 `configurations/legacy-node-cfg.env` supplies those keys as environment variables (a config
 source of their own), and is wired into every service that runs the node binary. It is a no-op
-for images built from the checkout — build-spec output is byte-identical with and without it.
+for images built from the checkout — the exported chain spec is byte-identical with and without it.
 Across `node-0.22.1` … `node-2.1.0` only `node-1.0.2` needs any (`tblock_correction_offset`,
 `tblock_correction_disable_after`); add a key there if an older image reports one missing.
 
