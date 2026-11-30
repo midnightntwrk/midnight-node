@@ -32,6 +32,13 @@ zswap-ledger-9 = { workspace = true }
 coin-structure-ledger-9 = { workspace = true }
 transient-crypto-ledger-9 = { workspace = true }
 
+mn-ledger-10 = { workspace = true, features = ["proving", "test-utilities"] }
+onchain-runtime-ledger-10 = { workspace = true }
+ledger-storage-ledger-10 = { workspace = true }
+zswap-ledger-10 = { workspace = true }
+coin-structure-ledger-10 = { workspace = true }
+transient-crypto-ledger-10 = { workspace = true }
+
 rand = { version = "0.8.4", features = ["small_rng", "getrandom"] }
 log.workspace = true
 lazy_static.workspace = true
@@ -55,7 +62,7 @@ serde_json.workspace = true
 
 [features]
 default = []
-fixed-point-custom-serde = ["mn-ledger-8/fixed-point-custom-serde", "mn-ledger-9/fixed-point-custom-serde"]
+fixed-point-custom-serde = ["mn-ledger-8/fixed-point-custom-serde", "mn-ledger-9/fixed-point-custom-serde", "mn-ledger-10/fixed-point-custom-serde"]
 
 [lints]
 workspace = true
