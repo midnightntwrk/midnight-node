@@ -64,18 +64,18 @@
 //!
 //! A snapshot is ready for committee selection once its headers are in and its lock pass is
 //! done; its rows are not needed for that. Snapshots become ready in order, so the ready ones
-//! are a contiguous range. Selection for Cardano epoch `E` takes snapshot `E` once it is ready,
-//! and the newest ready snapshot before it until then ([`Pallet::selection_stake`]).
+//! are a contiguous range. Selection for Cardano epoch `E` takes snapshot `E`, and no
+//! registered candidates while it is not ready ([`Pallet::selection_stake`]): a committee is
+//! selected in a block of `E`, by when `E`'s read points are long final, so that only happens
+//! before the first snapshot or when Cardano observation stalls.
 //!
 //! ## Pruning
 //!
-//! When snapshot `X` becomes ready, snapshot `X - PRUNE_SNAPSHOT_DISTANCE` is queued for
-//! removal and selection stops taking it. Each block removes a bounded number of its storage
-//! entries until it is gone. Escrow balances stay: they belong to their credentials, not to a
-//! snapshot.
-//!
-//! TODO: the trigger belongs to settlement: prune a snapshot once its payouts are settled. The
-//! fixed distance stands in until settlement exists.
+//! Once the rewards of Cardano epoch `E` are settled, [`Pallet::prune_through`] makes every
+//! snapshot up to `E` unavailable to selection and removes them, oldest first, a bounded number
+//! of storage entries per block. A snapshot is removed only once its rows and lock pass are
+//! complete, so one still being built is never touched. Escrow balances stay: they belong to
+//! their credentials, not to a snapshot.
 //!
 //! Once a snapshot is removed, the NIGHT staking pallet's spent locks that no later snapshot
 //! reads are removed too, a bounded number per block ([`SnapshotLocksSource::prune_spent`]).
@@ -171,9 +171,9 @@ pub mod pallet {
 	use crate::weights::WeightInfo;
 	use alloc::vec::Vec;
 	use midnight_primitives_snapshot::{
-		CandidateTerms, DelegatorPayee, DelegatorPayout, LockAddresses, PRUNE_SNAPSHOT_DISTANCE,
-		PoolPayees, PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET,
-		SnapshotLock, SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
+		CandidateTerms, DelegatorPayee, DelegatorPayout, LockAddresses, PoolPayees,
+		PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET, SnapshotLock,
+		SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
 	};
 	use sidechain_domain::UtxoId;
 
@@ -450,10 +450,13 @@ pub mod pallet {
 	pub type CnightWeightRecorded<T: Config> =
 		StorageValue<_, (McEpochNumber, McEpochNumber), OptionQuery>;
 
-	/// Snapshots queued for removal, oldest first.
+	/// Every snapshot up to this one is to be removed: their rewards are settled.
 	#[pallet::storage]
-	pub type PruneQueue<T: Config> =
-		StorageValue<_, BoundedVec<McEpochNumber, ConstU32<16>>, ValueQuery>;
+	pub type PruneThrough<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
+
+	/// The oldest snapshot not removed yet; `None` until the first one is ready.
+	#[pallet::storage]
+	pub type PruneNext<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
 	/// The newest snapshot removed, while the NIGHT staking pallet still holds spent locks
 	/// that only it, or older ones, read.
@@ -465,8 +468,7 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type RegistrationPruneTarget<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
-	/// How far pruning of the snapshot at the head of [`PruneQueue`] has got: the index of the
-	/// next storage item to clear.
+	/// How far pruning of [`PruneNext`] has got: the index of the next storage item to clear.
 	#[pallet::storage]
 	pub type PruneStep<T: Config> = StorageValue<_, u8, ValueQuery>;
 
@@ -823,9 +825,8 @@ pub mod pallet {
 				})
 			});
 			Self::deposit_event(Event::<T>::SnapshotReady { snapshot });
-			// TODO: prune once the payouts of the snapshot are settled, not at a fixed distance.
-			if let Some(old) = snapshot.0.checked_sub(PRUNE_SNAPSHOT_DISTANCE) {
-				Self::schedule_prune(McEpochNumber(old));
+			if !PruneNext::<T>::exists() {
+				PruneNext::<T>::put(snapshot);
 			}
 			let next = McEpochNumber(snapshot.0.saturating_add(1));
 			if PoolStakeCount::<T>::contains_key(next) {
@@ -940,12 +941,10 @@ pub mod pallet {
 				.is_some_and(|(oldest, newest)| oldest <= snapshot && snapshot <= newest)
 		}
 
-		/// The snapshot committee selection takes for Cardano epoch `for_mc_epoch`: its own
-		/// once ready, the newest ready one before it until then, `None` while none that old
-		/// or older is ready.
+		/// The snapshot committee selection takes for Cardano epoch `for_mc_epoch`: its own,
+		/// `None` while that is not ready (MIP rule 24).
 		pub fn selection_snapshot(for_mc_epoch: McEpochNumber) -> Option<McEpochNumber> {
-			let (oldest, newest) = ReadySnapshots::<T>::get()?;
-			(for_mc_epoch >= oldest).then_some(for_mc_epoch.min(newest))
+			Self::is_ready(for_mc_epoch).then_some(for_mc_epoch)
 		}
 
 		/// The registered candidates committee selection weighs for Cardano epoch
@@ -1037,26 +1036,17 @@ pub mod pallet {
 			SnapshotCnightWeight::<T>::get(snapshot)
 		}
 
-		/// Queues `snapshot` for removal and stops selection from taking it. A snapshot that
-		/// was never taken is skipped.
-		pub(crate) fn schedule_prune(snapshot: McEpochNumber) {
-			if !PoolStakeCount::<T>::contains_key(snapshot) {
-				return;
-			}
+		/// The rewards of every Cardano epoch up to `settled` are settled: selection stops taking
+		/// their snapshots, and they are removed, oldest first, once complete.
+		pub fn prune_through(settled: McEpochNumber) {
 			ReadySnapshots::<T>::mutate(|ready| {
 				if let Some((oldest, newest)) = *ready {
-					let oldest = oldest.max(McEpochNumber(snapshot.0.saturating_add(1)));
+					let oldest = oldest.max(McEpochNumber(settled.0.saturating_add(1)));
 					*ready = (oldest <= newest).then_some((oldest, newest));
 				}
 			});
-			PruneQueue::<T>::mutate(|queue| {
-				if queue.try_push(snapshot).is_err() {
-					log::error!(
-						target: "snapshot",
-						"The prune queue is full; snapshot {} stays in storage.",
-						snapshot.0,
-					);
-				}
+			PruneThrough::<T>::mutate(|through| {
+				*through = Some(through.map_or(settled, |t| t.max(settled)))
 			});
 		}
 
@@ -1103,9 +1093,17 @@ pub mod pallet {
 		/// the head of the queue, one storage item at a time.
 		fn prune_step() -> Weight {
 			let db = T::DbWeight::get();
-			let Some(snapshot) = PruneQueue::<T>::get().first().copied() else {
-				return db.reads(1);
+			let (Some(snapshot), Some(through)) = (PruneNext::<T>::get(), PruneThrough::<T>::get())
+			else {
+				return db.reads(2);
 			};
+			// A snapshot is removed whole once it is complete; one still being built waits.
+			if snapshot > through
+				|| !LocksComplete::<T>::get(snapshot)
+				|| !StakeRowsComplete::<T>::get(snapshot)
+			{
+				return db.reads(4);
+			}
 			let limit = T::MaxPrunedPerBlock::get();
 			let step = PruneStep::<T>::get();
 			// How many entries a `clear_prefix` call removed, and whether it removed the last.
@@ -1132,14 +1130,10 @@ pub mod pallet {
 					LockPools::<T>::remove(snapshot);
 					LocksComplete::<T>::remove(snapshot);
 					SnapshotCnightWeight::<T>::remove(snapshot);
-					// TODO: prune `CnightWeightHistory` records no remaining snapshot reads. One
-					// small entry per Cardano epoch, so it is left for settlement-driven pruning.
-					PruneQueue::<T>::mutate(|queue| {
-						queue.remove(0);
-					});
+					// TODO: prune `CnightWeightHistory` records no remaining snapshot reads: one small
+					// entry per Cardano epoch.
+					PruneNext::<T>::put(McEpochNumber(snapshot.0.saturating_add(1)));
 					PruneStep::<T>::kill();
-					// TODO: like the snapshot itself, these locks and registrations should go
-					// once its payouts are settled.
 					let newest = |target: &mut Option<McEpochNumber>| {
 						*target = Some(target.map_or(snapshot, |t| t.max(snapshot)))
 					};

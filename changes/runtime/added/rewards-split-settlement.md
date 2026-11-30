@@ -5,9 +5,10 @@
 With the `decentralization` feature, the new `pallet-rewards` (index 26) implements the Native
 NIGHT Block Production Rewards MIP's Epoch reward split and Bounded native settlement.
 
-Each block's producer and treasury rewards are reported with `note_block_reward`; the first report
-of a later Cardano epoch closes the epoch before it. A closed epoch is split pool by pool with the
-snapshot its committees were selected from: the operator takes the fixed cost, then the margin of the
+Each block's producer and treasury rewards are reported with `note_block_reward` under the Cardano
+epoch the producing committee was selected for; the first report of a later Cardano epoch closes the
+epoch before it. A closed epoch `E` is split pool by pool with snapshot `E`, which selected its
+committees: the operator takes the fixed cost, then the margin of the
 rest, and what remains is shared in proportion to stake among the pledge, the ADA delegators and the
 locks, the floors' remainder going to the operator. Entries are then paid in the MIP's order (the
 treasury, per pool its operator, delegators and locks, then escrow releases), a bounded number per
@@ -18,6 +19,12 @@ pool is paid into escrow, and a credential's escrow is released to the one addre
 A block's payments form one settlement chunk, identified by the Cardano epoch and the chunk's index
 in it, which the ledger applies whole: the address credits and the treasury amount together. If it
 refuses the chunk, everything the block changed for settlement is rolled back and retried later.
+
+Closed epochs wait in an unbounded queue, so no epoch is dropped however long settlement waits
+for released NIGHT; the split also waits until its snapshot's rows are all in. Once an epoch is
+settled, the snapshot pallet removes every snapshot up to it. Every block, an ineligible one
+included, must report its rewards (zero for an ineligible author), or epochs do not close and
+nothing is pruned.
 
 Not yet: the per-block reward calculation that calls `note_block_reward`, and the ledger's
 reward-chunk entry point, which a no-op stands in for, treasury included, so settlement records who

@@ -3,8 +3,10 @@
 # Record on each committee the Cardano epoch whose stake snapshot selected it
 
 `CommitteeInfo` gains `mc_epoch`: the Cardano epoch `E` whose stake snapshot selected the
-committee's members, the one holding the first slot of its Midnight epoch. The selection data comes
-from `E − 2`; a block produced by the committee belongs to `E`.
+committee's members, the one the slot of the block that selected it is in. The selection data comes
+from `E − 2`; a block produced by the committee belongs to `E`, even when the session queues have
+the committee produce in a later Cardano epoch. How many sessions the queues hold changes only how
+long a committee waits, not which data selects it.
 The committee selection inherent data (`/ariadne`) changes format: from
 `SessionValidatorManagementApi` version 3 it is `SelectionInherentData`, the selection inputs
 together with that Cardano epoch. `set` stores the epoch with the selected committee,

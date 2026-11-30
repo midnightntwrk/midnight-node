@@ -117,6 +117,14 @@ impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
 	) -> Option<([u8; 32], u128)> {
 		crate::Snapshot::release_escrow(snapshot, credential)
 	}
+
+	fn complete(snapshot: McEpochNumber) -> bool {
+		LocksComplete::<Runtime>::get(snapshot) && StakeRowsComplete::<Runtime>::get(snapshot)
+	}
+
+	fn settled(epoch: McEpochNumber) {
+		crate::Snapshot::prune_through(epoch)
+	}
 }
 
 /// Released NIGHT available to settle, as `pallet-c2m-bridge` counts it.

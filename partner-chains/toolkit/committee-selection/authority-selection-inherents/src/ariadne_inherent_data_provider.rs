@@ -27,8 +27,6 @@ pub use {sidechain_domain::mainchain_epoch::MainchainEpochConfig, sidechain_slot
 pub struct AriadneInherentDataProvider {
 	/// Authority selection inputs.
 	pub data: Option<AuthoritySelectionInputs>,
-	/// The stake snapshot the inputs' registered candidates come from.
-	pub snapshot: Option<sidechain_domain::McEpochNumber>,
 	/// Format of the data the runtime takes.
 	pub format: InherentDataFormat,
 }
@@ -146,13 +144,9 @@ impl AriadneInherentDataProvider {
 				ScEpochNumber,
 			>,
 	{
-		let for_mc_epoch = mc_epoch_for_next_ariadne_cidp(
-			client,
-			sc_slot_config,
-			mc_epoch_config,
-			parent_hash,
-			slot,
-		)?;
+		// The committee is selected for the Cardano epoch the selecting block's slot is in,
+		// whichever Midnight epoch the session queues have it produce in.
+		let for_mc_epoch = mc_epoch_of_slot(slot, sc_slot_config, mc_epoch_config)?;
 
 		let format = InherentDataFormat::for_runtime(api_version, for_mc_epoch);
 
@@ -170,7 +164,7 @@ impl AriadneInherentDataProvider {
 			)
 			.await?)
 		} else {
-			Ok(AriadneInherentDataProvider { data: None, snapshot: None, format })
+			Ok(AriadneInherentDataProvider { data: None, format })
 		}
 	}
 
@@ -181,14 +175,18 @@ impl AriadneInherentDataProvider {
 		scripts: MainChainScripts,
 		format: InherentDataFormat,
 	) -> Result<Self, InherentProviderCreationError> {
-		let (inputs, snapshot) = AuthoritySelectionInputs::from_mc_data(
-			candidate_data_source,
-			registered_candidates_source,
-			for_epoch,
-			scripts,
-		)
-		.await?;
-		Ok(Self { data: Some(inputs), snapshot, format })
+		Ok(Self {
+			data: Some(
+				AuthoritySelectionInputs::from_mc_data(
+					candidate_data_source,
+					registered_candidates_source,
+					for_epoch,
+					scripts,
+				)
+				.await?,
+			),
+			format,
+		})
 	}
 }
 
@@ -213,51 +211,16 @@ pub enum InherentProviderCreationError {
 	DataSourceError(#[from] Box<dyn std::error::Error + Send + Sync>),
 }
 
+/// The Cardano epoch `slot` is in.
 #[cfg(feature = "std")]
-fn mc_epoch_for_next_ariadne_cidp<Block, CommitteeMember, T>(
-	client: &T,
-	sc_slot_config: &ScSlotConfig,
-	epoch_config: &MainchainEpochConfig,
-	parent_hash: <Block as BlockT>::Hash,
+fn mc_epoch_of_slot(
 	slot: Slot,
-) -> Result<McEpochNumber, InherentProviderCreationError>
-where
-	Block: BlockT,
-	CommitteeMember: Decode + Encode + CommitteeMemberT,
-	CommitteeMember::AuthorityKeys: Decode + Encode,
-	CommitteeMember::AuthorityId: Decode + Encode,
-	T: ProvideRuntimeApi<Block> + Send + Sync,
-	T::Api: SessionValidatorManagementApi<
-			Block,
-			CommitteeMember,
-			AuthoritySelectionInputs,
-			ScEpochNumber,
-		>,
-{
-	let next_unset_epoch = client.runtime_api().get_next_unset_epoch_number(parent_hash)?;
-
-	let for_sc_epoch_number = {
-		// A special case for the genesis committee (current epoch 0, next unset epoch 1).
-		// The genesis committee epoch is initialized with 0, so in the very first block we need to provide
-		// the epoch number based on the current slot number
-		if next_unset_epoch == ScEpochNumber(1) {
-			sc_slot_config.epoch_number(slot)
-		} else {
-			next_unset_epoch
-		}
-	};
-
-	sc_epoch_to_mc_epoch(for_sc_epoch_number, sc_slot_config, epoch_config)
-}
-
-#[cfg(feature = "std")]
-fn sc_epoch_to_mc_epoch(
-	sc_epoch: ScEpochNumber,
 	sc_slot_config: &ScSlotConfig,
 	epoch_config: &MainchainEpochConfig,
 ) -> Result<McEpochNumber, InherentProviderCreationError> {
-	let timestamp = sc_slot_config
-		.epoch_start_time(sc_epoch)
+	let timestamp = slot
+		.timestamp(sc_slot_config.slot_duration)
+		.map(|t| sidechain_domain::mainchain_epoch::Timestamp::from_unix_millis(t.as_millis()))
 		.ok_or(InherentProviderCreationError::SlotTooBig)?;
 
 	epoch_config
@@ -279,7 +242,7 @@ impl sp_inherents::InherentDataProvider for AriadneInherentDataProvider {
 			},
 			// Encodes as `SelectionInherentData` without cloning the inputs.
 			(Some(inputs), InherentDataFormat::WithMcEpoch(mc_epoch)) => {
-				inherent_data.put_data(INHERENT_IDENTIFIER, &(inputs, mc_epoch, self.snapshot))
+				inherent_data.put_data(INHERENT_IDENTIFIER, &(inputs, mc_epoch))
 			},
 		}
 	}
@@ -452,9 +415,32 @@ mod tests {
 
 		assert_eq!(ariadne_idp.data.unwrap().registered_candidates, vec![candidate]);
 		let for_epoch =
-			sc_epoch_to_mc_epoch(next_unset_epoch_number, &sc_slot_config(), &epoch_config())
-				.unwrap();
+			mc_epoch_of_slot(Slot::from(400u64), &sc_slot_config(), &epoch_config()).unwrap();
 		assert_eq!(*registered.requested_epochs.lock().unwrap(), vec![for_epoch]);
+	}
+
+	#[tokio::test]
+	async fn the_cardano_epoch_is_the_one_of_the_selecting_block_s_slot() {
+		// The next unset Partner Chain epoch, 42, starts at 420 s, in Cardano epoch 4, but the
+		// block selecting it is at 350 s, in Cardano epoch 3 (100 s epochs).
+		let registered = MockRegisteredCandidatesSource::default();
+		let provider = AriadneInherentDataProvider::new_for_api_version(
+			&client(ScEpochNumber(42)),
+			&sc_slot_config(),
+			&epoch_config(),
+			H256::zero(),
+			Slot::from(350u64),
+			&MockAuthoritySelectionDataSource::default()
+				.with_permissioned_candidates(vec![None, None, None, None, None])
+				.with_num_permissioned_candidates(0),
+			&registered,
+			McEpochNumber(5),
+			Some(MC_EPOCH_API_VERSION),
+		)
+		.await
+		.unwrap();
+		assert_eq!(provider.format, InherentDataFormat::WithMcEpoch(McEpochNumber(3)));
+		assert_eq!(*registered.requested_epochs.lock().unwrap(), vec![McEpochNumber(3)]);
 	}
 
 	#[test]
@@ -503,8 +489,6 @@ mod tests {
 			.unwrap();
 		assert_eq!(Some(data.inputs.encode()), provider.data.map(|inputs| inputs.encode()));
 		assert_eq!(data.mc_epoch, McEpochNumber(4));
-		// The mock source reads the snapshot of the epoch it is asked for.
-		assert_eq!(data.snapshot, Some(McEpochNumber(4)));
 	}
 
 	#[tokio::test]

@@ -64,6 +64,10 @@ pub struct State {
 	pub chunks: Vec<RewardChunk>,
 	/// Whether the ledger refuses every chunk.
 	pub ledger_fails: bool,
+	/// Whether the snapshot's rows are still coming in.
+	pub snapshot_incomplete: bool,
+	/// The epochs reported settled, in order.
+	pub settled_epochs: Vec<u32>,
 }
 
 // `L`, `S` and escrow live in storage, as the runtime's do, so a refused chunk rolls them back.
@@ -164,6 +168,14 @@ impl RewardsSnapshot for MockSnapshot {
 		let amount = held.remove(&credential).filter(|a| *a > 0)?;
 		put_escrow(&held);
 		Some((address, amount))
+	}
+
+	fn complete(_snapshot: McEpochNumber) -> bool {
+		with_state(|s| !s.snapshot_incomplete)
+	}
+
+	fn settled(epoch: McEpochNumber) {
+		with_state(|s| s.settled_epochs.push(epoch.0));
 	}
 }
 

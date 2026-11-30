@@ -102,7 +102,7 @@ fn block() -> u32 {
 fn run_until_settled() -> u32 {
 	for blocks in 1..=50 {
 		block();
-		if ClosedEpochs::<Test>::get().is_empty() {
+		if Rewards::closed_epochs().is_empty() {
 			return blocks;
 		}
 	}
@@ -261,7 +261,7 @@ fn a_block_takes_at_most_its_budget_of_steps() {
 		release(u128::MAX / 2);
 		rewards_of_epoch_5();
 		let mut steps = Vec::new();
-		while !ClosedEpochs::<Test>::get().is_empty() {
+		while !Rewards::closed_epochs().is_empty() {
 			steps.push(block());
 			assert!(steps.len() < 50);
 		}
@@ -336,7 +336,69 @@ fn a_reward_for_a_closed_epoch_is_ignored() {
 		rewards_of_epoch_5();
 		Rewards::note_block_reward(e(5), B, 1_000, 0);
 		assert_eq!(PoolRewards::<Test>::get(e(5), B), P_B);
-		assert_eq!(ClosedEpochs::<Test>::get().into_inner(), vec![e(5)]);
+		assert_eq!(Rewards::closed_epochs(), vec![e(5)]);
 		assert_eq!(OpenEpoch::<Test>::get(), Some(e(6)));
+	});
+}
+
+#[test]
+fn a_settled_epoch_is_reported_so_its_snapshots_can_go() {
+	new_test_ext().execute_with(|| {
+		snapshot();
+		release(u128::MAX / 2);
+		rewards_of_epoch_5();
+		run_until_settled();
+		assert_eq!(with_state(|s| s.settled_epochs.clone()), vec![5]);
+	});
+}
+
+#[test]
+fn epochs_waiting_for_released_night_queue_up_without_limit_and_all_settle() {
+	new_test_ext().execute_with(|| {
+		snapshot();
+		// Nothing released: every epoch's settlement waits, and 40 of them close meanwhile.
+		for epoch in 5..45 {
+			Rewards::note_block_reward(e(epoch), A, 10, 1);
+		}
+		Rewards::note_block_reward(e(45), A, 10, 1);
+		for _ in 0..10 {
+			block();
+		}
+		assert_eq!(Rewards::closed_epochs(), (5..45).map(e).collect::<Vec<_>>());
+		assert_eq!(settled(), 0);
+
+		release(u128::MAX / 2);
+		for _ in 0..500 {
+			if Rewards::closed_epochs().is_empty() {
+				break;
+			}
+			block();
+		}
+		assert!(Rewards::closed_epochs().is_empty());
+		assert_eq!(settled(), 40 * 11);
+		assert_eq!(with_state(|s| s.settled_epochs.clone()), (5..45).collect::<Vec<_>>());
+	});
+}
+
+#[test]
+fn the_split_waits_for_a_snapshot_whose_rows_are_still_coming_in() {
+	new_test_ext().execute_with(|| {
+		snapshot();
+		release(u128::MAX / 2);
+		with_state(|s| s.snapshot_incomplete = true);
+		rewards_of_epoch_5();
+		for _ in 0..5 {
+			block();
+		}
+		assert!(paid().is_empty());
+		assert!(
+			System::events()
+				.iter()
+				.all(|r| !matches!(r.event, RuntimeEvent::Rewards(Event::PoolNotSplit { .. })))
+		);
+
+		with_state(|s| s.snapshot_incomplete = false);
+		run_until_settled();
+		assert_eq!(paid().len(), 7);
 	});
 }
