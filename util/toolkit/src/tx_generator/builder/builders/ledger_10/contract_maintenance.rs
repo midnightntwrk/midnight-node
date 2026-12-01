@@ -52,8 +52,8 @@ impl<C: BuilderContext<DefaultDB>> ContractMaintenanceBuilder<C> {
 	) -> Self {
 		use super::type_convert::{convert_contract_address, convert_scheme, convert_wallet_seed};
 
-		// Each committee member carries its own signature scheme (Schnorr or ledger-10 ECDSA); the
-		// pre-ledger-10 ECDSA guard runs earlier via `Builder::relevant_wallet_schemes`.
+		// Each committee member carries its own signature scheme (Schnorr or ledger-9+ ECDSA); the
+		// pre-ledger-9 ECDSA guard runs earlier via `Builder::relevant_wallet_schemes`.
 		let build_committee = |seeds: &[crate::cli_parsers::SchemeSeed]| -> Vec<UnshieldedWallet> {
 			seeds
 				.iter()
@@ -249,7 +249,7 @@ impl<C: BuilderContext<DefaultDB>> BuildTxs for ContractMaintenanceBuilder<C> {
 
 		// Check remove entrypoints. The version (which slot the existing key lives in) is
 		// looked up per-entrypoint rather than assumed, since on ledger 10 a key can be in
-		// either the legacy `V3` (v6) or `V4` (v7) slot depending on what compiled it.
+		// the `V3` (v6), `V4` (v7) or `V5` (v8) slot depending on what compiled it.
 		let mut entrypoints_to_remove = vec![];
 		for e in &self.remove_entrypoints {
 			let entrypoint = EntryPointBuf(e.as_bytes().into());
@@ -273,10 +273,10 @@ impl<C: BuilderContext<DefaultDB>> BuildTxs for ContractMaintenanceBuilder<C> {
 			let key_bytes =
 				std::fs::read(&p).map_err(ContractMaintenanceBuilderError::VerifierKeyLoadError)?;
 
-			// The maintenance-update variant is version- (and, on ledger 10, key-format-)
-			// dependent: pre-ledger-10 ledgers expose only `V3` (2.x key), while ledger 10
-			// accepts either a legacy 2.x key (`V3`) or a 3.x/zk-stdlib-v2 key (`V4`) and
-			// picks the right one by peeking the key file's tag.
+			// The maintenance-update variant is version- (and, from ledger 9, key-format-)
+			// dependent: ledger 8 exposes only `V3` (2.x key), while ledger 10 accepts a 2.x
+			// key (`V3`), a 3.x key (`V4`) or a 4.x key (`V5`) and picks the right one by
+			// peeking the key file's tag.
 			// `contract_operation_versioned_verifier_key` selects the right variant/type
 			// for the active ledger generation.
 			let versioned_key = contract_operation_versioned_verifier_key(key_bytes)

@@ -47,8 +47,8 @@ impl<C: BuilderContext<DefaultDB>> ContractDeployBuilder<C> {
 		let rng_seed = args.rng_seed;
 		let committee_threshold = args.authority_threshold;
 
-		// Each committee member carries its own signature scheme (Schnorr or ledger-10 ECDSA); the
-		// pre-ledger-10 ECDSA guard runs earlier via `Builder::relevant_wallet_schemes`.
+		// Each committee member carries its own signature scheme (Schnorr or ledger-9+ ECDSA); the
+		// pre-ledger-9 ECDSA guard runs earlier via `Builder::relevant_wallet_schemes`.
 		let mut committee: Vec<UnshieldedWallet> = args
 			.authority_seeds
 			.iter()

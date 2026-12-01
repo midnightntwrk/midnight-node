@@ -28,7 +28,7 @@ use crate::ContractVerifyingKeyBytes;
 
 use midnight_serialize::{peek_tag, tagged_deserialize};
 
-// ECDSA is natively supported from ledger 10.
+// ECDSA is natively supported from ledger 9.
 mod ecdsa;
 pub use ecdsa::{SigningKeyEcdsa, VerifyingKeyEcdsa};
 
@@ -57,7 +57,7 @@ pub use {
 	transient::*, unshielded_offer::*, utxo_output::*, utxo_spend::*, wallet::*,
 };
 
-/// Builds a contract operation from a verifier key plus, from ledger 10 on,
+/// Builds a contract operation from a verifier key plus, from ledger 9 on,
 /// the circuit's zkir. `ir_source` is stored on-chain alongside the verifier
 /// key so the deployed contract's circuits can later be re-proven/upgraded
 /// from chain state alone; it counts toward `max_contract_metadata_size`.

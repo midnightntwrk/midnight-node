@@ -15,7 +15,7 @@
 
 //! ECDSA `UnshieldedWallet` tests.
 //!
-//! ECDSA is a ledger-10+ feature (pre-9 the key types are `unimplemented!()` stubs). Every other
+//! ECDSA is a ledger-9+ feature (pre-9 the key types are `unimplemented!()` stubs). Every other
 //! file here has a byte-identical twin under `ledger_8/`; this one deliberately does not, so the
 //! tests exist and run only where ECDSA is real, avoiding a misleading `ledger_8::…::ecdsa_… ok`.
 //! The whole `wallet` module (hence `UnshieldedWallet` and every test here) is `can-panic`-gated,

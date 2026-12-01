@@ -25,7 +25,7 @@ use crate::ledger_10::{
 };
 
 /// A committee member is a full [`UnshieldedWallet`] rather than a bare Schnorr key, so its
-/// signature scheme (Schnorr or ledger-10 ECDSA) travels with it: the verifying key and the
+/// signature scheme (Schnorr or ledger-9+ ECDSA) travels with it: the verifying key and the
 /// signature are produced via the wallet's scheme-agnostic accessors.
 pub struct ContractMaintenanceAuthorityInfo {
 	pub new_committee: Vec<UnshieldedWallet>,

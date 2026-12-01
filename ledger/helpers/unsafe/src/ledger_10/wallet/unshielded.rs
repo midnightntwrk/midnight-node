@@ -72,7 +72,7 @@ impl std::str::FromStr for UtxoId {
 
 /// Signature scheme backing an unshielded (NIGHT) identity.
 ///
-/// Schnorr is the historical default. ECDSA is only representable from ledger 10 on; selecting it
+/// Schnorr is the historical default. ECDSA is only representable from ledger 9 on; selecting it
 /// against an earlier generation panics deep in [`SigningKeyEcdsa`] — callers (the toolkit CLI)
 /// guard against that and surface a clear error instead.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -197,7 +197,7 @@ impl UnshieldedWallet {
 	}
 
 	/// The verifying key wrapped in this ledger generation's signature-verifying-key type
-	/// (the concrete Schnorr key on ledger 7/8, the scheme enum on ledger 10).
+	/// (the concrete Schnorr key on ledger 7/8, the scheme enum from ledger 9).
 	pub fn verifying_key(&self) -> SignatureVerifyingKey {
 		match &self.keys {
 			Some(UnshieldedWalletKeys::Schnorr { verifying_key, .. }) => {

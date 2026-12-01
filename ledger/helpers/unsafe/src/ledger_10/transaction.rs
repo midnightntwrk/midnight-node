@@ -356,7 +356,7 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 			Some(intent) => (*intent).clone(),
 			None => Intent::empty(&mut rng, ttl),
 		};
-		// Attach the registrations + spends unsigned first: since ledger 10.1.0-rc.3 these dust
+		// Attach the registrations + spends unsigned first: since ledger 9.1.0-rc.3 these dust
 		// fields are folded into the intent's `data_to_sign`, so the whole intent must be
 		// assembled before anything in it is signed (mirrors the ledger's `Intent::sign`).
 		let unsigned_registrations = self

@@ -11,9 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! ECDSA keys for ledger 10 and later.
+//! ECDSA keys for ledger 9 and later.
 //!
-//! From ledger 10 the ledger has a native ECDSA unshielded identity: `coin-structure`
+//! From ledger 9 the ledger has a native ECDSA unshielded identity: `coin-structure`
 //! provides `From<ecdsa::VerifyingKey> for UserAddress` and the signature enums carry an
 //! `ECDSA` variant, so the real `base_crypto` keys are used directly. The `ledger_8` copy
 //! of this file is a set of panicking stubs instead.
