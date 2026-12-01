@@ -257,7 +257,7 @@ pub mod pallet {
 		pallet_prelude::{BlockNumberFor, OriginFor},
 	};
 	use parity_scale_codec::MaxEncodedLen;
-	use sidechain_domain::McTxHash;
+	use sidechain_domain::{McBlockNumber, McTxHash};
 	use sp_partner_chains_bridge::{
 		BridgeDataCheckpoint, INHERENT_IDENTIFIER, InherentError, MainChainScripts,
 		TokenBridgeTransfersV1,
@@ -395,11 +395,11 @@ pub mod pallet {
 		pub fn set_main_chain_scripts(
 			origin: OriginFor<T>,
 			new_scripts: MainChainScripts,
-			data_checkpoint: BridgeDataCheckpoint,
+			data_checkpoint: McBlockNumber,
 		) -> DispatchResult {
 			T::GovernanceOrigin::ensure_origin(origin)?;
 			MainChainScriptsConfiguration::<T>::put(new_scripts);
-			DataCheckpoint::<T>::put(data_checkpoint);
+			DataCheckpoint::<T>::set(Some(BridgeDataCheckpoint::Block(data_checkpoint)));
 			Ok(())
 		}
 	}

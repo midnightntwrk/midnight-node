@@ -59,7 +59,7 @@ mod benchmarks {
 		assert_ok!(Pallet::<T>::set_main_chain_scripts(
 			RawOrigin::Root.into(),
 			T::BenchmarkHelper::main_chain_scripts(),
-			T::BenchmarkHelper::data_checkpoint()
+			McBlockNumber(0)
 		));
 
 		let transfers = T::BenchmarkHelper::transfers(t);
@@ -72,7 +72,7 @@ mod benchmarks {
 	#[benchmark]
 	fn set_main_chain_scripts() {
 		let new_main_chain_scripts = T::BenchmarkHelper::main_chain_scripts();
-		let data_checkpoint = T::BenchmarkHelper::data_checkpoint();
+		let data_checkpoint = McBlockNumber(0);
 
 		#[extrinsic_call]
 		_(RawOrigin::Root, new_main_chain_scripts, data_checkpoint);

@@ -49,7 +49,7 @@ A) main chain (Cardano) scripts data (addresses)
 
 B) data checkpoint (for idempotency)
 
-- Cardano block number or Cardano Transaction Hash (both are valid pointers to Cardano ledger) after which observability will look for bridge transactions.
+- Cardano block number after which observability will look for bridge transactions.
   It depends on the point of Cardano history after which we want the transactions to be included.
 
 Both A) and B) are set with the same extrinsic called `setMainChainScripts` of the `bridge` pallet.

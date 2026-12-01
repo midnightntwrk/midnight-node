@@ -352,8 +352,8 @@ Objective: Collect the essential parameters needed to configure the bridge palle
 
 - IlliquidCirculationSupplyValidatorAddress - can be obtained from the output of the `get-scripts` command (see below).
 
-- dataCheckpoint - it is the lower bound of observability. Chain Genesis UTXO is a good candidate,
-but it can be any UTXO on Cardano, created before the first bridge transfer that should be registered by the Partner Chain
+- dataCheckpoint - it is the lower bound of observability: the number of the last Cardano block whose transfers
+are not registered by the Partner Chain. Pick a block before the first bridge transfer that should be registered.
 
 
 #### 4.1.1 Retrieving the validator address

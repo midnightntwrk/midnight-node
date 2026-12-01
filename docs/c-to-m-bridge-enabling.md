@@ -61,33 +61,11 @@ come straight from the chain's `res/<network>/` config:
 (For Stagenet these are the exact values in the walkthrough's
 [Stagenet reference values](./c-to-m-bridge-walkthrough.md#stagenet-reference-values).)
 
-**`dataCheckpoint`** (`BridgeDataCheckpoint`) — where the observer starts reading
-Cardano. One of:
+**`dataCheckpoint`** (`McBlockNumber`) — the last Cardano block whose
+transfers count as already processed. The observer starts with transfers made in the
+**next** block. This block number should be below the current Midnight Cardano
+reference.
 
-- `Tx(<mc_tx_hash>)` — start just after a specific Cardano tx. The **chain genesis
-  UTXO** is the usual choice, so observation begins from the chain's own start.
-- `Block(<mc_block_number>)` — start from a Cardano block number.
-
-Pick a checkpoint at or before the first bridge transfer you want observed; anything
-locked *before* the checkpoint is not seen.
-
-### Check the checkpoint before submitting
-
-> **A `Tx` checkpoint that Db-Sync does not know halts the chain.** Every validator
-> fails to build bridge inherent data, so no block is produced, including the one that
-> would carry a corrected `setMainChainScripts`. Recovery needs a node-side fix.
-
-For a `Tx(<mc_tx_hash>)` checkpoint, confirm the transaction exists on the Cardano
-network the chain observes. Run this against a fully synced Db-Sync for that network:
-
-```sql
-SELECT block.block_no
-FROM tx JOIN block ON block.id = tx.block_id
-WHERE tx.hash = decode('<mc_tx_hash hex, no 0x>', 'hex');
-```
-
-It must return exactly one row. No row means a wrong hash or the wrong Cardano network:
-do not submit.
 
 On nodes without
 [midnight-node#2369](https://github.com/midnightntwrk/midnight-node/pull/2369), the
@@ -119,7 +97,7 @@ Same mechanics as the approval step in the walkthrough
    Committee propose + vote + close → federated motion close → Root execution).
 
 3. **Verify.** Re-query `bridge.dataCheckpoint()` (above) — it should now hold your
-   `Tx`/`Block` value. The observer picks up from the next block; from here the
+   `Block` value. The observer picks up from the next block; from here the
    [Happy Path walkthrough](./c-to-m-bridge-walkthrough.md) applies.
 
 > On **local-env** the governance keys are the well-known dev keys
