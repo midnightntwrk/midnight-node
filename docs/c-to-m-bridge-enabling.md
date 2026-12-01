@@ -89,13 +89,18 @@ WHERE tx.hash = decode('<mc_tx_hash hex, no 0x>', 'hex');
 It must return exactly one row. No row means a wrong hash or the wrong Cardano network:
 do not submit.
 
-Unless the runtime implements `TokenBridgeCheckpointAheadApi`, the checkpoint must also
-be at or below the stable Cardano tip (Cardano tip minus `cardano_security_parameter`
-blocks). A checkpoint above it is moved back to the stable tip in the next block, and
+The checkpoint must also be at or below the stable Cardano tip (Cardano tip minus
+`cardano_security_parameter` blocks), unless both of these hold:
+
+- the runtime implements `TokenBridgeCheckpointAheadApi`, and
+- every node on the network supports that API.
+
+Otherwise a checkpoint above the stable tip is moved back to it in the next block, and
 transfers it was meant to skip are observed again. Nodes that have
 [midnight-node#2369](https://github.com/midnightntwrk/midnight-node/pull/2369) but not
-`TokenBridgeCheckpointAheadApi` support keep the checkpoint instead, so they reject that
-block and stop syncing.
+`TokenBridgeCheckpointAheadApi` support keep the checkpoint on any runtime, and nodes
+older than that move it back on any runtime, so a network that mixes them with newer
+nodes stops agreeing on that block.
 
 ### Running the call
 

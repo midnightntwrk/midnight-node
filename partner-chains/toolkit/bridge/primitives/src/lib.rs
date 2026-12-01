@@ -408,6 +408,12 @@ pub enum InherentDataCreationError {
 	/// Signals that the current pallet version on the chain is higher than supported by the node's IDP
 	#[error("Unsupported pallet version {0} (highest supported version: {1})")]
 	UnsupportedPalletVersion(u32, u32),
+	/// Signals that the runtime's [TokenBridgeCheckpointAheadApi] version is higher than supported
+	/// by the node's IDP
+	#[error(
+		"Unsupported TokenBridgeCheckpointAheadApi version {0} (highest supported version: {1})"
+	)]
+	UnsupportedCheckpointAheadApiVersion(u32, u32),
 }
 
 #[cfg(feature = "std")]
@@ -530,14 +536,10 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 			return Ok(Self::Inert);
 		};
 
-		let checkpoint_ahead = if api
-			.has_api::<dyn TokenBridgeCheckpointAheadApi<Block>>(parent_hash)?
-			&& api.keeps_checkpoint_ahead(parent_hash)?
-		{
-			CheckpointAhead::Keep
-		} else {
-			CheckpointAhead::MoveBack
-		};
+		let checkpoint_ahead = checkpoint_ahead_for(
+			api.api_version::<dyn TokenBridgeCheckpointAheadApi<Block>>(parent_hash)?,
+			|| api.keeps_checkpoint_ahead(parent_hash),
+		)?;
 
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(
@@ -553,5 +555,84 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		Ok(Self::ActiveV1 {
 			data: TokenBridgeTransfersV1 { transfers, data_checkpoint: new_checkpoint },
 		})
+	}
+}
+
+/// Highest version of [TokenBridgeCheckpointAheadApi] that [TokenBridgeInherentDataProvider] knows
+#[cfg(feature = "std")]
+const CHECKPOINT_AHEAD_API_VERSION: u32 = 1;
+
+/// Selects the [CheckpointAhead] for a runtime from its [TokenBridgeCheckpointAheadApi] version,
+/// which is `None` when the runtime does not implement the API
+///
+/// A version this node does not know is an error, because either choice could disagree with the
+/// nodes that do know it.
+#[cfg(feature = "std")]
+fn checkpoint_ahead_for(
+	api_version: Option<u32>,
+	keeps_checkpoint_ahead: impl FnOnce() -> Result<bool, sp_api::ApiError>,
+) -> Result<CheckpointAhead, InherentDataCreationError> {
+	match api_version {
+		None => Ok(CheckpointAhead::MoveBack),
+		Some(CHECKPOINT_AHEAD_API_VERSION) => Ok(if keeps_checkpoint_ahead()? {
+			CheckpointAhead::Keep
+		} else {
+			CheckpointAhead::MoveBack
+		}),
+		Some(unsupported) => Err(InherentDataCreationError::UnsupportedCheckpointAheadApiVersion(
+			unsupported,
+			CHECKPOINT_AHEAD_API_VERSION,
+		)),
+	}
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+	use super::*;
+
+	fn runtime_says(keeps: bool) -> impl FnOnce() -> Result<bool, sp_api::ApiError> {
+		move || Ok(keeps)
+	}
+
+	// Blocks of runtimes without the API were authored with the checkpoint moved back, so nothing
+	// else verifies them. The runtime must not be asked for a function it does not have.
+	#[test]
+	fn moves_checkpoint_back_for_a_runtime_without_the_api() {
+		let asking_fails = || panic!("runtime without the API was asked");
+
+		let checkpoint_ahead = checkpoint_ahead_for(None, asking_fails).unwrap();
+
+		assert_eq!(checkpoint_ahead, CheckpointAhead::MoveBack);
+	}
+
+	#[test]
+	fn follows_the_runtime_that_has_the_api() {
+		assert_eq!(
+			checkpoint_ahead_for(Some(1), runtime_says(true)).unwrap(),
+			CheckpointAhead::Keep
+		);
+		assert_eq!(
+			checkpoint_ahead_for(Some(1), runtime_says(false)).unwrap(),
+			CheckpointAhead::MoveBack
+		);
+	}
+
+	#[test]
+	fn rejects_an_api_version_it_does_not_know() {
+		let result = checkpoint_ahead_for(Some(2), runtime_says(true));
+
+		assert!(matches!(
+			result,
+			Err(InherentDataCreationError::UnsupportedCheckpointAheadApiVersion(2, 1))
+		));
+	}
+
+	#[test]
+	fn passes_on_a_failing_runtime_call() {
+		let failing = || Err(sp_api::ApiError::UsingSameInstanceForDifferentBlocks);
+
+		let result = checkpoint_ahead_for(Some(1), failing);
+
+		assert!(matches!(result, Err(InherentDataCreationError::ApiError(_))));
 	}
 }

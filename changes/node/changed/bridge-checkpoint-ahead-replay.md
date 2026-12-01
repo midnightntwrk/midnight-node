@@ -11,3 +11,5 @@ Blocks produced on those runtimes were built that way, so a node that kept the c
 rejected them with `IncorrectInherent`. This stopped a from-genesis sync of QANet at block
 3380954, the first bridge inherent after the bridge was enabled with a checkpoint ahead of the
 stable Cardano tip.
+
+Issue: https://github.com/midnightntwrk/midnight-security-engineering/issues/874
