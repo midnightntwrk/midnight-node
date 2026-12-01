@@ -58,11 +58,11 @@ mod tests {
 	}
 
 	#[test]
-	fn resolves_git_dependency_to_semver_with_rev() {
-		// Ledger 10 is a release candidate pinned by git commit (`[patch.crates-io]`), so there
-		// is no tag or branch label, only the commit.
+	fn resolves_git_dependency_to_semver_with_tag_and_rev() {
+		// Ledger 10 is a release candidate pinned by git tag (`[patch.crates-io]`).
 		let v = find_dependency_version("mn-ledger-10").expect("mn-ledger-10 should resolve");
-		assert!(v.starts_with("1.0.0 (rev: "), "unexpected version {v:?}");
+		assert!(v.starts_with("1.0.0 (tag: crate-ledger-10."), "unexpected version {v:?}");
+		assert!(v.contains("rev: "), "missing commit in {v:?}");
 	}
 
 	#[test]

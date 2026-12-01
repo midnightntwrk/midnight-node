@@ -243,7 +243,7 @@ compact-0.33.0/     → @midnight-ntwrk/compact-js* 2.5.5-rc.7 (public npm)
 compact-0.34.0/     → @midnight-ntwrk/compact-js* 2.5.5-rc.8 (compactc 0.34.0; public npm)
 compact-0.35.0/     → @midnight-ntwrk/compact-js* 3.0.0-rc.3 (compactc 0.35.0; public npm)
 compact-0.36.0/     → @midnight-ntwrk/compact-js* 3.0.0 (compactc 0.36.0; public npm)
-compact-0.37.0/     → @midnightntwrk/compact-js* 4.0.0 + ledger 10 era (compactc 0.37.0; vendored tarballs)
+compact-0.37.0/     → @midnightntwrk/compact-js* 4.1.0-ledger10.0 (compactc 0.37.0; vendored tarballs)
 ```
 
 The root package depends on every variant (`@midnight-ntwrk/node-toolkit-compact-<major>.<minor>.<patch>`). At

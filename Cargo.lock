@@ -8078,7 +8078,8 @@ dependencies = [
 [[package]]
 name = "midnight-base-crypto"
 version = "1.1.1"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6dab067703b7d562c8bd7146adb18fda49622a57d0519e135e964bb6225acb5f"
 dependencies = [
  "anyhow",
  "atomic-write-file",
@@ -8110,7 +8111,8 @@ dependencies = [
 [[package]]
 name = "midnight-base-crypto-derive"
 version = "1.1.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "30565daf666e3016d2bb72073e2c3ff61ac3ad123912eec764a72e20758082f2"
 dependencies = [
  "proc-macro2",
  "quote 1.0.45",
@@ -8250,7 +8252,7 @@ dependencies = [
 [[package]]
 name = "midnight-coin-structure"
 version = "4.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=coin-structure-4.0.0-rc.0#1582927389bb1fa1bf9da1339a801e82859b3862"
 dependencies = [
  "fake",
  "lazy_static",
@@ -8402,7 +8404,7 @@ dependencies = [
 [[package]]
 name = "midnight-ledger-static"
 version = "11.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=static-11.0.0-rc.0#87224a8366a81a252facbd78673bf0a4f821e6d1"
 dependencies = [
  "proc-macro2",
  "quote 1.0.45",
@@ -8450,7 +8452,7 @@ dependencies = [
 [[package]]
 name = "midnight-ledger-v10"
 version = "1.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=crate-ledger-10.1.0.0-rc.0#43810fcfd5d6c698faa288d38803d0415da4e0b2"
 dependencies = [
  "anyhow",
  "derive-where",
@@ -9025,7 +9027,7 @@ dependencies = [
 [[package]]
 name = "midnight-onchain-runtime"
 version = "5.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=crate-onchain-runtime-5.0.0-rc.0#08318f95c7699b2326136451e1bbbcd83d8b10bd"
 dependencies = [
  "derive-where",
  "enum_index",
@@ -9089,7 +9091,7 @@ dependencies = [
 [[package]]
 name = "midnight-onchain-state"
 version = "5.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=onchain-state-5.0.0-rc.0#1233a36841124c35550f60ea85cafc57f68e54b5"
 dependencies = [
  "derive-where",
  "fake",
@@ -9153,7 +9155,7 @@ dependencies = [
 [[package]]
 name = "midnight-onchain-vm"
 version = "5.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=onchain-vm-5.0.0-rc.0#59817f00c4b577bbb2a73b53317636177441f7d8"
 dependencies = [
  "derive-where",
  "fake",
@@ -9376,7 +9378,8 @@ dependencies = [
 [[package]]
 name = "midnight-serialize"
 version = "1.2.1"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08c3c1c593d3f7d690a725a0f03432039bdfc7c4c386f9b1550a3409756a9d9b"
 dependencies = [
  "crypto",
  "konst",
@@ -9389,7 +9392,8 @@ dependencies = [
 [[package]]
 name = "midnight-serialize-macros"
 version = "1.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d470675b20968294a11b14680c540c1ba9cccdbe89437ac939dfa688e91baf4"
 dependencies = [
  "proc-macro2",
  "quote 1.0.45",
@@ -9438,7 +9442,7 @@ dependencies = [
 [[package]]
 name = "midnight-storage"
 version = "4.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=storage-4.0.0-rc.0#c93146e687114f1e2e410b47b5f617f0d70088f3"
 dependencies = [
  "contracts",
  "crypto",
@@ -9458,7 +9462,7 @@ dependencies = [
 [[package]]
 name = "midnight-storage-core"
 version = "1.3.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=storage-core-1.3.0-rc.0#8b88a81a008b88614d5d4e4fe8ec78591cc1123a"
 dependencies = [
  "archery",
  "crypto",
@@ -9484,7 +9488,8 @@ dependencies = [
 [[package]]
 name = "midnight-storage-macros"
 version = "1.0.1"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4664170f07ad92866c071806ed13d23a4c1e3ea531342cc5bfdf6aac6c7ea896"
 dependencies = [
  "midnight-serialize-macros",
  "proc-macro2",
@@ -9566,7 +9571,7 @@ dependencies = [
 [[package]]
 name = "midnight-transient-crypto"
 version = "4.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=transient-crypto-4.0.0-rc.1#51492cbce2b51bf4ab7cf07a3975098a76cd193b"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -9814,7 +9819,7 @@ dependencies = [
 [[package]]
 name = "midnight-zswap"
 version = "10.0.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=zswap-10.0.0-rc.0#7e2db7a617d5652ffb916914318f773fff4a7ebd"
 dependencies = [
  "anyhow",
  "derive-where",
@@ -20750,7 +20755,7 @@ dependencies = [
 [[package]]
 name = "v9-to-v10-state-translation"
 version = "0.1.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=ad17dd0c834f99fd42801a3c582bc957cdd363b5#ad17dd0c834f99fd42801a3c582bc957cdd363b5"
+source = "git+https://github.com/midnightntwrk/midnight-ledger?rev=7ab0f1077d1347fd4fcc364c28088c103acff39b#7ab0f1077d1347fd4fcc364c28088c103acff39b"
 dependencies = [
  "midnight-base-crypto",
  "midnight-ledger-v10",

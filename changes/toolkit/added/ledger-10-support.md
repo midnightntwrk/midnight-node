@@ -15,12 +15,14 @@ are spent from their `CoinInfo`, with the Merkle tree index passed as a hint.
 
 `toolkit-js` gains a `compact-0.37.0` variant that emits ledger 10 intents, and `COMPACTC_VERSION`
 moves to `0.37.0-rc.0`. No published `compact-js` or `compact-runtime` targets ledger 10 yet, so
-the variant installs four tarballs vendored under `util/toolkit-js/compact-0.37.0/vendor`:
+the variant installs four tarballs vendored under `util/toolkit-js/compact-0.37.0/vendor`. Their
+versions carry a `-ledger10` suffix, as the same numbers without it are published releases that
+do not target ledger 10. The compiler is the unmodified `compactc` 0.37.0-rc.0 release:
 
-| Tarball                          | Built from                                                          |
-| -------------------------------- | ------------------------------------------------------------------- |
-| `compact-runtime` 0.22.0-rc.0    | `compact` submodule (`ada6d4dd0501`): runtime on `onchain-runtime-v5` |
-| `compact-js`, `-node`, `-command` 4.0.0 | `compact-js` submodule (`73a09f820f51`): adds the ledger 10 era |
+| Tarball                                            | Built from                                                             |
+| -------------------------------------------------- | ---------------------------------------------------------------------- |
+| `compact-runtime` 0.22.0-ledger10.0                | `compact` submodule (`9b6896408d7f`): runtime on `onchain-runtime-v5`  |
+| `compact-js`, `-node`, `-command` 4.1.0-ledger10.0 | `compact-js` submodule (`c10b1aad53af`): adds the ledger 10 era        |
 
 The `compact` submodule points at a fork until that commit is upstream. Swap the tarballs for the
 published packages once they exist. A variant can now declare `toolkit.aliases` and
