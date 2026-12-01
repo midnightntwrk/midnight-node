@@ -4,7 +4,7 @@ use crate::*;
 use TransferRecipient::*;
 use core::str::FromStr;
 use frame_support::{
-	assert_err, assert_ok,
+	assert_err, assert_noop, assert_ok,
 	inherent::{InherentData, ProvideInherent},
 };
 use sidechain_domain::{AssetName, MainchainAddress, McBlockNumber, McTxHash, PolicyId};
@@ -55,11 +55,28 @@ mod set_main_chain_scripts {
 			assert_ok!(Bridge::set_main_chain_scripts(
 				RuntimeOrigin::root(),
 				main_chain_scripts(),
-				data_checkpoint()
+				McBlockNumber(42)
 			));
 
 			assert_eq!(Bridge::get_main_chain_scripts(), Some(main_chain_scripts()));
-			assert_eq!(Bridge::get_data_checkpoint(), Some(data_checkpoint()));
+			assert_eq!(
+				Bridge::get_data_checkpoint(),
+				Some(BridgeDataCheckpoint::Block(McBlockNumber(42)))
+			);
+		})
+	}
+
+	#[test]
+	fn rejects_non_governance_origin() {
+		new_test_ext().execute_with(|| {
+			assert_noop!(
+				Bridge::set_main_chain_scripts(
+					RuntimeOrigin::signed(AccountId32::new([1; 32])),
+					main_chain_scripts(),
+					McBlockNumber(42)
+				),
+				sp_runtime::DispatchError::BadOrigin
+			);
 		})
 	}
 }
@@ -367,7 +384,7 @@ mod provide_inherent {
 
 		let set_main_chain_scripts = Call::set_main_chain_scripts {
 			new_scripts: main_chain_scripts(),
-			data_checkpoint: data_checkpoint(),
+			data_checkpoint: McBlockNumber(42),
 		};
 
 		assert_eq!(Bridge::is_inherent(&handle_transfers), true);
