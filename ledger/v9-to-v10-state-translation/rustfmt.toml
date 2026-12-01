@@ -1,2 +1,0 @@
-# Upstream formatting (rustfmt defaults), so `src/` and `tests/` stay byte-identical to
-# midnight-ledger and a re-vendor is a plain copy.

@@ -15,20 +15,23 @@ is left unchanged.
 A node may still boot on a ledger 8 or ledger 9 genesis: the ledger arena is seeded with the
 generation the genesis state is tagged with.
 
-Dependencies (release candidates are not on crates.io, so each is pinned by git tag):
+Dependencies (release candidates are not on crates.io, so each is pinned by git commit or tag):
 
 | Crate                     | Version | Source                                        |
 | ------------------------- | ------- | --------------------------------------------- |
-| midnight-ledger-v10       | 1.0.0   | ledger tag `crate-ledger-10.1.0.0-rc.0`       |
-| midnight-zswap            | 10.0.0  | ledger tag `zswap-10.0.0-rc.0`                |
-| midnight-onchain-runtime  | 5.0.0   | ledger tag `crate-onchain-runtime-5.0.0-rc.0` |
-| midnight-onchain-state    | 5.0.0   | ledger tag `onchain-state-5.0.0-rc.0`         |
-| midnight-onchain-vm       | 5.0.0   | ledger tag `onchain-vm-5.0.0-rc.0`            |
-| midnight-storage          | 4.0.0   | ledger tag `storage-4.0.0-rc.0`               |
-| midnight-storage-core     | 1.3.0   | ledger tag `storage-core-1.3.0-rc.0`          |
-| midnight-transient-crypto | 4.0.0   | ledger tag `transient-crypto-4.0.0-rc.1`      |
-| midnight-coin-structure   | 4.0.0   | ledger tag `coin-structure-4.0.0-rc.0`        |
-| midnight-ledger-static    | 11.0.0  | ledger tag `static-11.0.0-rc.0`               |
+| midnight-ledger-v10       | 1.0.0   | ledger commit `ad17dd0c834f`                  |
+| midnight-zswap            | 10.0.0  | ledger commit `ad17dd0c834f`                  |
+| midnight-onchain-runtime  | 5.0.0   | ledger commit `ad17dd0c834f`                  |
+| midnight-onchain-state    | 5.0.0   | ledger commit `ad17dd0c834f`                  |
+| midnight-onchain-vm       | 5.0.0   | ledger commit `ad17dd0c834f`                  |
+| midnight-storage          | 4.0.0   | ledger commit `ad17dd0c834f`                  |
+| midnight-storage-core     | 1.3.0   | ledger commit `ad17dd0c834f`                  |
+| midnight-transient-crypto | 4.0.0   | ledger commit `ad17dd0c834f`                  |
+| midnight-coin-structure   | 4.0.0   | ledger commit `ad17dd0c834f`                  |
+| midnight-ledger-static    | 11.0.0  | ledger commit `ad17dd0c834f`                  |
+| midnight-serialize        | 1.2.1   | ledger commit `ad17dd0c834f` (was crates.io)  |
+| midnight-base-crypto      | 1.1.1   | ledger commit `ad17dd0c834f` (was crates.io)  |
+| midnight-storage-macros   | 1.0.1   | ledger commit `ad17dd0c834f` (was crates.io)  |
 | midnight-zkir             | 4.0.0   | midnight-zkir tag `zkir-4.0.0-rc.1`           |
 | midnight-zk-stdlib        | 3.0.0   | midnight-zk tag `midnight-zk-stdlib-v3.0.0-rc.2` |
 | midnight-transient-crypto | 3.1.0   | crates.io (was 3.0.1)                         |
@@ -43,8 +46,18 @@ crates.io `midnight-storage-core` 1.2.3, `midnight-storage` 3.0.0, `midnight-tra
 9.1.0.2 release differs from the rc.0 tree only by its version-bump and release-notes commits.
 The `midnight-zkir` 3.2.0 to 3.2.1 bump is registry to registry and was not diffed.
 
-The state translation table is vendored in `ledger/v9-to-v10-state-translation`, byte-identical
-to the ledger repository's `state-translation/v9-to-v10` branch. It replaces a git dependency
-because that branch builds its ledger 10 side by path, against a tree older than rc.0.
+The state translation table and every ledger 10 crate come from one commit of the ledger
+repository (`ad17dd0c834f`, branch `giles-state-translation-v9-to-v10-rc0`): the
+`state-translation/v9-to-v10` branch with `ledger-10.1.0.0-rc.0` merged in. The translation
+crate takes its ledger 10 side by path, so it unifies with the node's ledger 10 only when both
+share a source. Each crate directory in that commit matches its per-crate rc.0 tag apart from
+`Cargo.toml`. `midnight-serialize`, `midnight-base-crypto`, their macro crates and
+`midnight-storage-macros` now also resolve to that commit for every ledger generation; their
+sources match the crates.io releases they replace, bar a copyright header.
+
+The 48 commits rc.0 has over the translation branch were read for stored-state changes: none.
+They add the `ProtocolMint` system transaction (`system-transaction[v10]`), re-measure proof
+sizes and move zswap proving to ZKIR v4; `ledger-state[v19]` and `contract-state[v9]` are
+unchanged, and the table's closure and tag tests pass on the merged tree.
 
 PR: TODO
