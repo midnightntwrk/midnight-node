@@ -13,8 +13,19 @@ and wallets carry over unchanged. Cached wallet states and ledger snapshots save
 Contract verifier keys tagged `verifier-key[v8]` go in the new `V5` slot. Contract-owned coins
 are spent from their `CoinInfo`, with the Merkle tree index passed as a hint.
 
-`toolkit-js` still targets ledger 9: no `compact-runtime` release pairs with
-`onchain-runtime-v5` yet.
+`toolkit-js` gains a `compact-0.37.0` variant that emits ledger 10 intents, and `COMPACTC_VERSION`
+moves to `0.37.0-rc.0`. No published `compact-js` or `compact-runtime` targets ledger 10 yet, so
+the variant installs four tarballs vendored under `util/toolkit-js/compact-0.37.0/vendor`:
+
+| Tarball                          | Built from                                                          |
+| -------------------------------- | ------------------------------------------------------------------- |
+| `compact-runtime` 0.22.0-rc.0    | `compact` submodule (`ada6d4dd0501`): runtime on `onchain-runtime-v5` |
+| `compact-js`, `-node`, `-command` 4.0.0 | `compact-js` submodule (`73a09f820f51`): adds the ledger 10 era |
+
+The `compact` submodule points at a fork until that commit is upstream. Swap the tarballs for the
+published packages once they exist. A variant can now declare `toolkit.aliases` and
+`toolkit.ledgerEra` in its `package.json`: the ledger 10 `compact-js` lives under the
+`@midnightntwrk` scope, binds ledger 10 at `/v10/effect`, and selects its era with `--ledger-era`.
 
 PR: https://github.com/midnightntwrk/midnight-node/pull/2537
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2461
