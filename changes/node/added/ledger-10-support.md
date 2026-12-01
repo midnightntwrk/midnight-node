@@ -60,4 +60,5 @@ They add the `ProtocolMint` system transaction (`system-transaction[v10]`), re-m
 sizes and move zswap proving to ZKIR v4; `ledger-state[v19]` and `contract-state[v9]` are
 unchanged, and the table's closure and tag tests pass on the merged tree.
 
-PR: TODO
+PR: https://github.com/midnightntwrk/midnight-node/pull/2537
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2461

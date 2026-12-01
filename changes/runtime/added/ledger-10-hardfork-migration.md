@@ -19,4 +19,5 @@ functions that older node binaries do not provide.
 Two ledger errors are new, both from the `ProtocolMint` system transaction: `ZeroMintAmount`
 (code 147) and `UtxoAlreadyPresent` (code 148). No runtime call applies `ProtocolMint` yet.
 
-PR: TODO
+PR: https://github.com/midnightntwrk/midnight-node/pull/2537
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2461

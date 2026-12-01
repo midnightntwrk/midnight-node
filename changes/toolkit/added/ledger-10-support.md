@@ -16,4 +16,5 @@ are spent from their `CoinInfo`, with the Merkle tree index passed as a hint.
 `toolkit-js` still targets ledger 9: no `compact-runtime` release pairs with
 `onchain-runtime-v5` yet.
 
-PR: TODO
+PR: https://github.com/midnightntwrk/midnight-node/pull/2537
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2461
