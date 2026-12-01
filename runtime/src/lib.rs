@@ -1473,6 +1473,12 @@ impl_runtime_apis! {
 		}
 	}
 
+	impl sp_partner_chains_bridge::TokenBridgeCheckpointAheadApi<Block> for Runtime {
+		fn keeps_checkpoint_ahead() -> bool {
+			true
+		}
+	}
+
 	impl pallet_c2m_bridge::C2MBridgeApi<Block> for Runtime {
 		fn get_approved_mc_tx_hashes() -> Vec<sidechain_domain::McTxHash> {
 			C2MBridge::get_approved_mc_tx_hashes()

@@ -42,7 +42,8 @@ use sp_blockchain::HeaderBackend;
 use sp_consensus_aura::Slot;
 use sp_inherents::CreateInherentDataProviders;
 use sp_partner_chains_bridge::{
-	TokenBridgeDataSource, TokenBridgeIDPRuntimeApi, TokenBridgeInherentDataProvider,
+	TokenBridgeCheckpointAheadApi, TokenBridgeDataSource, TokenBridgeIDPRuntimeApi,
+	TokenBridgeInherentDataProvider,
 };
 use sp_runtime::traits::{Block as BlockT, Header, Zero};
 use sp_session_validator_management::SessionValidatorManagementApi;
@@ -93,6 +94,7 @@ where
 	T::Api: CNightObservationApi<Block>,
 	T::Api: FederatedAuthorityObservationApi<Block>,
 	T::Api: TokenBridgeIDPRuntimeApi<Block>,
+	T::Api: TokenBridgeCheckpointAheadApi<Block>,
 {
 	type InherentDataProviders = (
 		sp_consensus_aura::inherents::InherentDataProvider,
@@ -246,6 +248,7 @@ where
 	T::Api: CNightObservationApi<Block>,
 	T::Api: FederatedAuthorityObservationApi<Block>,
 	T::Api: TokenBridgeIDPRuntimeApi<Block>,
+	T::Api: TokenBridgeCheckpointAheadApi<Block>,
 {
 	type InherentDataProviders = (
 		sp_timestamp::InherentDataProvider,

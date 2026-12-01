@@ -83,7 +83,7 @@
 //! where
 //!     Block: sp_runtime::traits::Block,
 //!     T: sp_api::ProvideRuntimeApi<Block> + Send + Sync,
-//!     T::Api: TokenBridgeIDPRuntimeApi<Block> + Send + Sync
+//!     T::Api: TokenBridgeIDPRuntimeApi<Block> + TokenBridgeCheckpointAheadApi<Block> + Send + Sync
 //! {
 //!     /*
 //!      Create other IDPs
@@ -352,6 +352,21 @@ pub enum BridgeDataCheckpoint {
 	TxReserveTransfer(McTxHash),
 }
 
+/// Data checkpoint a data source returns, with no transfers, when the checkpoint it is given is
+/// ahead of the observed Cardano block
+#[cfg(feature = "std")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckpointAhead {
+	/// The given checkpoint, unchanged
+	Keep,
+	/// The observed Cardano block, which moves the checkpoint back so that the transfers it had
+	/// passed are observed again
+	///
+	/// Blocks of runtimes without [TokenBridgeCheckpointAheadApi] were authored this way, so
+	/// verifying them needs it.
+	MoveBack,
+}
+
 /// Interface for data sources that can be used by [TokenBridgeInherentDataProvider]
 #[cfg(feature = "std")]
 #[async_trait::async_trait]
@@ -364,12 +379,16 @@ pub trait TokenBridgeDataSource<RecipientAddress>: Send + Sync {
 	/// Transfers are returned in the order they were made and can be cut off at any point, also
 	/// between the two transfers of one Cardano transaction, so any `max_transfers` limit of at
 	/// least one allows processing to progress.
+	///
+	/// A `data_checkpoint` ahead of `current_mc_block` yields no transfers and the checkpoint
+	/// selected by `checkpoint_ahead`.
 	async fn get_transfers(
 		&self,
 		main_chain_scripts: MainChainScripts,
 		data_checkpoint: BridgeDataCheckpoint,
 		max_transfers: u32,
 		current_mc_block: McBlockHash,
+		checkpoint_ahead: CheckpointAhead,
 	) -> Result<
 		(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
 		Box<dyn std::error::Error + Send + Sync>,
@@ -436,6 +455,16 @@ sp_api::decl_runtime_apis! {
 		/// Returns last data checkpoint saved in the pallet
 		fn get_last_data_checkpoint() -> Option<BridgeDataCheckpoint>;
 	}
+
+	/// Runtime API telling [TokenBridgeInherentDataProvider] what to do with a data checkpoint that
+	/// is ahead of the observed Cardano block, see [CheckpointAhead]
+	///
+	/// This is a separate API rather than a version of [TokenBridgeIDPRuntimeApi] because nodes
+	/// reject versions of that API they do not know, which would halt them at the runtime upgrade.
+	pub trait TokenBridgeCheckpointAheadApi {
+		/// Returns whether such a checkpoint is kept rather than moved back to the observed block
+		fn keeps_checkpoint_ahead() -> bool;
+	}
 }
 
 #[cfg(feature = "std")]
@@ -453,7 +482,7 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 	where
 		Block: BlockT,
 		T: ProvideRuntimeApi<Block> + Send + Sync,
-		T::Api: TokenBridgeIDPRuntimeApi<Block>,
+		T::Api: TokenBridgeIDPRuntimeApi<Block> + TokenBridgeCheckpointAheadApi<Block>,
 	{
 		let api = client.runtime_api();
 
@@ -483,7 +512,9 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 	) -> Result<Self, InherentDataCreationError>
 	where
 		Block: BlockT,
-		Api: TokenBridgeIDPRuntimeApi<Block>,
+		Api: TokenBridgeIDPRuntimeApi<Block>
+			+ TokenBridgeCheckpointAheadApi<Block>
+			+ sp_api::ApiExt<Block>,
 	{
 		let max_transfers = api.get_max_transfers_per_block(parent_hash)?;
 		let Some(last_checkpoint) = api.get_last_data_checkpoint(parent_hash)? else {
@@ -499,8 +530,23 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 			return Ok(Self::Inert);
 		};
 
+		let checkpoint_ahead = if api
+			.has_api::<dyn TokenBridgeCheckpointAheadApi<Block>>(parent_hash)?
+			&& api.keeps_checkpoint_ahead(parent_hash)?
+		{
+			CheckpointAhead::Keep
+		} else {
+			CheckpointAhead::MoveBack
+		};
+
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts, last_checkpoint, max_transfers, current_mc_hash)
+			.get_transfers(
+				main_chain_scripts,
+				last_checkpoint,
+				max_transfers,
+				current_mc_hash,
+				checkpoint_ahead,
+			)
 			.await
 			.map_err(InherentDataCreationError::DataSourceError)?;
 

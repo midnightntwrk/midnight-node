@@ -12,8 +12,8 @@ use sidechain_domain::{
 	AssetName, MainchainAddress, McBlockHash, McBlockNumber, McTxHash, PolicyId,
 };
 use sp_partner_chains_bridge::{
-	BridgeDataCheckpoint, BridgeTransferV1, MainChainScripts, TokenBridgeDataSource,
-	TransferRecipient,
+	BridgeDataCheckpoint, BridgeTransferV1, CheckpointAhead, MainChainScripts,
+	TokenBridgeDataSource, TransferRecipient,
 };
 use sqlx::PgPool;
 use std::str::FromStr;
@@ -268,7 +268,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 2;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -285,7 +285,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 5;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -304,7 +304,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 5;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -323,7 +323,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -338,7 +338,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -356,7 +356,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 1;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -375,7 +375,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 7;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -398,7 +398,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 1;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -419,7 +419,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -436,7 +436,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -455,7 +455,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -476,7 +476,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -494,7 +494,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -509,12 +509,60 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
 		assert_eq!(transfers, vec![]);
 		assert_eq!(new_checkpoint, data_checkpoint)
+	}
+
+	// Blocks of runtimes that do not keep such a checkpoint carry the observed block instead, and
+	// re-deriving anything else makes their inherent check fail.
+	async fn moves_block_checkpoint_ahead_of_current_block_back(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+		let data_checkpoint = BridgeDataCheckpoint::Block(McBlockNumber(4));
+		let current_mc_block = block_2_hash();
+		let max_transfers = 32;
+
+		let (transfers, new_checkpoint) = data_source
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::MoveBack)
+			.await
+			.unwrap();
+
+		assert_eq!(transfers, vec![]);
+		assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(2)))
+	}
+
+	async fn moves_tx_checkpoint_ahead_of_current_block_back(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+		// `user_transfer_2_tx` is in block 4
+		let data_checkpoint = BridgeDataCheckpoint::Tx(user_transfer_2_tx());
+		let current_mc_block = block_3_hash();
+		let max_transfers = 32;
+
+		let (transfers, new_checkpoint) = data_source
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::MoveBack)
+			.await
+			.unwrap();
+
+		assert_eq!(transfers, vec![]);
+		assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(3)))
+	}
+
+	async fn checkpoint_ahead_setting_does_not_affect_a_checkpoint_behind_current_block(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+		let data_checkpoint = BridgeDataCheckpoint::Block(McBlockNumber(1));
+		let current_mc_block = block_4_hash();
+		let max_transfers = 5;
+
+		let keep = data_source
+			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block.clone(), CheckpointAhead::Keep)
+			.await
+			.unwrap();
+		let move_back = data_source
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::MoveBack)
+			.await
+			.unwrap();
+
+		assert_eq!(keep, move_back)
 	}
 
 	async fn utxos_from_checkpoint_block_are_not_included_in_result(data_source: &dyn TokenBridgeDataSource<ByteString>) {
@@ -523,7 +571,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 10;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, CheckpointAhead::Keep)
 			.await
 			.unwrap();
 
@@ -640,6 +688,7 @@ async fn cache_lookahead_is_measured_from_current_time() {
 			BridgeDataCheckpoint::Block(McBlockNumber(0)),
 			32,
 			block_6_hash(),
+			CheckpointAhead::Keep,
 		)
 		.await
 		.unwrap();
@@ -690,6 +739,7 @@ async fn cache_serves_a_requested_block_above_the_stable_tip() {
 			BridgeDataCheckpoint::Block(McBlockNumber(0)),
 			32,
 			block_5_hash(),
+			CheckpointAhead::Keep,
 		)
 		.await
 		.unwrap();

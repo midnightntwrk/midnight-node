@@ -88,6 +88,7 @@ observed_async_trait!(
 			data_checkpoint: BridgeDataCheckpoint,
 			max_transfers: u32,
 			current_mc_block_hash: McBlockHash,
+			checkpoint_ahead: CheckpointAhead,
 		) -> Result<
 			(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
 			Box<dyn std::error::Error + Send + Sync>,
@@ -118,10 +119,13 @@ observed_async_trait!(
 				},
 			};
 
-			// Moving a checkpoint ahead of the current block back to it would return transfers it
-			// has already passed.
 			if resolved_checkpoint.get_block_number() > current_mc_block.block_no {
-				return Ok((vec![], data_checkpoint));
+				let checkpoint = checkpoint_ahead_of(
+					data_checkpoint,
+					current_mc_block.block_no,
+					checkpoint_ahead,
+				);
+				return Ok((vec![], checkpoint));
 			}
 
 			let txs = get_bridge_txs(
@@ -149,6 +153,21 @@ impl TokenBridgeDataSourceImpl {
 		get_block_info_for_tx_hash(&self.pool, tx_hash.into()).await?.ok_or_else(|| {
 			format!("Could not find block info for data checkpoint tx: {tx_hash:?}").into()
 		})
+	}
+}
+
+/// Checkpoint returned for a `data_checkpoint` that is ahead of the observed Cardano block
+///
+/// [CheckpointAhead::MoveBack] must equal what [txs_to_transfers] returns for the empty range up
+/// to `observed_block`.
+fn checkpoint_ahead_of(
+	data_checkpoint: BridgeDataCheckpoint,
+	observed_block: BlockNumber,
+	checkpoint_ahead: CheckpointAhead,
+) -> BridgeDataCheckpoint {
+	match checkpoint_ahead {
+		CheckpointAhead::Keep => data_checkpoint,
+		CheckpointAhead::MoveBack => BridgeDataCheckpoint::Block(observed_block.into()),
 	}
 }
 

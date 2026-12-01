@@ -135,6 +135,7 @@ observed_async_trait!(
 			data_checkpoint: BridgeDataCheckpoint,
 			max_transfers: u32,
 			current_mc_block_hash: McBlockHash,
+			checkpoint_ahead: CheckpointAhead,
 		) -> Result<
 			(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
 			Box<dyn std::error::Error + Send + Sync>,
@@ -145,10 +146,11 @@ observed_async_trait!(
 
 			let resolved_checkpoint = self.resolve_data_checkpoint(&data_checkpoint).await?;
 
-			// Moving a checkpoint ahead of `to_block` back to it would return transfers it has
-			// already passed.
 			if resolved_checkpoint.get_block_number() > to_block {
-				return Ok((vec![], data_checkpoint));
+				return Ok((
+					vec![],
+					checkpoint_ahead_of(data_checkpoint, to_block, checkpoint_ahead),
+				));
 			}
 
 			let max_txs = max_txs_to_read(max_transfers);

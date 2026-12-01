@@ -114,9 +114,9 @@
 //! processing progresses, so the value only needs to be selected high enough for the chain to
 //! keep up with the volume of transfers coming in.
 //!
-//! The last thing to implement in the runtime is the runtime API used by the observability
-//! layer to access the configuration stored in the pallet. This is straightforward and
-//! involves only calling methods defined on the pallet:
+//! The last things to implement in the runtime are the runtime APIs used by the observability
+//! layer. `TokenBridgeIDPRuntimeApi` only calls methods defined on the pallet, and a new chain's
+//! `TokenBridgeCheckpointAheadApi` should return `true`, see `CheckpointAhead`:
 //!
 //! ```rust,ignore
 //! impl sp_partner_chains_bridge::TokenBridgeIDPRuntimeApi<Block> for Runtime {
@@ -131,6 +131,12 @@
 //! 	}
 //! 	fn get_last_data_checkpoint() -> Option<BridgeDataCheckpoint> {
 //! 		Bridge::get_data_checkpoint()
+//! 	}
+//! }
+//!
+//! impl sp_partner_chains_bridge::TokenBridgeCheckpointAheadApi<Block> for Runtime {
+//! 	fn keeps_checkpoint_ahead() -> bool {
+//! 		true
 //! 	}
 //! }
 //! ```
