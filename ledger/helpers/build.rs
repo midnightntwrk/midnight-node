@@ -17,7 +17,7 @@
 //! Versions").
 //!
 //! Why `cargo metadata` and not a hand-rolled lock parse: the resolve graph keys each dependency by
-//! its *workspace alias* (`mn_ledger`, `mn_ledger_8`, `mn_ledger_9`), so two aliases that rename the
+//! its *workspace alias* (`mn_ledger_8`, `mn_ledger_9`, `mn_ledger_10`), so two aliases that rename the
 //! same crate (`midnight-ledger` 7.0.3 and 8.1.0) are distinct nodes — no version-spec
 //! disambiguation guesswork. `--locked` keeps the resolve deterministic (no lockfile mutation);
 //! `--offline` is deliberately *not* used, since the registry/git cache may not be warm when the
@@ -26,8 +26,11 @@
 use cargo_metadata::MetadataCommand;
 
 /// Workspace dependency alias (as cargo normalises it: hyphens → underscores) → env var name.
-const LEDGER_ALIASES: [(&str, &str); 2] =
-	[("mn_ledger_8", "LEDGER_8_VERSION"), ("mn_ledger_9", "LEDGER_9_VERSION")];
+const LEDGER_ALIASES: [(&str, &str); 3] = [
+	("mn_ledger_8", "LEDGER_8_VERSION"),
+	("mn_ledger_9", "LEDGER_9_VERSION"),
+	("mn_ledger_10", "LEDGER_10_VERSION"),
+];
 
 fn main() {
 	let meta = MetadataCommand::new()

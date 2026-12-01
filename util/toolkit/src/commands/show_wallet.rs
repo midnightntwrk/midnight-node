@@ -116,10 +116,18 @@ pub async fn execute(
 				fork_wallet_result_v8(result)
 			},
 			|ctx| {
+				let seed_v9 =
+					crate::tx_generator::builder::builders::ledger_9::type_convert::convert_wallet_seed(seed.clone());
 				let result = crate::commands::fork::ledger_9::show_wallet::show_wallet_from_seed(
-					&ctx, seed.clone(), args.debug,
+					&ctx, seed_v9, args.debug,
 				);
 				fork_wallet_result_v9(result)
+			},
+			|ctx| {
+				let result = crate::commands::fork::ledger_10::show_wallet::show_wallet_from_seed(
+					&ctx, seed.clone(), args.debug,
+				);
+				fork_wallet_result_v10(result)
 			},
 		))
 	} else {
@@ -150,10 +158,21 @@ pub async fn execute(
 				fork_wallet_result_v8(result)
 			},
 			|ctx| {
+				let addr_v9 =
+				crate::tx_generator::builder::builders::ledger_9::type_convert::convert_wallet_address(
+					&address_clone,
+				);
 				let result = crate::commands::fork::ledger_9::show_wallet::show_wallet_from_address(
-					&ctx, address,
+					&ctx, addr_v9,
 				);
 				fork_wallet_result_v9(result)
+			},
+			|ctx| {
+				let result =
+					crate::commands::fork::ledger_10::show_wallet::show_wallet_from_address(
+						&ctx, address,
+					);
+				fork_wallet_result_v10(result)
 			},
 		))
 	}
@@ -184,7 +203,11 @@ async fn execute_indexer(
 	let result = match &synced.context {
 		IndexerLedgerContext::Ledger9(ctx) => {
 			use crate::commands::fork::ledger_9::show_wallet::show_wallet_from_indexer;
-			fork_wallet_result_v9(show_wallet_from_indexer(ctx, seed, args.debug).await)
+			let seed_v9 =
+				crate::tx_generator::builder::builders::ledger_9::type_convert::convert_wallet_seed(
+					seed,
+				);
+			fork_wallet_result_v9(show_wallet_from_indexer(ctx, seed_v9, args.debug).await)
 		},
 		IndexerLedgerContext::Ledger8(ctx) => {
 			use crate::commands::fork::ledger_8::show_wallet::show_wallet_from_indexer;
@@ -204,6 +227,16 @@ fn fork_wallet_result_v9(
 	result: crate::commands::fork::ledger_9::show_wallet::ShowWalletResult,
 ) -> ShowWalletResult {
 	use crate::commands::fork::ledger_9::show_wallet::ShowWalletResult as R;
+	match result {
+		R::Debug(s, u) => ShowWalletResult::Debug(s, u),
+		R::Json(j) => ShowWalletResult::Json(j),
+	}
+}
+
+fn fork_wallet_result_v10(
+	result: crate::commands::fork::ledger_10::show_wallet::ShowWalletResult,
+) -> ShowWalletResult {
+	use crate::commands::fork::ledger_10::show_wallet::ShowWalletResult as R;
 	match result {
 		R::Debug(s, u) => ShowWalletResult::Debug(s, u),
 		R::Json(j) => ShowWalletResult::Json(j),

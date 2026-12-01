@@ -4,6 +4,7 @@ members = [
     "ledger",
     "ledger/helpers",
     "ledger/helpers/unsafe",
+    "ledger/v9-to-v10-state-translation",
     "metadata",
     "node",
     "pallets/midnight",
@@ -84,7 +85,7 @@ transient-crypto = { version = "^2.0.0", package = "midnight-transient-crypto" }
 # transient-crypto 2.2.0's new tagged-IR trait methods.
 zkir = { version = "^2.2.0", package = "midnight-zkir" }
 # ZKIR v3 (compactc 0.36+ emits only v3). Keep in step with `mn-ledger-9`'s own zkir 3.x dep so they unify.
-zkir-v3 = { version = "=3.2.0", package = "midnight-zkir" }
+zkir-v3 = { version = "=3.2.1", package = "midnight-zkir" }
 
 # Ledger 8 (compatible with layout-v2)
 # coin-structure, transient-crypto (2.x) and zkir are shared above so reuse those entries.
@@ -116,7 +117,16 @@ onchain-state-ledger-9 = { version = "=4.0.1", package = "midnight-onchain-state
 ledger-storage-ledger-9 = { version = "=3.0.0", package = "midnight-storage", features = ["parity-db", "state-translation"] }
 zswap-ledger-9 = { version = "=9.0.1", package = "midnight-zswap" }
 coin-structure-ledger-9 = { version = "=3.0.1", package = "midnight-coin-structure" }
-transient-crypto-ledger-9 = { version = "=3.0.1", package = "midnight-transient-crypto" }
+transient-crypto-ledger-9 = { version = "^3.1.0", package = "midnight-transient-crypto" }
+
+# Ledger 10 (midnight-ledger-v10 crate). Pre-release: the rc tags are wired via [patch.crates-io].
+mn-ledger-10 = { version = "=1.0.0", package = "midnight-ledger-v10" }
+onchain-runtime-ledger-10 = { version = "=5.0.0", package = "midnight-onchain-runtime" }
+onchain-state-ledger-10 = { version = "=5.0.0", package = "midnight-onchain-state" }
+ledger-storage-ledger-10 = { version = "=4.0.0", package = "midnight-storage", features = ["parity-db", "state-translation"] }
+zswap-ledger-10 = { version = "=10.0.0", package = "midnight-zswap" }
+coin-structure-ledger-10 = { version = "=4.0.0", package = "midnight-coin-structure" }
+transient-crypto-ledger-10 = { version = "=4.0.0", package = "midnight-transient-crypto" }
 
 # v8->v9 state translation table, maintained by the ledger team. Unpublished, so it is pinned
 # by git tag; the tag (commit 39cfd05) keeps the commit reachable whatever becomes of the PR
@@ -125,8 +135,11 @@ transient-crypto-ledger-9 = { version = "=3.0.1", package = "midnight-transient-
 # and one `midnight-storage-core` arena.
 v8-to-v9-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "state-translation-v8-v9-node-2.1.101" }
 
+# v9->v10 state translation table, vendored (see its Cargo.toml for why).
+v9-to-v10-state-translation = { path = "ledger/v9-to-v10-state-translation" }
+
 # Storage core v2 layout
-midnight-storage-core = { version = "1.2.3", features = ["layout-v2", "gc-v1"] }
+midnight-storage-core = { version = "1.3.0", features = ["layout-v2", "gc-v1"] }
 
 # res can't currently dep on mn-ledger without it bringing in non-std deps (which annoys the runtime).
 midnight-serialize = { version = "=1.2.1", package = "midnight-serialize" }
@@ -465,6 +478,20 @@ zeroize = { opt-level = 3 }
 
 
 [patch.crates-io]
+midnight-ledger-v10 = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "crate-ledger-10.1.0.0-rc.0" }
+midnight-zswap = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "zswap-10.0.0-rc.0" }
+midnight-onchain-runtime = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "crate-onchain-runtime-5.0.0-rc.0" }
+midnight-onchain-state = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "onchain-state-5.0.0-rc.0" }
+midnight-onchain-vm = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "onchain-vm-5.0.0-rc.0" }
+midnight-coin-structure = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "coin-structure-4.0.0-rc.0" }
+midnight-ledger-static = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "static-11.0.0-rc.0" }
+midnight-storage-core = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "storage-core-1.3.0-rc.0" }
+midnight-storage-v4 = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "storage-4.0.0-rc.0", package = "midnight-storage" }
+midnight-transient-crypto-v4 = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "transient-crypto-4.0.0-rc.1", package = "midnight-transient-crypto" }
+midnight-zk-stdlib = { git = "https://github.com/midnightntwrk/midnight-zk", tag = "midnight-zk-stdlib-v3.0.0-rc.2" }
+midnight-circuits = { git = "https://github.com/midnightntwrk/midnight-zk", tag = "midnight-zk-stdlib-v3.0.0-rc.2" }
+midnight-proofs = { git = "https://github.com/midnightntwrk/midnight-zk", tag = "midnight-zk-stdlib-v3.0.0-rc.2" }
+midnight-curves = { git = "https://github.com/midnightntwrk/midnight-zk", tag = "midnight-zk-stdlib-v3.0.0-rc.2" }
 yamux = { git = "https://github.com/midnightntwrk/rust-yamux", branch = "yamux-v0.12.2" }
 parity-db = { git = "https://github.com/midnightntwrk/parity-db.git", branch = "master" }
 

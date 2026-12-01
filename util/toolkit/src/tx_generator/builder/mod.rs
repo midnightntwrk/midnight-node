@@ -16,8 +16,8 @@ use builders::{DoNothingBuilder, compute_batches_seeds};
 use clap::{Args, Subcommand, ValueEnum};
 pub use midnight_ledger_unsafe_helpers::CoinSelectionStrategy;
 use midnight_ledger_unsafe_helpers::fork::fork_aware_context::{
-	ForkAwareLedgerContext, apply_block_8, apply_block_9, block_context_from_raw_8,
-	block_context_from_raw_9, fork_context_8_to_9,
+	ForkAwareLedgerContext, apply_block_8, apply_block_9, apply_block_10, block_context_from_raw_8,
+	block_context_from_raw_9, block_context_from_raw_10, fork_context_8_to_9, fork_context_9_to_10,
 };
 use midnight_ledger_unsafe_helpers::*;
 use midnight_node_ledger_helpers::fork::raw_block_data::{LedgerVersion, RawBlockData};
@@ -31,8 +31,9 @@ use std::{
 use crate::{
 	cli_parsers as cli,
 	fetcher::{
-		fetch_storage::WalletStateCaching, wallet_state_cache,
-		wallet_state_cache::CachedWalletState,
+		fetch_storage::WalletStateCaching,
+		wallet_state_cache,
+		wallet_state_cache::{CacheError, CachedWalletState, LedgerSnapshot},
 	},
 	serde_def::SourceTransactions,
 };
@@ -756,9 +757,8 @@ impl Builder {
 
 	/// Construct a versioned builder for the appropriate ledger version.
 	///
-	/// Dispatches on `fork_ctx.version()`:
-	/// - Ledger8 → builds with ledger_8 types
-	/// - None (pass-through builders) → defaults to ledger_8
+	/// Dispatches on `fork_ctx.version()`, building with that ledger generation's types;
+	/// `None` (pass-through builders) needs no context.
 	pub fn to_versioned_builder(
 		self,
 		fork_ctx: Option<ForkAwareLedgerContext>,
@@ -774,8 +774,12 @@ impl Builder {
 						self_clone.clone().to_builder_v8(Arc::new(context), prover)
 					},
 					|context| {
+						let prover = Self::make_prover_v9(prover_config);
+						self_clone.clone().to_builder_v9(Arc::new(context), prover)
+					},
+					|context| {
 						let prover = Self::make_prover(prover_config);
-						self.to_builder_v9(Arc::new(context), prover)
+						self.to_builder_v10(Arc::new(context), prover)
 					},
 				)
 			},
@@ -809,7 +813,7 @@ impl Builder {
 				self.to_builder_v8(ctx.clone(), Self::make_prover_v8(prover_config))
 			},
 			IndexerLedgerContext::Ledger9(ctx) => {
-				self.to_builder_v9(ctx.clone(), Self::make_prover(prover_config))
+				self.to_builder_v9(ctx.clone(), Self::make_prover_v9(prover_config))
 			},
 		}
 	}
@@ -831,6 +835,23 @@ impl Builder {
 		}
 	}
 
+	fn make_prover_v9(
+		config: &ProverConfig,
+	) -> Arc<
+		dyn midnight_ledger_unsafe_helpers::ledger_9::ProofProvider<
+				midnight_ledger_unsafe_helpers::ledger_9::DefaultDB,
+			>,
+	> {
+		match config {
+			ProverConfig::Local => {
+				Arc::new(midnight_ledger_unsafe_helpers::ledger_9::LocalProofServer::new())
+			},
+			ProverConfig::Remote(url) => {
+				Arc::new(crate::remote_prover::RemoteProofServer::new(url.clone()))
+			},
+		}
+	}
+
 	fn make_prover(config: &ProverConfig) -> Arc<dyn ProofProvider<DefaultDB>> {
 		match config {
 			ProverConfig::Local => Arc::new(LocalProofServer::new()),
@@ -840,10 +861,66 @@ impl Builder {
 		}
 	}
 
-	fn to_builder_v9<C: BuilderContext<DefaultDB>>(
+	fn to_builder_v10<C: BuilderContext<DefaultDB>>(
 		self,
 		context: Arc<C>,
 		prover: Arc<dyn ProofProvider<DefaultDB>>,
+	) -> Result<Box<dyn BuildTxs<Error = DynamicError>>, BuilderConstructionError> {
+		fn constr(
+			builder: impl BuildTxs + Send + Sync + 'static,
+		) -> Box<dyn BuildTxs<Error = DynamicError>> {
+			Box::new(DynamicTransactionBuilder { builder })
+		}
+
+		use builders::ledger_10 as v10;
+
+		Ok(match self {
+			Builder::Batches(args) => constr(v10::BatchesBuilder::new(args, context, prover)),
+			Builder::ContractSimple(call) => match call {
+				ContractCall::Deploy(args) => {
+					constr(v10::ContractDeployBuilder::new(args, context, prover))
+				},
+				ContractCall::Call(args) => {
+					constr(v10::ContractCallBuilder::new(args, context, prover))
+				},
+				ContractCall::Maintenance(args) => {
+					constr(v10::ContractMaintenanceBuilder::new(args, context, prover))
+				},
+			},
+			Builder::ContractCustom(args) => {
+				constr(v10::CustomContractBuilder::new(args, context, prover))
+			},
+			Builder::ClaimRewards(args) => {
+				constr(v10::ClaimRewardsBuilder::new(args, context, prover))
+			},
+			Builder::SingleTx(args) => {
+				constr(v10::single_tx::SingleTxBuilder::new(args, context, prover))
+			},
+			Builder::RegisterDustAddress(args) => {
+				constr(v10::RegisterDustAddressBuilder::new(args, context, prover))
+			},
+			Builder::DeregisterDustAddress(args) => {
+				constr(v10::DeregisterDustAddressBuilder::new(args, context, prover))
+			},
+			Builder::BatchSingleTx(args) => {
+				constr(v10::batch_single_tx::BatchSingleTxBuilder::new(args, context, prover))
+			},
+			Builder::Send => constr(v10::DoNothingBuilder::new()),
+		})
+	}
+
+	fn to_builder_v9<
+		C: midnight_ledger_unsafe_helpers::ledger_9::BuilderContext<
+				midnight_ledger_unsafe_helpers::ledger_9::DefaultDB,
+			>,
+	>(
+		self,
+		context: Arc<C>,
+		prover: Arc<
+			dyn midnight_ledger_unsafe_helpers::ledger_9::ProofProvider<
+					midnight_ledger_unsafe_helpers::ledger_9::DefaultDB,
+				>,
+		>,
 	) -> Result<Box<dyn BuildTxs<Error = DynamicError>>, BuilderConstructionError> {
 		fn constr(
 			builder: impl BuildTxs + Send + Sync + 'static,
@@ -997,7 +1074,7 @@ fn ecdsa_seeds_keyed_at_fork(
 	schemes: &WalletSchemes,
 	initial_version: LedgerVersion,
 ) -> Vec<WalletSeed> {
-	if initial_version == LedgerVersion::Ledger9 {
+	if initial_version != LedgerVersion::Ledger8 {
 		return Vec::new();
 	}
 	seeds
@@ -1079,7 +1156,7 @@ pub fn ensure_ecdsa_supported(
 	ledger_version: LedgerVersion,
 	schemes: &WalletSchemes,
 ) -> Result<(), BuilderConstructionError> {
-	if ledger_version != LedgerVersion::Ledger9
+	if ledger_version == LedgerVersion::Ledger8
 		&& schemes.values().any(|scheme| *scheme == UnshieldedSignatureScheme::Ecdsa)
 	{
 		return Err(BuilderConstructionError::EcdsaNotSupportedForLedger(ledger_version));
@@ -1134,6 +1211,31 @@ fn inject_cached_wallets(
 					at_height, e
 				)
 			});
+	}
+}
+
+fn inject_cached_wallets_9(
+	ctx: &midnight_ledger_unsafe_helpers::ledger_9::context::LedgerContext<Db9>,
+	wallets: &[(WalletSeed, CachedWalletState)],
+	ledger_state: &midnight_ledger_unsafe_helpers::ledger_9::LedgerState<Db9>,
+	at_height: u64,
+	schemes: &WalletSchemes,
+) {
+	for (seed, state) in wallets {
+		let scheme = scheme_of(schemes, seed);
+		wallet_state_cache::ledger_9::inject_wallet_from_cache_9(
+			ctx,
+			state,
+			seed,
+			scheme,
+			ledger_state,
+		)
+		.unwrap_or_else(|e| {
+			panic!(
+				"failed to inject wallet at height {}: {} — clear caches and retry",
+				at_height, e
+			)
+		});
 	}
 }
 
@@ -1206,8 +1308,8 @@ async fn initialize_context(
 		},
 		LedgerVersion::Ledger9 => {
 			let (ctx, _, _) = timed!(
-				"restore_context_from_ledger_snapshot",
-				wallet_state_cache::restore_context_from_ledger_snapshot(&snapshot)
+				"restore_context_from_ledger_snapshot_9",
+				wallet_state_cache::ledger_9::restore_context_from_ledger_snapshot_9(&snapshot)
 			)
 			.unwrap_or_else(|e| {
 				panic!(
@@ -1217,15 +1319,28 @@ async fn initialize_context(
 			});
 			ForkAwareLedgerContext::Ledger9(ctx)
 		},
+		LedgerVersion::Ledger10 => {
+			let (ctx, _, _) = timed!(
+				"restore_context_from_ledger_snapshot",
+				wallet_state_cache::restore_context_from_ledger_snapshot(&snapshot)
+			)
+			.unwrap_or_else(|e| {
+				panic!(
+					"failed to restore ledger snapshot at height {}: {} — clear caches and retry",
+					start_height, e
+				)
+			});
+			ForkAwareLedgerContext::Ledger10(ctx)
+		},
 	}
 }
 
 /// The one place deciding which cache entries a replay can consume; the rest are
 /// dropped and their seeds replayed from genesis. An entry's generation is that of
-/// the block at its height. Ledger-9 entries inject mid-replay at any height;
+/// the block at its height. Ledger-9+ entries inject mid-replay at any height;
 /// ledger-8 entries only at a ledger-8 snapshot restore, which needs every seed
 /// cached at one height on a chain still on ledger 8 - anything else would splice
-/// the entry into a later ledger-9 state and silently skip the blocks in between.
+/// the entry into a later ledger state and silently skip the blocks in between.
 fn discard_unusable_cache(
 	uncached_seeds: &mut Vec<WalletSeed>,
 	cached: &mut Vec<(WalletSeed, CachedWalletState)>,
@@ -1235,8 +1350,9 @@ fn discard_unusable_cache(
 		let i = blocks.partition_point(|b| b.number <= height);
 		i.checked_sub(1).map(|i| blocks[i].ledger_version())
 	};
-	let is_ledger9 =
-		|ws: &CachedWalletState| version_at(ws.block_height) == Some(LedgerVersion::Ledger9);
+	let is_ledger9 = |ws: &CachedWalletState| {
+		version_at(ws.block_height).is_some_and(|v| v != LedgerVersion::Ledger8)
+	};
 
 	let ledger8_entries = cached.iter().filter(|(_, ws)| !is_ledger9(ws)).count();
 	if ledger8_entries == 0 {
@@ -1246,7 +1362,7 @@ fn discard_unusable_cache(
 	let tip_version = blocks.last().map(|b| b.ledger_version());
 	let restore_height = cached.first().map(|(_, ws)| ws.block_height);
 	let reason = if tip_version != Some(LedgerVersion::Ledger8) {
-		"the chain has moved on to ledger 9"
+		"the chain has moved past ledger 8"
 	} else if !uncached_seeds.is_empty() {
 		"some requested seeds have no cache entry"
 	} else if ledger8_entries == cached.len()
@@ -1346,7 +1462,7 @@ fn replay_blocks_9(
 				events.clear();
 			}
 			let ls = ctx.ledger_state.lock().expect("ledger_state lock poisoned").clone();
-			inject_cached_wallets(ctx, to_inject, &ls, block.number, schemes);
+			inject_cached_wallets_9(ctx, to_inject, &ls, block.number, schemes);
 			remaining = rest;
 		}
 
@@ -1373,7 +1489,7 @@ fn replay_blocks_9(
 	if !remaining.is_empty() {
 		let ls = ctx.ledger_state.lock().expect("ledger_state lock poisoned").clone();
 		let height = blocks_sorted_by_height.last().map(|b| b.number).unwrap_or(0);
-		inject_cached_wallets(ctx, remaining, &ls, height, schemes);
+		inject_cached_wallets_9(ctx, remaining, &ls, height, schemes);
 	}
 
 	if let Some(block) = blocks_sorted_by_height.last() {
@@ -1381,30 +1497,88 @@ fn replay_blocks_9(
 	}
 }
 
-/// Fork a ledger-8 context to ledger 9, install the `keyed_at_fork` ECDSA keys and replay the
-/// ledger-9 blocks. Returns the ledger-8 context unchanged when there are none.
-fn fork_8_to_9_if_needed(
-	ctx8: midnight_ledger_unsafe_helpers::ledger_8::context::LedgerContext<Db8>,
-	l9_blocks: &[RawBlockData],
-	cached: &[(WalletSeed, CachedWalletState)],
+fn replay_blocks_10(
+	ctx: &LedgerContext<DefaultDB>,
+	blocks_sorted_by_height: &[RawBlockData],
+	wallets_sorted_by_height: &[(WalletSeed, CachedWalletState)],
 	schemes: &WalletSchemes,
-	keyed_at_fork: &[WalletSeed],
-) -> ForkAwareLedgerContext {
-	if l9_blocks.is_empty() {
-		ForkAwareLedgerContext::Ledger8(ctx8)
-	} else {
-		let ctx9 =
-			timed!("fork_context_8_to_9", fork_context_8_to_9(ctx8)).expect("fork 8 to 9 failed");
-		for seed in keyed_at_fork {
-			ctx9.install_unshielded_keys(seed, scheme_of(schemes, seed));
+) {
+	let mut events: Vec<midnight_ledger_unsafe_helpers::Event<DefaultDB>> = Vec::new();
+	let mut remaining = wallets_sorted_by_height;
+	let total = blocks_sorted_by_height.len();
+	let mut last_info_at = std::time::Instant::now();
+
+	for (i, block) in blocks_sorted_by_height.iter().enumerate() {
+		let n = remaining.partition_point(|(_, ws)| ws.block_height < block.number);
+		if n > 0 {
+			let (to_inject, rest) = remaining.split_at(n);
+			if !events.is_empty() {
+				ctx.update_dust_from_events(events.as_slice());
+				events.clear();
+			}
+			let ls = ctx.ledger_state.lock().expect("ledger_state lock poisoned").clone();
+			inject_cached_wallets(ctx, to_inject, &ls, block.number, schemes);
+			remaining = rest;
 		}
-		replay_blocks_9(&ctx9, l9_blocks, cached, schemes);
-		ForkAwareLedgerContext::Ledger9(ctx9)
+
+		events.extend(apply_block_10(ctx, block));
+
+		let is_last = i + 1 == total;
+		if events.len() >= DUST_BATCH_SIZE || is_last {
+			ctx.update_dust_from_events(events.as_slice());
+			events.clear();
+			log::debug!("[perf] replay_blocks_10 progress: {}/{} blocks", i + 1, total);
+		}
+
+		// See note in `replay_blocks_8`: heartbeat must be evaluated every
+		// iteration, not gated on the event-flush condition, so sparse
+		// chains still get a "still alive" signal at the 30 s cadence.
+		if last_info_at.elapsed() >= REPLAY_INFO_HEARTBEAT {
+			log_replay_progress(i + 1, total);
+			last_info_at = std::time::Instant::now();
+		}
+	}
+
+	// Inject remaining wallets at the last replayed block height.
+	// This handles the case where some wallets are cached at the tip with no new blocks.
+	if !remaining.is_empty() {
+		let ls = ctx.ledger_state.lock().expect("ledger_state lock poisoned").clone();
+		let height = blocks_sorted_by_height.last().map(|b| b.number).unwrap_or(0);
+		inject_cached_wallets(ctx, remaining, &ls, height, schemes);
+	}
+
+	if let Some(block) = blocks_sorted_by_height.last() {
+		ctx.update_dust_from_block(&block_context_from_raw_10(block));
 	}
 }
 
-/// Replays blocks across a potential Ledger8->Ledger9 fork boundary, injecting cached wallets
-/// at their saved height and installing `keyed_at_fork` identities' ECDSA keys at the fork.
+/// Fork a ledger-8 context to ledger 9 and install the `keyed_at_fork` ECDSA keys.
+fn fork_8_to_9(
+	ctx8: midnight_ledger_unsafe_helpers::ledger_8::context::LedgerContext<Db8>,
+	schemes: &WalletSchemes,
+	keyed_at_fork: &[WalletSeed],
+) -> midnight_ledger_unsafe_helpers::ledger_9::context::LedgerContext<Db9> {
+	let ctx9 =
+		timed!("fork_context_8_to_9", fork_context_8_to_9(ctx8)).expect("fork 8 to 9 failed");
+	for seed in keyed_at_fork {
+		ctx9.install_unshielded_keys(
+			&midnight_ledger_unsafe_helpers::ledger_9::WalletSeed::try_from(seed.as_bytes())
+				.expect("wallet seed conversion between versions"),
+			convert_scheme_9(scheme_of(schemes, seed)),
+		);
+	}
+	ctx9
+}
+
+fn convert_scheme_9(
+	scheme: UnshieldedSignatureScheme,
+) -> midnight_ledger_unsafe_helpers::ledger_9::UnshieldedSignatureScheme {
+	builders::ledger_9::type_convert::convert_scheme(scheme)
+}
+
+/// Replays blocks across the ledger fork boundaries in them (8->9, 9->10), injecting cached
+/// wallets at their saved height and installing `keyed_at_fork` identities' ECDSA keys at the
+/// 8->9 fork.
 pub(crate) fn replay_blocks(
 	fork_ctx: ForkAwareLedgerContext,
 	blocks: &[RawBlockData],
@@ -1422,23 +1596,61 @@ pub(crate) fn replay_blocks(
 
 	let t_replay = std::time::Instant::now();
 
-	let fork_8_to_9_idx = blocks.partition_point(|b| b.ledger_version() == LedgerVersion::Ledger8);
-	let (l8_blocks, l9_blocks) = blocks.split_at(fork_8_to_9_idx);
+	// Blocks are sorted by height and ledger versions only move forward.
+	let i8 = blocks.partition_point(|b| b.ledger_version() == LedgerVersion::Ledger8);
+	let i9 = blocks.partition_point(|b| b.ledger_version() != LedgerVersion::Ledger10);
+	let (l8_blocks, rest) = blocks.split_at(i8);
+	let (l9_blocks, l10_blocks) = rest.split_at(i9 - i8);
+	// A wallet cached at height h holds the state after block h, so it belongs to the
+	// generation of the blocks up to h. With no ledger-10 blocks left to replay, the
+	// context's own generation decides.
+	let cached_9_len = match l10_blocks.first() {
+		Some(first) => cached.partition_point(|(_, ws)| ws.block_height < first.number),
+		None if fork_ctx.version() == LedgerVersion::Ledger10 => 0,
+		None => cached.len(),
+	};
+	let (cached_9, cached_10) = cached.split_at(cached_9_len);
 
-	// Replay each version's blocks in order, forking the context across the
-	// 8->9 boundary as needed. The fork performs a real state
-	// translation (see `fork_context_8_to_9`) so post-hardfork transactions are
-	// built at ledger 9, matching the upgraded chain.
-	let result = match fork_ctx {
+	// Each fork performs a real state translation (see `fork_context_8_to_9` and
+	// `fork_context_9_to_10`), so later transactions are built at the chain's ledger.
+	let ctx = match fork_ctx {
 		ForkAwareLedgerContext::Ledger8(ctx8) => {
 			replay_blocks_8(&ctx8, l8_blocks);
-			fork_8_to_9_if_needed(ctx8, l9_blocks, cached, schemes, keyed_at_fork)
+			if rest.is_empty() {
+				ForkAwareLedgerContext::Ledger8(ctx8)
+			} else {
+				ForkAwareLedgerContext::Ledger9(fork_8_to_9(ctx8, schemes, keyed_at_fork))
+			}
 		},
+		other => {
+			assert!(l8_blocks.is_empty(), "Ledger8 blocks with a {:?} context", other.version());
+			other
+		},
+	};
+	let ctx = match ctx {
 		ForkAwareLedgerContext::Ledger9(ctx9) => {
-			assert!(l8_blocks.is_empty(), "Ledger8 blocks with Ledger9 context");
-			replay_blocks_9(&ctx9, l9_blocks, cached, schemes);
-			ForkAwareLedgerContext::Ledger9(ctx9)
+			replay_blocks_9(&ctx9, l9_blocks, cached_9, schemes);
+			if l10_blocks.is_empty() {
+				ForkAwareLedgerContext::Ledger9(ctx9)
+			} else {
+				ForkAwareLedgerContext::Ledger10(
+					timed!("fork_context_9_to_10", fork_context_9_to_10(ctx9))
+						.expect("fork 9 to 10 failed"),
+				)
+			}
 		},
+		ForkAwareLedgerContext::Ledger10(ctx10) => {
+			assert!(l9_blocks.is_empty(), "Ledger9 blocks with a Ledger10 context");
+			ForkAwareLedgerContext::Ledger10(ctx10)
+		},
+		ctx8 => ctx8,
+	};
+	let result = match ctx {
+		ForkAwareLedgerContext::Ledger10(ctx10) => {
+			replay_blocks_10(&ctx10, l10_blocks, cached_10, schemes);
+			ForkAwareLedgerContext::Ledger10(ctx10)
+		},
+		other => other,
 	};
 
 	log::debug!("[perf] block replay: {} blocks in {:?}", blocks.len(), t_replay.elapsed());
@@ -1655,6 +1867,10 @@ pub async fn build_fork_aware_context_cached_with_schemes(
 	// event vec on a tx-less block.
 	if let Some(synthetic) = synthetic_dust_warp {
 		match &fork_ctx {
+			ForkAwareLedgerContext::Ledger10(ctx10) => {
+				let _events = apply_block_10(ctx10, synthetic);
+				ctx10.update_dust_from_block(&block_context_from_raw_10(synthetic));
+			},
 			ForkAwareLedgerContext::Ledger9(ctx9) => {
 				let _events = apply_block_9(ctx9, synthetic);
 				ctx9.update_dust_from_block(&block_context_from_raw_9(synthetic));
@@ -1679,8 +1895,34 @@ async fn try_save_cache_v2(
 	schemes: &WalletSchemes,
 ) {
 	match fork_ctx {
+		ForkAwareLedgerContext::Ledger10(ctx) => {
+			save_cache(
+				|| wallet_state_cache::create_ledger_snapshot(ctx, block_height),
+				|seed, scheme| {
+					wallet_state_cache::create_wallet_snapshot(ctx, seed, scheme, block_height)
+				},
+				wallet_seeds,
+				chain_id,
+				block_height,
+				storage,
+				schemes,
+			)
+			.await
+		},
 		ForkAwareLedgerContext::Ledger9(ctx) => {
-			save_cache_ledger9(ctx, wallet_seeds, chain_id, block_height, storage, schemes).await
+			use wallet_state_cache::ledger_9::{
+				create_ledger_snapshot_9, create_wallet_snapshot_9,
+			};
+			save_cache(
+				|| create_ledger_snapshot_9(ctx, block_height),
+				|seed, scheme| create_wallet_snapshot_9(ctx, seed, scheme, block_height),
+				wallet_seeds,
+				chain_id,
+				block_height,
+				storage,
+				schemes,
+			)
+			.await
 		},
 		ForkAwareLedgerContext::Ledger8(ctx) => {
 			save_cache_ledger8(ctx, wallet_seeds, chain_id, block_height, storage, schemes).await
@@ -1688,7 +1930,7 @@ async fn try_save_cache_v2(
 	}
 }
 
-/// Ledger-8 twin of [`save_cache_ledger9`].
+/// Ledger-8 twin of [`save_cache`].
 async fn save_cache_ledger8(
 	ctx: &midnight_ledger_unsafe_helpers::ledger_8::context::LedgerContext<Db8>,
 	wallet_seeds: &[WalletSeed],
@@ -1746,8 +1988,12 @@ async fn save_cache_ledger8(
 }
 
 /// Persist the ledger snapshot + per-wallet states at `block_height`.
-async fn save_cache_ledger9(
-	ctx: &LedgerContext<DefaultDB>,
+async fn save_cache(
+	create_ledger_snapshot: impl FnOnce() -> Result<LedgerSnapshot, CacheError>,
+	create_wallet_snapshot: impl Fn(
+		&WalletSeed,
+		UnshieldedSignatureScheme,
+	) -> Result<CachedWalletState, CacheError>,
 	wallet_seeds: &[WalletSeed],
 	chain_id: H256,
 	block_height: u64,
@@ -1756,7 +2002,7 @@ async fn save_cache_ledger9(
 ) {
 	// Save ledger snapshot
 	let t = std::time::Instant::now();
-	let snapshot = match wallet_state_cache::create_ledger_snapshot(ctx, block_height) {
+	let snapshot = match create_ledger_snapshot() {
 		Ok(s) => s,
 		Err(e) => {
 			log::warn!("Failed to create ledger snapshot: {}", e);
@@ -1773,19 +2019,12 @@ async fn save_cache_ledger9(
 	let t = std::time::Instant::now();
 	let wallet_snapshots: Vec<_> = wallet_seeds
 		.iter()
-		.filter_map(|seed| {
-			match wallet_state_cache::create_wallet_snapshot(
-				ctx,
-				seed,
-				scheme_of(schemes, seed),
-				block_height,
-			) {
-				Ok(ws) => Some(ws),
-				Err(e) => {
-					log::warn!("Failed to create wallet snapshot: {}", e);
-					None
-				},
-			}
+		.filter_map(|seed| match create_wallet_snapshot(seed, scheme_of(schemes, seed)) {
+			Ok(ws) => Some(ws),
+			Err(e) => {
+				log::warn!("Failed to create wallet snapshot: {}", e);
+				None
+			},
 		})
 		.collect();
 	log::debug!(
@@ -1823,8 +2062,8 @@ async fn save_cache_ledger9(
 pub struct ContextNotLedger8Error(pub LedgerVersion);
 
 #[derive(Debug, thiserror::Error)]
-#[error("chain has not reached ledger 9 (final version: {0:?})")]
-pub struct ContextNotLedger9Error(pub LedgerVersion);
+#[error("chain has not reached ledger 10 (final version: {0:?})")]
+pub struct ContextNotLedger10Error(pub LedgerVersion);
 
 /// Build a fork-aware context from source transactions, returning the raw
 /// `ForkAwareLedgerContext` without extracting a specific version.
@@ -1845,11 +2084,8 @@ pub fn build_fork_aware_context_raw_with_schemes(
 	assert_ecdsa_supported(received_tx.tip_ledger_version(), wallet_seeds, schemes);
 
 	let network_id = &received_tx.network_id;
-	let initial_version = received_tx
-		.blocks
-		.first()
-		.map(|b| b.ledger_version())
-		.unwrap_or(LedgerVersion::Ledger9);
+	let initial_version =
+		received_tx.blocks.first().map(|b| b.ledger_version()).unwrap_or_default();
 
 	let keyed_at_fork = ecdsa_seeds_keyed_at_fork(wallet_seeds, schemes, initial_version);
 	let seeds_with_schemes: Vec<(WalletSeed, UnshieldedSignatureScheme)> = wallet_seeds
@@ -1868,17 +2104,17 @@ pub fn build_fork_aware_context_raw_with_schemes(
 	replay_blocks(ctx, &received_tx.blocks, &[], schemes, &keyed_at_fork)
 }
 
-/// Build a fork-aware context from source transactions, returning a ledger 9 context.
+/// Build a fork-aware context from source transactions, returning a latest-ledger context.
 ///
-/// This handles chains that may have forked to ledger 9 by using
+/// This handles chains that may have forked from older ledgers by using
 /// `ForkAwareLedgerContext` to process blocks across version boundaries.
 pub fn build_fork_aware_context(
 	received_tx: &SourceTransactions,
 	wallet_seeds: &[WalletSeed],
-) -> Result<LedgerContext<DefaultDB>, ContextNotLedger9Error> {
+) -> Result<LedgerContext<DefaultDB>, ContextNotLedger10Error> {
 	let ctx = build_fork_aware_context_raw(received_tx, wallet_seeds);
 	let final_version = ctx.version();
-	ctx.into_ledger9().ok_or(ContextNotLedger9Error(final_version))
+	ctx.into_ledger10().ok_or(ContextNotLedger10Error(final_version))
 }
 
 #[cfg(test)]
@@ -2151,14 +2387,16 @@ mod tests {
 		.into_ledger9()
 		.expect("a forked chain ends on ledger 9");
 
+		use midnight_ledger_unsafe_helpers::ledger_9;
+		let s9 = |s: &WalletSeed| ledger_9::WalletSeed::try_from(s.as_bytes()).unwrap();
 		let wallets = ctx.wallets.lock().unwrap();
-		assert!(wallets.contains_key(&schnorr), "Schnorr wallet must survive the fork");
-		let expected = midnight_ledger_unsafe_helpers::UnshieldedWallet::new(
-			ecdsa.clone(),
-			UnshieldedSignatureScheme::Ecdsa,
-		);
-		let actual =
-			&wallets.get(&ecdsa).expect("ECDSA wallet must exist after the fork").unshielded;
+		assert!(wallets.contains_key(&s9(&schnorr)), "Schnorr wallet must survive the fork");
+		let expected =
+			ledger_9::UnshieldedWallet::new(s9(&ecdsa), ledger_9::UnshieldedSignatureScheme::Ecdsa);
+		let actual = &wallets
+			.get(&s9(&ecdsa))
+			.expect("ECDSA wallet must exist after the fork")
+			.unshielded;
 		assert_eq!(actual.verifying_key(), expected.verifying_key(), "wrong NIGHT identity");
 	}
 
@@ -2177,12 +2415,16 @@ mod tests {
 			.into_ledger9()
 			.expect("a forked chain ends on ledger 9");
 
-		let shielded = |ctx: &LedgerContext<DefaultDB>| {
-			midnight_ledger_unsafe_helpers::ledger_9::serialize_untagged(
-				&ctx.wallets.lock().unwrap()[&ecdsa].shielded.state,
-			)
-			.expect("serialize shielded state")
-		};
+		let ecdsa_9 =
+			midnight_ledger_unsafe_helpers::ledger_9::WalletSeed::try_from(ecdsa.as_bytes())
+				.unwrap();
+		let shielded =
+			|ctx: &midnight_ledger_unsafe_helpers::ledger_9::context::LedgerContext<Db9>| {
+				midnight_ledger_unsafe_helpers::ledger_9::serialize_untagged(
+					&ctx.wallets.lock().unwrap()[&ecdsa_9].shielded.state,
+				)
+				.expect("serialize shielded state")
+			};
 		assert_eq!(shielded(&as_ecdsa), shielded(&as_schnorr), "pre-fork shielded history lost");
 	}
 

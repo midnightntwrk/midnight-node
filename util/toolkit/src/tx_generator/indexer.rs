@@ -22,7 +22,13 @@ use midnight_ledger_unsafe_helpers::{
 use midnight_node_ledger_helpers::fork::raw_block_data::LedgerVersion;
 use subxt::utils::H256;
 
-use super::builder::{WalletSchemes, builders::ledger_8::type_convert::convert_wallet_seed};
+use super::builder::{
+	WalletSchemes,
+	builders::{
+		ledger_8::type_convert::convert_wallet_seed,
+		ledger_9::type_convert::convert_wallet_seed as convert_wallet_seed_9,
+	},
+};
 use super::source::{Source, create_file_wallet_cache};
 use crate::fetcher::{
 	fetch_storage::WalletStateCaching,
@@ -80,6 +86,14 @@ pub async fn sync_indexer(
 		format!("indexer reports protocol version {spec_version}, which is not a supported ledger")
 	})?;
 	log::info!("Indexer chain is at protocol version {spec_version} ({ledger_version:?})");
+	// ponytail: a ledger-10 chain's history spans ledgers 8, 9 and 10, which the indexer wallet
+	// sync can't yet carry across; add it once an indexer serves ledger 10.
+	if ledger_version == LedgerVersion::Ledger10 {
+		return Err(
+			"--indexer-url does not support ledger-10 chains yet; omit it to use block replay"
+				.into(),
+		);
+	}
 
 	// Block 1's hash is the chain identity, matching `SourceTransactions::chain_id`. An indexer
 	// that has not indexed it yet cannot be told apart from another chain's, so caching is off.
@@ -112,10 +126,22 @@ pub async fn sync_indexer(
 	let network = source.network.as_str();
 	let concurrency = source.indexer_concurrency;
 	let (context, mut synced) = match ledger_version {
+		LedgerVersion::Ledger10 => unreachable!("rejected above"),
 		LedgerVersion::Ledger9 => {
+			let seeds_v9: Vec<_> = seeds.iter().cloned().map(convert_wallet_seed_9).collect();
+			let resume_v9 = seeds
+				.iter()
+				.zip(&seeds_v9)
+				.filter_map(|(seed, seed_v9)| Some((seed_v9.clone(), resume.get(seed)?.clone())))
+				.collect();
 			let ctx = ledger_9::IndexerContext::with_client(client.clone(), network, concurrency)
 				.with_fast_sync(!source.no_fast_sync);
-			let synced = ctx.init_wallets(seeds, &resume).await?;
+			let synced_v9 = ctx.init_wallets(&seeds_v9, &resume_v9).await?;
+			let synced: HashMap<_, _> = seeds
+				.iter()
+				.zip(&seeds_v9)
+				.filter_map(|(seed, seed_v9)| Some((seed.clone(), synced_v9.get(seed_v9)?.clone())))
+				.collect();
 			(IndexerLedgerContext::Ledger9(Arc::new(ctx)), synced)
 		},
 		LedgerVersion::Ledger8 => {
@@ -210,7 +236,7 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let chain_id = H256::repeat_byte(0xAB);
 		let key = indexer_wallet_cache_key(
-			&alice,
+			&midnight_ledger_unsafe_helpers::WalletSeed::try_from(alice.as_bytes()).unwrap(),
 			UnshieldedSignatureScheme::Schnorr,
 			LedgerVersion::Ledger9,
 		);

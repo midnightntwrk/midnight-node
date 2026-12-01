@@ -543,9 +543,14 @@ async fn assert_context_reads_match_node(indexer_url: &str, node_ws: &str) {
 		.await
 		.expect("failed to connect to node");
 
+	// The node client decodes with the latest ledger's (tag-identical) parameters type.
 	assert_eq!(
-		ctx.ledger_parameters().await,
-		node.get_ledger_parameters().await.expect("node ledger parameters"),
+		midnight_ledger_unsafe_helpers::ledger_9::serialize(&ctx.ledger_parameters().await)
+			.unwrap(),
+		midnight_ledger_unsafe_helpers::serialize(
+			&node.get_ledger_parameters().await.expect("node ledger parameters")
+		)
+		.unwrap(),
 		"indexer ledger parameters must match the node's",
 	);
 

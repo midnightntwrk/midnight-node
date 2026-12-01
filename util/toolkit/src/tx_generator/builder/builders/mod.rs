@@ -11,16 +11,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-pub mod ledger_9;
-pub use ledger_9::*;
+pub mod ledger_10;
+pub use ledger_10::*;
 
 pub mod ledger_8;
+pub mod ledger_9;
 
 // Conversion impls for encoded zswap types to ledger types.
-// These live here (not in ledger_8/ or ledger_9/) because those directories are
+// These live here (not in a ledger_N/ directory) because those directories are
 // a copy each, which would cause E0119 conflicts wherever versions share types.
-// Ledger 9 uses coin-structure 3.x; ledger 8 uses coin-structure 2.x,
-// so there are exactly two impl sets.
+// Ledgers 8, 9 and 10 use coin-structure 2.x, 3.x and 4.x, so there is one impl set each.
 use crate::toolkit_js::encoded_zswap_local_state::{
 	EncodedOutput, EncodedQualifiedShieldedCoinInfo, EncodedRecipient,
 };
@@ -30,12 +30,17 @@ use midnight_ledger_unsafe_helpers::ledger_8::{
 	ShieldedTokenType as ShieldedTokenTypeV2,
 };
 use midnight_ledger_unsafe_helpers::ledger_9::{
+	CoinInfo as CoinInfoV3, CoinPublicKey as CoinPublicKeyV3, ContractAddress as ContractAddressV3,
+	Nonce as NonceV3, QualifiedInfo as QualifiedInfoV3, Recipient as RecipientV3,
+	ShieldedTokenType as ShieldedTokenTypeV3,
+};
+use midnight_ledger_unsafe_helpers::ledger_10::{
 	CoinInfo, CoinPublicKey, ContractAddress, HashOutput, Nonce, QualifiedInfo, Recipient,
 	ShieldedTokenType,
 };
 
 // All these types are HashOutput newtypes with identical raw bytes in
-// coin-structure 2.x and 3.x (the same invariant type_convert.rs relies on),
+// coin-structure 2.x, 3.x and 4.x (the same invariant type_convert.rs relies on),
 // so conversion is direct byte reconstruction.
 macro_rules! impl_encoded_zswap_conversions {
 	($Recipient:ident, $CoinPublicKey:ident, $ContractAddress:ident,
@@ -86,6 +91,15 @@ impl_encoded_zswap_conversions!(
 	NonceV2,
 	ShieldedTokenTypeV2,
 	QualifiedInfoV2
+);
+impl_encoded_zswap_conversions!(
+	RecipientV3,
+	CoinPublicKeyV3,
+	ContractAddressV3,
+	CoinInfoV3,
+	NonceV3,
+	ShieldedTokenTypeV3,
+	QualifiedInfoV3
 );
 impl_encoded_zswap_conversions!(
 	Recipient,

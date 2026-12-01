@@ -27,7 +27,7 @@ pub mod extract_tx_with_context;
 /// Typed GraphQL/WebSocket client for the Midnight indexer, plus the sync-progress accounting and
 /// concurrency/timeout policy layered over its subscriptions.
 ///
-/// Version-independent (hex blobs, not ledger types), so `ledger_8` and `ledger_9` share it, as
+/// Version-independent (hex blobs, not ledger types), so every `ledger_N` shares it, as
 /// with `CoinSelectionStrategy` below. Only decoding the blobs into wallet updates is
 /// per-generation, in each `ledger_N::context::indexer_context`.
 pub mod indexer_client;
@@ -44,7 +44,7 @@ pub mod replay_stats {
 
 /// Strategy for ordering candidate coins/UTXOs during input selection.
 ///
-/// Defined at the crate root (not inside `ledger_8`/`ledger_9`) so that all versions
+/// Defined at the crate root (not inside a `ledger_N` module) so that all versions
 /// see the same type, allowing it to flow through the toolkit's version-dispatched
 /// builders unchanged.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -86,10 +86,11 @@ pub struct UnshieldedUtxoRaw {
 /// To be deserialized when constructing ContractOperations
 pub struct ContractVerifyingKeyBytes(pub Vec<u8>);
 
+pub mod ledger_10;
 pub mod ledger_8;
 pub mod ledger_9;
 
-pub use ledger_9 as latest;
+pub use ledger_10 as latest;
 
 pub mod fork;
 

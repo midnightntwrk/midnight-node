@@ -425,6 +425,8 @@ impl frame_system::Config for Runtime {
 			Runtime,
 			TechnicalCommitteeCollectiveInstance,
 		>,
+		// Translates the ledger state v9 -> v10 (pallet-midnight storage v2 -> v3).
+		pallet_midnight::migrations::v3::MigrateV2ToV3<Runtime>,
 	);
 	type MultiBlockMigrator = MultiBlockMigrations;
 	type PreInherents = ();

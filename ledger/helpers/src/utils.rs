@@ -17,6 +17,7 @@
 // reflect what was actually resolved and built, and git deps carry their locked tag + commit SHA.
 const LEDGER_8_VERSION: &str = env!("LEDGER_8_VERSION");
 const LEDGER_9_VERSION: &str = env!("LEDGER_9_VERSION");
+const LEDGER_10_VERSION: &str = env!("LEDGER_10_VERSION");
 
 /// Resolved version of a workspace ledger dependency alias, embedded at compile time from
 /// `Cargo.lock`.
@@ -28,6 +29,7 @@ pub fn find_dependency_version(alias: &str) -> Option<String> {
 	match alias {
 		"mn-ledger-8" => Some(LEDGER_8_VERSION.to_owned()),
 		"mn-ledger-9" => Some(LEDGER_9_VERSION.to_owned()),
+		"mn-ledger-10" => Some(LEDGER_10_VERSION.to_owned()),
 		_ => None,
 	}
 }
@@ -40,7 +42,7 @@ mod tests {
 	fn resolves_registry_dependency_to_bare_semver() {
 		// Ledger crates come from crates.io, so the locked source is the registry and the
 		// version carries no git annotation. (`build.rs::format_version` still annotates git
-		// deps with their tag and commit SHA; no workspace alias is git-pinned today.)
+		// deps with their tag and commit SHA; `mn-ledger-10` is git-pinned while ledger 10 is unpublished.)
 		for alias in ["mn-ledger-8", "mn-ledger-9"] {
 			let v =
 				find_dependency_version(alias).unwrap_or_else(|| panic!("{alias} should resolve"));

@@ -22,7 +22,7 @@ use crate::mock::{self, AllPalletsWithSystem, MidnightSystem, RuntimeCall, Test}
 use frame_support::storage::with_storage_layer;
 use midnight_node_ledger::{
 	ephemeral::EphemeralDb,
-	ledger_9::suite::{
+	latest::suite::{
 		self,
 		arena_storage::{DefaultDB, storage::default_storage},
 	},
@@ -314,7 +314,7 @@ pub fn history(max_execs: usize, concurrent_flush: bool) -> impl Strategy<Value 
 fn deploy() -> &'static (Vec<u8>, u64) {
 	static DEPLOY: OnceLock<(Vec<u8>, u64)> = OnceLock::new();
 	DEPLOY.get_or_init(|| {
-		let (tx, ctx) = midnight_ledger_unsafe_helpers::ledger_9::extract_tx_with_context(
+		let (tx, ctx) = midnight_ledger_unsafe_helpers::latest::extract_tx_with_context(
 			midnight_node_res::undeployed::transactions::DEPLOY_TX,
 		);
 		(tx, ctx.tblock.to_secs() * 1000)

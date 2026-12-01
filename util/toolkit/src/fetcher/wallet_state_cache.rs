@@ -382,7 +382,7 @@ pub fn create_ledger_snapshot(
 
 	Ok(LedgerSnapshot {
 		block_height,
-		ledger_version: LedgerVersion::Ledger9,
+		ledger_version: LedgerVersion::Ledger10,
 		ledger_state_bytes,
 		latest_block_context: serializable_context,
 		state_root,
@@ -533,7 +533,12 @@ pub fn inject_wallet_from_cache_8(
 			ledger_8::Wallet::default(seed_8.clone(), ledger_state)
 		},
 		UnshieldedSignatureScheme::Ecdsa => {
-			watch_only_ecdsa_wallet_8(seed, seed_8.clone(), ledger_state)
+			let seed_9 =
+				midnight_ledger_unsafe_helpers::ledger_9::WalletSeed::try_from(seed.as_bytes())
+					.map_err(|_| {
+						CacheError::DeserializeWalletState("seed conversion to ledger 9".into())
+					})?;
+			watch_only_ecdsa_wallet_8(&seed_9, seed_8.clone(), ledger_state)
 		},
 	};
 
@@ -603,9 +608,9 @@ pub fn create_wallet_snapshot(
 pub fn restore_context_from_ledger_snapshot(
 	snapshot: &LedgerSnapshot,
 ) -> Result<(LedgerContext<DefaultDB>, LedgerState<DefaultDB>, u64), CacheError> {
-	if snapshot.ledger_version != LedgerVersion::Ledger9 {
+	if snapshot.ledger_version != LedgerVersion::Ledger10 {
 		return Err(CacheError::DeserializeLedgerState(format!(
-			"snapshot is {:?}, expected Ledger9",
+			"snapshot is {:?}, expected Ledger10",
 			snapshot.ledger_version
 		)));
 	}
@@ -688,6 +693,189 @@ pub fn inject_wallet_from_cache(
 	wallets.insert(seed.clone(), wallet);
 
 	Ok(())
+}
+
+/// Ledger-9 twins of the snapshot/wallet functions above, for chains not yet forked to ledger 10.
+pub mod ledger_9 {
+	use super::{
+		CacheError, CachedWalletState, LedgerSnapshot, LedgerVersion, SerializableBlockContext,
+		compute_state_root, wallet_cache_key,
+	};
+	use midnight_ledger_unsafe_helpers::ledger_9::{
+		BlockContext, DefaultDB, DustLocalState, HashOutput, LedgerContext, LedgerState, Sp,
+		Timestamp, Wallet, WalletState, deserialize_untagged, serialize_untagged,
+	};
+	use midnight_ledger_unsafe_helpers::{UnshieldedSignatureScheme, WalletSeed};
+
+	fn seed_9(seed: &WalletSeed) -> midnight_ledger_unsafe_helpers::ledger_9::WalletSeed {
+		midnight_ledger_unsafe_helpers::ledger_9::WalletSeed::try_from(seed.as_bytes())
+			.expect("wallet seed conversion between versions")
+	}
+
+	fn scheme_9(
+		scheme: UnshieldedSignatureScheme,
+	) -> midnight_ledger_unsafe_helpers::ledger_9::UnshieldedSignatureScheme {
+		use midnight_ledger_unsafe_helpers::ledger_9::UnshieldedSignatureScheme as S9;
+		match scheme {
+			UnshieldedSignatureScheme::Schnorr => S9::Schnorr,
+			UnshieldedSignatureScheme::Ecdsa => S9::Ecdsa,
+		}
+	}
+
+	pub fn serialize_ledger_state_fast_9(
+		state: &LedgerState<DefaultDB>,
+	) -> Result<Vec<u8>, std::io::Error> {
+		use midnight_ledger_unsafe_helpers::mn_ledger_serialize::{
+			GLOBAL_TAG, Serializable, Tagged,
+		};
+
+		let sp = Sp::new(state.clone());
+		let nodes = sp.serialize_to_node_list();
+
+		let tag_prefix = format!("{}{}:", GLOBAL_TAG, LedgerState::<DefaultDB>::tag());
+		let size = tag_prefix.len() + nodes.serialized_size();
+		let mut bytes = Vec::with_capacity(size);
+		bytes.extend_from_slice(tag_prefix.as_bytes());
+		nodes.serialize(&mut bytes)?;
+		Ok(bytes)
+	}
+
+	pub fn create_ledger_snapshot_9(
+		context: &LedgerContext<DefaultDB>,
+		block_height: u64,
+	) -> Result<LedgerSnapshot, CacheError> {
+		let ledger_state = context
+			.ledger_state
+			.lock()
+			.map_err(|_| CacheError::LockPoisoned("ledger_state".to_string()))?;
+		let ledger_state_bytes = serialize_ledger_state_fast_9(&ledger_state)
+			.map_err(|e| CacheError::SerializeLedgerState(e.to_string()))?;
+		drop(ledger_state);
+
+		let state_root = compute_state_root(&ledger_state_bytes);
+		let ctx = context.latest_block_context();
+		Ok(LedgerSnapshot {
+			block_height,
+			ledger_version: LedgerVersion::Ledger9,
+			ledger_state_bytes,
+			latest_block_context: SerializableBlockContext {
+				tblock_secs: ctx.tblock.to_secs(),
+				tblock_err: ctx.tblock_err,
+				parent_block_hash: ctx.parent_block_hash.0,
+				last_block_time: ctx.last_block_time.to_secs(),
+			},
+			state_root,
+		})
+	}
+
+	pub fn create_wallet_snapshot_9(
+		context: &LedgerContext<DefaultDB>,
+		seed: &WalletSeed,
+		scheme: UnshieldedSignatureScheme,
+		block_height: u64,
+	) -> Result<CachedWalletState, CacheError> {
+		let wallets = context
+			.wallets
+			.lock()
+			.map_err(|_| CacheError::LockPoisoned("wallets".to_string()))?;
+		let wallet = wallets.get(&seed_9(seed)).ok_or_else(|| {
+			CacheError::SerializeWalletState("wallet not found in context".into())
+		})?;
+
+		let shielded_state_bytes = serialize_untagged(&wallet.shielded.state)
+			.map_err(|e| CacheError::SerializeWalletState(format!("shielded state: {}", e)))?;
+		let dust_local_state_bytes = wallet
+			.dust
+			.dust_local_state
+			.as_ref()
+			.map(|state| serialize_untagged(&**state))
+			.transpose()
+			.map_err(|e| CacheError::SerializeWalletState(format!("dust state: {}", e)))?;
+
+		Ok(CachedWalletState {
+			seed_hash: wallet_cache_key(seed, scheme),
+			block_height,
+			shielded_state_bytes,
+			dust_local_state_bytes,
+			..Default::default()
+		})
+	}
+
+	pub fn restore_context_from_ledger_snapshot_9(
+		snapshot: &LedgerSnapshot,
+	) -> Result<(LedgerContext<DefaultDB>, LedgerState<DefaultDB>, u64), CacheError> {
+		if snapshot.ledger_version != LedgerVersion::Ledger9 {
+			return Err(CacheError::DeserializeLedgerState(format!(
+				"snapshot is {:?}, expected Ledger9",
+				snapshot.ledger_version
+			)));
+		}
+		if snapshot.state_root != compute_state_root(&snapshot.ledger_state_bytes) {
+			log::error!(
+				"State root mismatch: ledger snapshot may be corrupted (height {})",
+				snapshot.block_height
+			);
+			return Err(CacheError::StateRootMismatch);
+		}
+
+		let ledger_state = crate::fetcher::trusted_deserialize::trusted_deserialize_tagged::<
+			LedgerState<DefaultDB>,
+		>(&snapshot.ledger_state_bytes)
+		.map_err(|e| CacheError::DeserializeLedgerState(e.to_string()))?;
+
+		let context = LedgerContext::new("restored");
+		*context
+			.ledger_state
+			.lock()
+			.map_err(|_| CacheError::LockPoisoned("ledger_state".to_string()))? =
+			Sp::new(ledger_state.clone());
+		*context
+			.latest_block_context
+			.lock()
+			.map_err(|_| CacheError::LockPoisoned("latest_block_context".to_string()))? =
+			Some(BlockContext {
+				tblock: Timestamp::from_secs(snapshot.latest_block_context.tblock_secs),
+				tblock_err: snapshot.latest_block_context.tblock_err,
+				parent_block_hash: HashOutput(snapshot.latest_block_context.parent_block_hash),
+				last_block_time: Timestamp::from_secs(
+					snapshot.latest_block_context.last_block_time,
+				),
+			});
+
+		Ok((context, ledger_state, snapshot.block_height))
+	}
+
+	pub fn inject_wallet_from_cache_9(
+		context: &LedgerContext<DefaultDB>,
+		cached: &CachedWalletState,
+		seed: &WalletSeed,
+		scheme: UnshieldedSignatureScheme,
+		ledger_state: &LedgerState<DefaultDB>,
+	) -> Result<(), CacheError> {
+		let seed = seed_9(seed);
+		let mut wallet = Wallet::new(seed.clone(), ledger_state, scheme_9(scheme));
+
+		if !cached.shielded_state_bytes.is_empty() {
+			wallet.shielded.state = deserialize_untagged::<WalletState<DefaultDB>>(
+				cached.shielded_state_bytes.as_slice(),
+			)
+			.map_err(|e| CacheError::DeserializeWalletState(format!("shielded state: {}", e)))?;
+		}
+		if let Some(ref dust_bytes) = cached.dust_local_state_bytes {
+			let dust_state = deserialize_untagged::<DustLocalState<DefaultDB>>(
+				dust_bytes.as_slice(),
+			)
+			.map_err(|e| CacheError::DeserializeWalletState(format!("dust state: {}", e)))?;
+			wallet.dust.dust_local_state = Some(Sp::new(dust_state));
+		}
+
+		context
+			.wallets
+			.lock()
+			.map_err(|_| CacheError::LockPoisoned("wallets".to_string()))?
+			.insert(seed, wallet);
+		Ok(())
+	}
 }
 
 mod serde_opt_bytes {
@@ -801,7 +989,7 @@ mod tests {
 
 	#[test]
 	fn relaxed_replay_with_state_roots_matches_strict_replay() {
-		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_9;
+		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_10;
 
 		let (source, _) = load_genesis_context(&[]);
 		assert!(source.blocks.iter().all(|b| b.state_root.is_none()));
@@ -810,7 +998,7 @@ mod tests {
 		let strict = LedgerContext::<DefaultDB>::new(&source.network_id);
 		let mut roots = Vec::new();
 		for block in &source.blocks {
-			apply_block_9(&strict, block);
+			apply_block_10(&strict, block);
 			roots.push(strict.state_root().unwrap().expect("local root"));
 		}
 
@@ -818,7 +1006,7 @@ mod tests {
 		for (block, root) in source.blocks.iter().zip(&roots) {
 			let mut block = block.clone();
 			block.state_root = Some(root.clone());
-			apply_block_9(&relaxed, &block);
+			apply_block_10(&relaxed, &block);
 		}
 
 		let strict_bytes =
@@ -833,13 +1021,13 @@ mod tests {
 	#[test]
 	#[should_panic(expected = "StateRootMismatch")]
 	fn relaxed_replay_aborts_on_state_root_mismatch() {
-		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_9;
+		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_10;
 
 		let (source, _) = load_genesis_context(&[]);
 		let ctx = LedgerContext::<DefaultDB>::new(&source.network_id);
 		let mut block = source.blocks[0].clone();
 		block.state_root = Some(vec![0xAB; 32]);
-		apply_block_9(&ctx, &block);
+		apply_block_10(&ctx, &block);
 	}
 
 	#[test]
@@ -1226,9 +1414,10 @@ mod tests {
 
 		// Replay remaining blocks
 		use crate::tx_generator::builder::{WalletSchemes, replay_blocks};
-		let fork_ctx = ForkAwareLedgerContext::Ledger9(restored);
+		let fork_ctx = ForkAwareLedgerContext::Ledger10(restored);
 		let fork_ctx = replay_blocks(fork_ctx, &second_half, &[], &WalletSchemes::new(), &[]);
-		let incremental_context = fork_ctx.into_ledger9().expect("expected ledger 9 after replay");
+		let incremental_context =
+			fork_ctx.into_ledger10().expect("expected ledger 10 after replay");
 
 		// Compare ledger state
 		let full_bytes = {
@@ -1274,7 +1463,7 @@ mod tests {
 
 		let mut snapshot = LedgerSnapshot {
 			block_height: 100,
-			ledger_version: LedgerVersion::Ledger9,
+			ledger_version: LedgerVersion::Ledger10,
 			ledger_state_bytes,
 			latest_block_context: SerializableBlockContext {
 				tblock_secs: 1234567890,

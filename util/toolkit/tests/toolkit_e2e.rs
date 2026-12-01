@@ -505,6 +505,7 @@ async fn contract_ops() {
 /// not appear anywhere in the serialized transactions.
 #[cfg(feature = "compact-contract-tests")]
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn bboard_private_witness_not_leaked() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
@@ -612,6 +613,7 @@ async fn bboard_private_witness_not_leaked() {
 /// exercising the full compile -> prove -> submit -> on-chain verify pipeline.
 #[cfg(feature = "compact-contract-tests")]
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn counter_increment_e2e() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
@@ -677,6 +679,7 @@ async fn counter_increment_e2e() {
 /// fixed vector of plain strings (see `welcome.compact`).
 #[cfg(feature = "compact-contract-tests")]
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn welcome_e2e() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
@@ -868,6 +871,7 @@ async fn welcome_e2e() {
 /// authorization is deliberately independent from the public fee-paying wallet.
 #[cfg(feature = "compact-contract-tests")]
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn tic_tac_toe_e2e() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
@@ -960,6 +964,7 @@ async fn tic_tac_toe_e2e() {
 /// the beneficiary.
 #[cfg(feature = "compact-contract-tests")]
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn dao_e2e() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
@@ -1123,6 +1128,7 @@ async fn dao_e2e() {
 /// Battleship E2E ported from `midnight-contracts`.
 #[cfg(feature = "compact-contract-tests")]
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn battleship_e2e() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
@@ -1234,6 +1240,7 @@ async fn battleship_e2e() {
 /// Election E2E ported from `midnight-contracts`.
 #[cfg(feature = "compact-contract-tests")]
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn election_e2e() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
@@ -1356,6 +1363,7 @@ async fn election_e2e() {
 /// Shielded-pool E2E ported from `midnight-contracts`.
 #[cfg(feature = "compact-contract-tests")]
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn shielded_pool_e2e() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
@@ -1462,6 +1470,7 @@ async fn shielded_pool_e2e() {
 /// panic. The closing `contract-state` fetch additionally confirms on-chain application of the
 /// deploy. (`send`/finalization alone does not prove apply-time success, hence the explicit fetch.)
 #[tokio::test]
+#[ignore = "ledger10-compact: toolkit-js has no Compact toolchain on ledger 10 yet"]
 async fn ecdsa_contract_committees_e2e() {
 	// Committee members only ever sign maintenance updates, so they need no on-chain funds; fees
 	// are paid by the test's funded (Schnorr) seed. Keep every seed distinct so the toolkit's

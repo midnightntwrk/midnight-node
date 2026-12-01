@@ -25,9 +25,9 @@ use ledger_storage_ledger_8::{
 };
 use midnight_node_ledger::{
 	ephemeral::EphemeralDb,
-	host_api::ledger_9::ledger_9_bridge as host,
-	ledger_8::api::ledger::Ledger as Ledger8,
-	ledger_9::{BlockContext, api::ledger::Ledger, storage::init_storage_paritydb_separate},
+	host_api::ledger_10::ledger_10_bridge as host,
+	ledger_9::api::ledger::Ledger as Ledger9,
+	ledger_10::{BlockContext, api::ledger::Ledger, storage::init_storage_paritydb_separate},
 };
 use midnight_node_res::{
 	networks::{MidnightNetwork, UndeployedNetwork},
@@ -109,7 +109,7 @@ struct Outputs {
 
 fn run_block(
 	genesis: &[u8],
-	v8_state: &[u8],
+	v9_state: &[u8],
 	tx: &[u8],
 	system_tx: &[u8],
 	ctx: &BlockContext,
@@ -136,7 +136,7 @@ fn run_block(
 	assert_eq!(sibling_system.state_root, applied_system.state_root);
 	let apply_post_block =
 		host::apply_post_block_update(&sibling_system.state_root, ctx.clone()).unwrap();
-	let (migrated, migration_cost) = host::migrate_state_v8_to_v9(v8_state).unwrap();
+	let (migrated, migration_cost) = host::migrate_state_v9_to_v10(v9_state).unwrap();
 	host::flush_storage();
 
 	Outputs {
@@ -168,17 +168,17 @@ fn offchain_calls_match_block_execution_without_touching_shared_storage() {
 	let dir = tempfile::tempdir().unwrap();
 	let genesis =
 		init_storage_paritydb_separate(dir.path(), UndeployedNetwork.genesis_state(), 1024);
-	let (tx, ctx) = midnight_ledger_unsafe_helpers::ledger_9::extract_tx_with_context(DEPLOY_TX);
+	let (tx, ctx) = midnight_ledger_unsafe_helpers::latest::extract_tx_with_context(DEPLOY_TX);
 	let ctx: BlockContext = ctx.into();
 	let system_tx = {
 		use base_crypto::{hash::HashOutput, time::Timestamp};
-		use mn_ledger_9::{
+		use mn_ledger_10::{
 			dust::{DustPublicKey, InitialNonce},
 			structure::{
 				CNightGeneratesDustActionType, CNightGeneratesDustEvent, SystemTransaction,
 			},
 		};
-		use transient_crypto_ledger_9::curve::Fr;
+		use transient_crypto_ledger_10::curve::Fr;
 		let event = CNightGeneratesDustEvent {
 			value: 1_000,
 			owner: DustPublicKey(Fr::from(7u64)),
@@ -194,8 +194,8 @@ fn offchain_calls_match_block_execution_without_touching_shared_storage() {
 		.unwrap();
 		bytes
 	};
-	let v8_state = {
-		let ledger = Ledger8::new(mn_ledger_8::structure::LedgerState::new("undeployed"));
+	let v9_state = {
+		let ledger = Ledger9::new(mn_ledger_9::structure::LedgerState::new("undeployed"));
 		let mut sp = default_storage::<Shared>().arena.alloc(ledger);
 		let mut bytes = Vec::new();
 		midnight_serialize::tagged_serialize(&sp.as_typed_key(), &mut bytes).unwrap();
@@ -206,15 +206,18 @@ fn offchain_calls_match_block_execution_without_touching_shared_storage() {
 
 	let (mut offchain, offchain_metrics) = externalities(false);
 	let offchain_outputs = sp_externalities::set_and_run_with_externalities(&mut offchain, || {
-		let outputs = run_block(&genesis, &v8_state, &tx, &system_tx, &ctx);
+		let outputs = run_block(&genesis, &v9_state, &tx, &system_tx, &ctx);
 		// Flushing the shared storage now must not include the held states.
 		default_storage::<Shared>().with_backend(|backend| backend.flush_all_changes_to_db());
 		outputs
 	});
 	let produced: Vec<_> = offchain_outputs.state_roots.iter().map(|r| hash_of(r)).collect();
-	for key in &produced {
-		assert_eq!(in_shared(key), (false, 0), "off-chain state reached the shared storage");
-		assert!(in_ephemeral(key), "off-chain state released while still held");
+	// Translating a contract-free state changes no bytes, so the migrated root is the committed
+	// v9 one; the roots check below still catches anything newly persisted.
+	let fresh: Vec<_> = produced.iter().filter(|key| !roots_before.contains_key(*key)).collect();
+	for (i, key) in fresh.iter().enumerate() {
+		assert_eq!(in_shared(key), (false, 0), "off-chain state #{i} reached the shared storage");
+		assert!(in_ephemeral(key), "off-chain state #{i} released while still held");
 	}
 	assert_eq!(
 		default_storage::<Shared>().with_backend(|backend| backend.get_roots()),
@@ -226,13 +229,13 @@ fn offchain_calls_match_block_execution_without_touching_shared_storage() {
 	assert_eq!(held(&mut offchain), Some(produced.len() + 2));
 
 	drop(offchain);
-	for key in &produced {
+	for key in &fresh {
 		assert!(!in_ephemeral(key), "off-chain state outlived its execution");
 	}
 
 	let (mut onchain, onchain_metrics) = externalities(true);
 	let onchain_outputs = sp_externalities::set_and_run_with_externalities(&mut onchain, || {
-		run_block(&genesis, &v8_state, &tx, &system_tx, &ctx)
+		run_block(&genesis, &v9_state, &tx, &system_tx, &ctx)
 	});
 	assert_eq!(offchain_outputs, onchain_outputs);
 	// Block execution persists only the post-block tips and the migration output; the

@@ -54,5 +54,8 @@ pub fn serialize_tx(
 ) -> SerializedTx {
 	let raw_tx = transactions::from_serde_tx(&tx.tx);
 	let tx_hash = tx.tx.transaction_hash().0.0;
-	SerializedTx { tx: raw_tx, context: tx.block_context.clone(), tx_hash }
+	let context = midnight_ledger_unsafe_helpers::fork::fork_9_to_10::block_context_9_to_10(
+		&tx.block_context,
+	);
+	SerializedTx { tx: raw_tx, context, tx_hash }
 }

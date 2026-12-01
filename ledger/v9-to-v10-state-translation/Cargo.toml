@@ -1,0 +1,25 @@
+# Vendored from midnight-ledger@68db7572 (v9-to-v10-state-translation, src/lib.rs unchanged).
+# Upstream pulls ledger 10 by path from its own git source, which cargo cannot unify with the
+# workspace's rc-tagged ledger 10 (a same-URL git patch is rejected), leaving two storage-core
+# arenas. Replace with the upstream dependency once ledger 10 is published.
+[package]
+name = "v9-to-v10-state-translation"
+edition = "2024"
+license = "Apache-2.0"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+ledger-v9        = { version = "1.0.1", package = "midnight-ledger-v9", default-features = false }
+onchain-state-v9 = { version = "4.0.1", package = "midnight-onchain-state", features = ["public-internal-structure"] }
+storage-v9       = { version = "3.0.0", package = "midnight-storage", features = ["public-internal-structure"] }
+
+ledger-v10        = { version = "1.0.0", package = "midnight-ledger-v10", default-features = false }
+onchain-state-v10 = { version = "5.0.0", package = "midnight-onchain-state", features = ["public-internal-structure"] }
+storage-v10       = { version = "4.0.0", package = "midnight-storage", features = ["state-translation"] }
+
+serialize   = { version = "1.2.1", package = "midnight-serialize" }
+base-crypto = { version = "1.1.1", package = "midnight-base-crypto" }
+
+[lints]
+workspace = true

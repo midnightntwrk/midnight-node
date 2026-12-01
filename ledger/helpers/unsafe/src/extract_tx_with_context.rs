@@ -13,13 +13,26 @@
 
 use midnight_node_ledger_helpers::fork::raw_block_data::{RawTransaction, SerializedTx};
 
-pub fn extract_tx_with_context_ledger_9(bytes: &[u8]) -> (Vec<u8>, crate::ledger_9::BlockContext) {
+pub fn extract_tx_with_context_ledger_10(
+	bytes: &[u8],
+) -> (Vec<u8>, crate::ledger_10::BlockContext) {
 	let serialized_tx: SerializedTx =
 		serde_json::from_slice(bytes).expect("failed to deserialize as SerializedTx");
 	let RawTransaction::Midnight(tx_bytes) = serialized_tx.tx else {
 		panic!("expected test to run against midnight transaction");
 	};
-	let block_context = serialized_tx.context;
+
+	(tx_bytes, serialized_tx.context)
+}
+
+pub fn extract_tx_with_context_ledger_9(bytes: &[u8]) -> (Vec<u8>, crate::ledger_9::BlockContext) {
+	let (tx_bytes, ctx) = extract_tx_with_context_ledger_10(bytes);
+	let block_context = crate::ledger_9::BlockContext {
+		tblock: ctx.tblock,
+		tblock_err: ctx.tblock_err,
+		parent_block_hash: ctx.parent_block_hash,
+		last_block_time: ctx.last_block_time,
+	};
 
 	(tx_bytes, block_context)
 }

@@ -474,16 +474,19 @@ mod tests {
 	};
 	use ledger_storage_local::DefaultDB;
 	use midnight_ledger_unsafe_helpers::ledger_9::extract_tx_with_context;
-	use midnight_node_res::networks::{MidnightNetwork, UndeployedNetwork};
 	use midnight_serialize_local::tagged_deserialize;
 
-	const DEPLOY: &[u8] = midnight_node_res::undeployed::transactions::DEPLOY_TX;
+	// Frozen ledger-9 fixtures: the shared undeployed ones moved on to the latest ledger.
+	const GENESIS: &[u8] =
+		include_bytes!("../../../test-data/ledger_9/genesis_state_undeployed.mn");
+	const DEPLOY: &[u8] =
+		include_bytes!("../../../test-data/ledger_9/contract_tx_1_deploy_undeployed.mn");
 	const MALFORMED: &[u8] = include_bytes!("../../../test-data/malformed_tx.json");
 
 	fn prepare_ledger() -> Ledger<DefaultDB> {
 		sp_tracing::try_init_simple();
 
-		let genesis = UndeployedNetwork.genesis_state();
+		let genesis = GENESIS;
 
 		let ledger = tagged_deserialize::<LedgerState<DefaultDB>>(genesis);
 		assert!(ledger.is_ok(), "Can't deserialize ledger from genesis: {}", ledger.unwrap_err());

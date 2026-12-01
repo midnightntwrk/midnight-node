@@ -305,6 +305,9 @@ GENERATE_GENESIS:
 rebuild-genesis-state:
     ARG NETWORK
     ARG GENERATE_TEST_TXS=false
+    # ledger10-compact: the counter/mint fixtures are deployed through toolkit-js, which has no
+    # Compact toolchain on ledger 10 yet. Re-enable once it does.
+    ARG GENERATE_COMPACT_FIXTURES=false
     ARG FUND_FAUCET_WALLETS=true
     ARG RNG_SEED=0000000000000000000000000000000000000000000000000000000000000037
     # Override with a pre-built registry image to skip rebuilding (e.g. in CI)
@@ -431,7 +434,7 @@ rebuild-genesis-state:
         ; fi
 
     RUN mkdir -p /res/test-data/contract/counter \
-        && if [ "$GENERATE_TEST_TXS" = "true" ]; then \
+        && if [ "$GENERATE_TEST_TXS" = "true" ] && [ "$GENERATE_COMPACT_FIXTURES" = "true" ]; then \
             /midnight-node-toolkit generate-intent deploy \
                 --coin-public $( \
                     /midnight-node-toolkit \
@@ -462,7 +465,7 @@ rebuild-genesis-state:
                 --dest-file /res/test-data/contract/counter/contract_state.mn \
         ; fi
     RUN mkdir -p /res/test-data/contract/mint \
-        && if [ "$GENERATE_TEST_TXS" = "true" ]; then \
+        && if [ "$GENERATE_TEST_TXS" = "true" ] && [ "$GENERATE_COMPACT_FIXTURES" = "true" ]; then \
             /midnight-node-toolkit generate-intent deploy \
                 --coin-public $( \
                     /midnight-node-toolkit \
@@ -491,7 +494,7 @@ rebuild-genesis-state:
                 --contract-address $(cat /res/test-data/contract/mint/contract_address.mn) \
                 --dest-file /res/test-data/contract/mint/contract_state.mn \
         ; fi
-    IF [ "$GENERATE_TEST_TXS" = "true" ]
+    IF [ "$GENERATE_TEST_TXS" = "true" ] && [ "$GENERATE_COMPACT_FIXTURES" = "true" ]
         COPY +toolkit-js-prep/toolkit-js/test/contract/managed/counter/keys /res/test-data/contract/counter/keys
     END
 
