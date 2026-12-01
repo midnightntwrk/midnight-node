@@ -425,16 +425,34 @@ async fn hardfork_single_tx() {
 	let pre_fork_hash = block_hash_at(&rpc, applied - 1).await;
 	let applied_hash = block_hash_at(&rpc, applied).await;
 
-	// 5a. The fork-from release must already be on ledger 9 (pallet-midnight storage
-	//     version 2): the runtime no longer carries the ledger 8->9 translation, so a
-	//     ledger-8 `FORK_FROM_NODE_IMAGE` would fail later in a far less obvious way
-	//     (`apply_post_block_update` panicking on the untranslated state key).
+	// 5a. The ledger 9 -> 10 state translation ran in the boundary block: pallet-midnight
+	//     moved from storage version 2 to 3 and its `StateKey` now roots a ledger-10 state.
+	//     A ledger-8 `FORK_FROM_NODE_IMAGE` fails the first check: the runtime no longer
+	//     carries the ledger 8->9 translation.
 	assert_eq!(
 		storage_at(&rpc, b"Midnight", b":__STORAGE_VERSION__:", &pre_fork_hash).await,
 		Some(storage_version(2)),
 		"the fork-from release must be on ledger 9 (pallet-midnight storage version 2) \
 		 before the upgrade; the runtime carries no ledger 8->9 migration anymore",
 	);
+	assert_eq!(
+		storage_at(&rpc, b"Midnight", b":__STORAGE_VERSION__:", &applied_hash).await,
+		Some(storage_version(3)),
+		"the ledger 9 -> 10 migration must have run in the boundary block #{applied}",
+	);
+	let state_key_has = |key: &[u8], tag: &[u8]| key.windows(tag.len()).any(|w| w == tag);
+	let pre_key = storage_at(&rpc, b"Midnight", b"StateKey", &pre_fork_hash)
+		.await
+		.expect("pre-fork StateKey");
+	let post_key = storage_at(&rpc, b"Midnight", b"StateKey", &applied_hash)
+		.await
+		.expect("post-fork StateKey");
+	assert!(state_key_has(&pre_key, b"ledger-state[v18]"), "pre-fork StateKey is not ledger 9");
+	assert!(
+		state_key_has(&post_key, b"ledger-state[v19]"),
+		"StateKey at #{applied} is not a ledger-10 root"
+	);
+	eprintln!("[hardfork_e2e] ledger state translated 9 -> 10 at #{applied}");
 
 	// 5b. The 3.0.0 migrations ran in the boundary block: the committee pallet moved to
 	//     storage version 2 (BABE and BEEFY keys added to the session keys, queued

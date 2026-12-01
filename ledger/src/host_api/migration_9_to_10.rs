@@ -186,3 +186,99 @@ pub fn migrate_state_v9_to_v10<D: DB>(
 	log::debug!(target: LOG_TARGET, "[perf] migrate_state_v9_to_v10 took {:?}", t_total.elapsed());
 	Ok((bytes, consumed_cost_ps))
 }
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use ledger_storage_ledger_10::db::InMemoryDB;
+	use midnight_serialize::Tagged;
+	use std::borrow::Cow;
+	use std::ops::Deref;
+	use storage::state_translation::TranslationTable;
+
+	fn translate_to_completion(v9: LedgerState9<InMemoryDB>) -> LedgerState10<InMemoryDB> {
+		let tl = TypedTranslationState::<
+			LedgerState9<InMemoryDB>,
+			LedgerState10<InMemoryDB>,
+			StateTranslationTable,
+			InMemoryDB,
+		>::start(Sp::new(v9))
+		.expect("failed to start translation");
+
+		tl.run(CostDuration::from_picoseconds(1_000_000_000_000))
+			.expect("translation failed")
+			.result()
+			.expect("failed to get result")
+			.expect("translation did not complete")
+			.deref()
+			.clone()
+	}
+
+	/// Every `TranslationId` a table entry requires must itself be in the table,
+	/// or translation errors at runtime the first time the entry is needed.
+	#[test]
+	fn table_is_closed() {
+		<StateTranslationTable as TranslationTable<InMemoryDB>>::assert_closure();
+	}
+
+	/// The table hardcodes tag literals. Rebuild every ID from the node's own crate types so a
+	/// drifted `#[tag]` fails here instead of mis-dispatching the migration.
+	#[test]
+	fn table_tags_match_types() {
+		use ledger_storage_ledger_9::{
+			delta_tracking::ChildRef as ChildRef9,
+			merkle_patricia_trie::{MerklePatriciaTrie as Mpt9, Node as Node9},
+			storable::SizeAnn as SizeAnn9,
+		};
+		use storage::{
+			delta_tracking::ChildRef as ChildRef10,
+			merkle_patricia_trie::{MerklePatriciaTrie as Mpt10, Node as Node10},
+			storable::SizeAnn as SizeAnn10,
+		};
+
+		type Ann9 = mn_ledger_9::annotation::NightAnn;
+		type Ann10 = mn_ledger_10::annotation::NightAnn;
+		type Contract9 = onchain_state_ledger_9::state::ContractState<InMemoryDB>;
+		type Contract10 = onchain_state_ledger_10::state::ContractState<InMemoryDB>;
+		type Db = InMemoryDB;
+
+		let expected: Vec<(Cow<'static, str>, Cow<'static, str>)> = vec![
+			(LedgerState9::<Db>::tag(), LedgerState10::<Db>::tag()),
+			(Contract9::tag(), Contract10::tag()),
+			(Mpt9::<Contract9, Db, Ann9>::tag(), Mpt10::<Contract10, Db, Ann10>::tag()),
+			(Node9::<Contract9, Db, Ann9>::tag(), Node10::<Contract10, Db, Ann10>::tag()),
+			(ChildRef9::<Db>::tag(), ChildRef10::<Db>::tag()),
+			(
+				Mpt9::<ChildRef9<Db>, Db, SizeAnn9>::tag(),
+				Mpt10::<ChildRef10<Db>, Db, SizeAnn10>::tag(),
+			),
+			(
+				Node9::<ChildRef9<Db>, Db, SizeAnn9>::tag(),
+				Node10::<ChildRef10<Db>, Db, SizeAnn10>::tag(),
+			),
+		];
+
+		let actual: Vec<_> = <StateTranslationTable as TranslationTable<InMemoryDB>>::TABLE
+			.iter()
+			.map(|(id, _)| (id.0.clone(), id.1.clone()))
+			.collect();
+
+		assert_eq!(actual, expected);
+	}
+
+	/// Unlike v8->v9, this translation must carry dust over untouched: no cNIGHT re-apply
+	/// migration backs it.
+	#[test]
+	fn dust_state_is_preserved() {
+		let mut v9 = LedgerState9::<InMemoryDB>::new("test-network");
+		let mut dust = (*v9.dust).clone();
+		dust.generation.generating_tree_first_free = 7;
+		dust.utxo.commitments_first_free = 3;
+		v9.dust = Sp::new(dust);
+
+		let v10 = translate_to_completion(v9);
+
+		assert_eq!(v10.dust.generation.generating_tree_first_free, 7);
+		assert_eq!(v10.dust.utxo.commitments_first_free, 3);
+	}
+}

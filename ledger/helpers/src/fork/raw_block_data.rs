@@ -328,4 +328,16 @@ mod tests {
 		);
 		assert!(serde_json::from_str::<LedgerVersion>("\"Ledger7\"").is_err());
 	}
+
+	#[test]
+	#[allow(clippy::zero_prefixed_literal)]
+	fn spec_version_boundaries() {
+		use LedgerVersion::*;
+		assert_eq!(LedgerVersion::from_spec_version(000_021_999), None);
+		assert_eq!(LedgerVersion::from_spec_version(000_022_000), Some(Ledger8));
+		assert_eq!(LedgerVersion::from_spec_version(001_999_999), Some(Ledger8));
+		assert_eq!(LedgerVersion::from_spec_version(002_000_000), Some(Ledger9));
+		assert_eq!(LedgerVersion::from_spec_version(002_999_999), Some(Ledger9));
+		assert_eq!(LedgerVersion::from_spec_version(003_000_000), Some(Ledger10));
+	}
 }
