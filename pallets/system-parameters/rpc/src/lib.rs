@@ -69,9 +69,8 @@ pub struct DParameterRpcResponse {
 /// Returns the same schema as `sidechain_getAriadneParameters` but with D Parameter
 /// sourced from pallet-system-parameters instead of Cardano.
 ///
-/// Note: `permissioned_candidates` and `candidate_registrations` use `serde_json::Value`,
-/// producing permissive schemas. The actual structures correspond to
-/// `PermissionedCandidateData` and `GetRegistrationsResponseMap` from partner-chains.
+/// Note: `permissioned_candidates` uses `serde_json::Value`, producing a permissive schema.
+/// The actual structure corresponds to `PermissionedCandidateData` from partner-chains.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AriadneParametersRpcResponse {
@@ -79,8 +78,6 @@ pub struct AriadneParametersRpcResponse {
 	pub d_parameter: DParameterRpcResponse,
 	/// List of permissioned candidates from Cardano. None signifies a list was not set on mainchain.
 	pub permissioned_candidates: Option<Vec<serde_json::Value>>,
-	/// Map of candidate registrations from Cardano
-	pub candidate_registrations: serde_json::Value,
 }
 
 /// RPC error types
@@ -259,8 +256,6 @@ where
 					.map(|c| serde_json::to_value(c).unwrap_or_default())
 					.collect()
 			}),
-			candidate_registrations: serde_json::to_value(&ariadne_params.candidate_registrations)
-				.unwrap_or_default(),
 		})
 	}
 }

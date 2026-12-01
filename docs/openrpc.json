@@ -242,7 +242,7 @@
     {
       "name": "systemParameters_getAriadneParameters",
       "summary": "Get Ariadne parameters for a given mainchain epoch.",
-      "description": "Returns permissioned candidates and candidate registrations from Cardano, with the D Parameter sourced from pallet-system-parameters on-chain storage. Preferred over sidechain_getAriadneParameters.",
+      "description": "Returns permissioned candidates from Cardano, with the D Parameter sourced from pallet-system-parameters on-chain storage. Preferred over sidechain_getAriadneParameters.",
       "params": [
         {
           "name": "epoch_number",
@@ -399,43 +399,9 @@
       }
     },
     {
-      "name": "sidechain_getRegistrations",
-      "summary": "Get SPO registrations for a mainchain epoch.",
-      "description": "Returns Stake Pool Operator registration records for committee candidacy.",
-      "params": [
-        {
-          "name": "mc_epoch_number",
-          "description": "Mainchain epoch number",
-          "required": true,
-          "schema": {
-            "type": "integer",
-            "minimum": 0
-          }
-        },
-        {
-          "name": "mc_public_key",
-          "description": "Stake pool public key (hex-encoded)",
-          "required": true,
-          "schema": {
-            "type": "string"
-          }
-        }
-      ],
-      "result": {
-        "name": "registrations",
-        "description": "Array of registration entries",
-        "schema": {
-          "type": "array",
-          "items": {
-            "$ref": "#/components/schemas/CandidateRegistrationEntry"
-          }
-        }
-      }
-    },
-    {
       "name": "sidechain_getAriadneParameters",
       "summary": "Get Ariadne parameters for a mainchain epoch.",
-      "description": "Returns permissioned candidates, registrations, and D Parameter sourced from Cardano. Deprecated: use systemParameters_getAriadneParameters instead.",
+      "description": "Returns permissioned candidates and D Parameter sourced from Cardano. Deprecated: use systemParameters_getAriadneParameters instead.",
       "params": [
         {
           "name": "epoch_number",
@@ -1045,16 +1011,12 @@
       "AriadneParametersRpcResponse": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "title": "AriadneParametersRpcResponse",
-        "description": "Ariadne parameters response\n\nReturns the same schema as `sidechain_getAriadneParameters` but with D Parameter sourced from pallet-system-parameters instead of Cardano.\n\nNote: `permissioned_candidates` and `candidate_registrations` use `serde_json::Value`, producing permissive schemas. The actual structures correspond to `PermissionedCandidateData` and `GetRegistrationsResponseMap` from partner-chains.",
+        "description": "Ariadne parameters response\n\nReturns the same schema as `sidechain_getAriadneParameters` but with D Parameter sourced from pallet-system-parameters instead of Cardano.\n\nNote: `permissioned_candidates` uses `serde_json::Value`, producing a permissive schema. The actual structure corresponds to `PermissionedCandidateData` from partner-chains.",
         "type": "object",
         "required": [
-          "candidateRegistrations",
           "dParameter"
         ],
         "properties": {
-          "candidateRegistrations": {
-            "description": "Map of candidate registrations from Cardano"
-          },
           "dParameter": {
             "description": "The D-parameter (from pallet-system-parameters)",
             "allOf": [
@@ -1713,82 +1675,6 @@
         "required": [
           "sidechainEpoch",
           "committee"
-        ]
-      },
-      "CandidateRegistrationEntry": {
-        "type": "object",
-        "description": "SPO registration entry for committee candidacy",
-        "properties": {
-          "sidechainPubKey": {
-            "type": "string"
-          },
-          "sidechainAccountId": {
-            "type": "string",
-            "description": "SS58-encoded account ID"
-          },
-          "mainchainPubKey": {
-            "type": "string"
-          },
-          "crossChainPubKey": {
-            "type": "string"
-          },
-          "keys": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
-            }
-          },
-          "sidechainSignature": {
-            "type": "string"
-          },
-          "mainchainSignature": {
-            "type": "string"
-          },
-          "crossChainSignature": {
-            "type": "string"
-          },
-          "utxo": {
-            "$ref": "#/components/schemas/UtxoId"
-          },
-          "stakeDelegation": {
-            "oneOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "isValid": {
-            "type": "boolean"
-          },
-          "invalidReasons": {
-            "description": "Present only when isValid is false",
-            "oneOf": [
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "sidechainPubKey",
-          "sidechainAccountId",
-          "mainchainPubKey",
-          "crossChainPubKey",
-          "keys",
-          "sidechainSignature",
-          "mainchainSignature",
-          "crossChainSignature",
-          "utxo",
-          "isValid"
         ]
       }
     },

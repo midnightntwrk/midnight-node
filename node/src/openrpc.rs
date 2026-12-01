@@ -38,7 +38,6 @@ pub(crate) const CUSTOM_METHOD_NAMES: &[&str] = &[
 	"sidechain_getParams",
 	"sidechain_getStatus",
 	"sidechain_getEpochCommittee",
-	"sidechain_getRegistrations",
 	"sidechain_getAriadneParameters",
 ];
 
@@ -272,7 +271,7 @@ fn build_custom_method(name: &str) -> Option<Value> {
 		"systemParameters_getAriadneParameters" => method_entry(
 			name,
 			"Get Ariadne parameters for a given mainchain epoch.",
-			"Returns permissioned candidates and candidate registrations from Cardano, with the D Parameter sourced from pallet-system-parameters on-chain storage. Preferred over sidechain_getAriadneParameters.",
+			"Returns permissioned candidates from Cardano, with the D Parameter sourced from pallet-system-parameters on-chain storage. Preferred over sidechain_getAriadneParameters.",
 			&[
 				param(
 					"epoch_number",
@@ -374,37 +373,11 @@ fn build_custom_method(name: &str) -> Option<Value> {
 			result("committee", "Committee response", schema_ref("GetCommitteeResponse")),
 			&[],
 		),
-		"sidechain_getRegistrations" => method_entry(
-			name,
-			"Get SPO registrations for a mainchain epoch.",
-			"Returns Stake Pool Operator registration records for committee candidacy.",
-			&[
-				param(
-					"mc_epoch_number",
-					"Mainchain epoch number",
-					json!({"type": "integer", "minimum": 0}),
-				),
-				param(
-					"mc_public_key",
-					"Stake pool public key (hex-encoded)",
-					json!({"type": "string"}),
-				),
-			],
-			result(
-				"registrations",
-				"Array of registration entries",
-				json!({
-					"type": "array",
-					"items": schema_ref("CandidateRegistrationEntry")
-				}),
-			),
-			&[],
-		),
 		"sidechain_getAriadneParameters" => {
 			let mut entry = method_entry(
 				name,
 				"Get Ariadne parameters for a mainchain epoch.",
-				"Returns permissioned candidates, registrations, and D Parameter sourced from Cardano. Deprecated: use systemParameters_getAriadneParameters instead.",
+				"Returns permissioned candidates and D Parameter sourced from Cardano. Deprecated: use systemParameters_getAriadneParameters instead.",
 				&[param(
 					"epoch_number",
 					"Mainchain epoch number",
@@ -662,37 +635,6 @@ fn build_component_schemas() -> Value {
 				}
 			},
 			"required": ["sidechainEpoch", "committee"]
-		},
-		"CandidateRegistrationEntry": {
-			"type": "object",
-			"description": "SPO registration entry for committee candidacy",
-			"properties": {
-				"sidechainPubKey": { "type": "string" },
-				"sidechainAccountId": { "type": "string", "description": "SS58-encoded account ID" },
-				"mainchainPubKey": { "type": "string" },
-				"crossChainPubKey": { "type": "string" },
-				"keys": { "type": "object", "additionalProperties": { "type": "string" } },
-				"sidechainSignature": { "type": "string" },
-				"mainchainSignature": { "type": "string" },
-				"crossChainSignature": { "type": "string" },
-				"utxo": { "$ref": "#/components/schemas/UtxoId" },
-				"stakeDelegation": {
-					"oneOf": [{ "type": "integer" }, { "type": "null" }]
-				},
-				"isValid": { "type": "boolean" },
-			"invalidReasons": {
-				"description": "Present only when isValid is false",
-				"oneOf": [
-					{ "type": "array", "items": { "type": "string" } },
-					{ "type": "null" }
-				]
-			}
-			},
-			"required": [
-				"sidechainPubKey", "sidechainAccountId", "mainchainPubKey",
-				"crossChainPubKey", "keys", "sidechainSignature",
-				"mainchainSignature", "crossChainSignature", "utxo", "isValid"
-			]
 		}
 	})
 }
@@ -939,7 +881,6 @@ mod tests {
 			"UtxoId",
 			"GetStatusResponse",
 			"GetCommitteeResponse",
-			"CandidateRegistrationEntry",
 			"Operation",
 			"MidnightRpcTransaction",
 			"RpcTransaction",
@@ -967,8 +908,8 @@ mod tests {
 	fn ci_custom_method_count_drift_detection() {
 		assert_eq!(
 			CUSTOM_METHOD_NAMES.len(),
-			17,
-			"CUSTOM_METHOD_NAMES has {} entries but 17 are expected. \
+			16,
+			"CUSTOM_METHOD_NAMES has {} entries but 16 are expected. \
 			 If you added or removed a custom RPC method, update CUSTOM_METHOD_NAMES \
 			 and the OpenRPC metadata in build_custom_method().",
 			CUSTOM_METHOD_NAMES.len()
