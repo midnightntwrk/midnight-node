@@ -17,5 +17,5 @@ Removed:
 
 Permissioned candidates, D Parameter and epoch nonce queries are unchanged.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2546
 Issue:
