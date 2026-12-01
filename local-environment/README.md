@@ -350,6 +350,25 @@ cNIGHT policy; it needs no initialization, only its stake credential registered.
 `res/local/night_registrations_addresses.json` as `staking_validator_address`, from which a node
 built with the `decentralization` feature observes locks.
 
+`configurations/init-night-staking/staking.sh` runs the lock scripts against a running
+local-env from the host. `--owner alice|bob` signs as a `demo-stake` delegator, whose stake key owns
+the lock; without it the funded wallet owns. The funded wallet pays every fee and deposit.
+
+```sh
+cd src/networks/local-env/configurations/init-night-staking
+./staking.sh list-locks.sh                                  # refs, owners, cNIGHT, unbonding state
+./staking.sh --pool 4 --owner bob create-lock.sh /pool <reward hex> [cNIGHT STAR]
+./staking.sh --owner bob unlock-address-lock.sh <tx#ix>     # a lock without cNIGHT: at once
+./staking.sh --owner bob unbond-lock.sh <tx#ix>             # a cNIGHT lock: first unbond...
+./staking.sh --owner bob unlock-cnight-lock.sh <tx#ix>      # ...then unlock after 4 epochs
+```
+
+A lock without cNIGHT only names where its owner's ADA delegation is paid, so the contract
+unlocks it at once. A cNIGHT lock is unbonded first: it counts for no snapshot from then on.
+It can be unlocked `unbonding_delay_ms` (4 minutes here, four Cardano epochs) after its
+`unbond_at`; `unlock-cnight-lock.sh` waits for that unless `NO_WAIT` is set, then returns the
+cNIGHT to the lock's return address.
+
 #### Reserve release
 
 The Reserve releases NIGHT to the ICS on the fixed timer of the Reserve release MIP, through

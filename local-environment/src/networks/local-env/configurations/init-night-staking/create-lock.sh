@@ -40,7 +40,7 @@
 # (rule 2, Output).
 
 set -euo pipefail
-source /scripts-registration/night-registration-common.sh
+source /scripts/night-staking-common.sh
 
 POOL_DIR=${1:?POOL_DIR}
 REWARD_ADDRESS=${2:?REWARD_ADDRESS}
@@ -49,40 +49,13 @@ LOCK_DEPOSIT=2000000 # config.lock_deposit_lovelace, local
 
 [ ${#REWARD_ADDRESS} -eq 64 ] || { echo "ERROR: REWARD_ADDRESS must be 32 bytes of hex"; exit 1; }
 
+ns_init
 # The registration set, for the pool's node.
-nr_init
 nr_query_set
 POOL_ID=$(cardano-cli latest stake-pool id --cold-verification-key-file "$POOL_DIR/cold.vkey" --output-format hex)
 REGISTRATION_REF=$(jq -r --arg pool "$POOL_ID" \
   '[.[] | select(.kind == "Registration" and .active and .pool == $pool)][0].ref // empty' /tmp/nodes.json)
 [ -n "$REGISTRATION_REF" ] || { echo "ERROR: pool $POOL_ID holds no active registration"; exit 1; }
-
-# night_staking: the locks' address, the lock token's policy and the withdrawal credential.
-STAKING_TITLE="night_staking.night_staking.else"
-STAKING_SCRIPT=/tmp/night_staking.plutus
-jq --arg title "$STAKING_TITLE" \
-  '{type: "PlutusScriptV3", description: "", cborHex: (.validators[] | select(.title == $title) | .compiledCode)}' \
-  "$PLUTUS_JSON" > "$STAKING_SCRIPT"
-STAKING_HASH=$(jq -r --arg title "$STAKING_TITLE" '.validators[] | select(.title == $title) | .hash' "$PLUTUS_JSON")
-LOCK_ADDR=$(cardano-cli latest address build --payment-script-file "$STAKING_SCRIPT" --testnet-magic "$NETWORK_MAGIC")
-STAKING_STAKE_ADDR=$(cardano-cli latest stake-address build --stake-script-file "$STAKING_SCRIPT" --testnet-magic "$NETWORK_MAGIC")
-CNIGHT_POLICY=$(jq -r '.validators[] | select(.title == "test_cnight_no_audit.tcnight_mint_infinite.else") | .hash' "$PLUTUS_JSON")
-# cNIGHT's asset name is whatever res/local/cnight-config.json says the node observes, as
-# mint-cnight-supply.sh mints it.
-CNIGHT_ASSET_NAME_HEX=$(jq -r '
-  # Keep in sync with the copy in mint-cnight-supply/mint-cnight-supply.sh.
-  def hexdigit: "0123456789abcdef"[.:.+1];
-  .addresses.cnight_asset_name | explode
-  | if any(. > 127) then error("cnight_asset_name must be ASCII") else . end
-  | map((. / 16 | floor | hexdigit) + (. % 16 | hexdigit)) | join("")' /res/local/cnight-config.json)
-CNIGHT_UNIT="${CNIGHT_POLICY}.${CNIGHT_ASSET_NAME_HEX}"
-OWNER_SIGNING_KEYS=(/keys/funded_address.skey)
-if [ -n "${OWNER_DIR:-}" ]; then
-  OWNER_HASH=$(cardano-cli latest stake-address key-hash --stake-verification-key-file "$OWNER_DIR/stake.vkey")
-  OWNER_SIGNING_KEYS+=("$OWNER_DIR/stake.skey")
-else
-  OWNER_HASH=$(cardano-cli latest address key-hash --payment-verification-key-file /keys/funded_address.vkey)
-fi
 
 # DelegationLock { owner, pool_id, reward_address, return_address, unbond_at: None,
 # attributes }: the wallet owns it and gets the cNIGHT back.
@@ -96,7 +69,7 @@ jq -n --arg owner "$OWNER_HASH" --arg pool "$POOL_ID" --arg reward "$REWARD_ADDR
     {constructor: 1, fields: []},
     {map: []}
   ]}' > /tmp/lock.json
-echo '{"constructor": 0, "fields": []}' > /tmp/lock-action.json # StakingAction::Lock
+LOCK_ACTION=$(ns_action 0)
 
 LOCK_VALUE="1 ${STAKING_HASH}"
 CNIGHT_INPUT=()
@@ -122,10 +95,10 @@ cardano-cli latest transaction build \
   --read-only-tx-in-reference "$REGISTRATION_REF" \
   --withdrawal "${STAKING_STAKE_ADDR}+0" \
   --withdrawal-script-file "$STAKING_SCRIPT" \
-  --withdrawal-redeemer-file /tmp/lock-action.json \
+  --withdrawal-redeemer-file "$LOCK_ACTION" \
   --mint "1 ${STAKING_HASH}" \
   --mint-script-file "$STAKING_SCRIPT" \
-  --mint-redeemer-file /tmp/lock-action.json \
+  --mint-redeemer-file "$LOCK_ACTION" \
   --tx-out "${LOCK_ADDR}+${LOCK_LOVELACE} + ${LOCK_VALUE}" \
   --tx-out-inline-datum-file /tmp/lock.json \
   --required-signer-hash "$OWNER_HASH" \
