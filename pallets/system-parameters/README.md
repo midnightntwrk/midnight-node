@@ -66,6 +66,7 @@ The `getAriadneParameters` endpoint returns the same response schema as `sidecha
 **Response includes:**
 - **d_parameter**: D Parameter from on-chain pallet storage
 - **permissioned_candidates**: Permissioned candidate data from Cardano
+- **candidate_registrations**: Always `{}`; registrations are no longer queried
 - **d_parameter_block_info**: Metadata about the block from which D Parameter was fetched
   - `block_hash`: The block hash used to query D Parameter
   - `block_number`: The block number used to query D Parameter

@@ -82,6 +82,7 @@ mod tests {
 		let ariadne_parameters = AriadneParameters {
 			d_parameter,
 			permissioned_candidates: Some(permissioned_candidates),
+			candidate_registrations: Default::default(),
 		};
 
 		let query =
@@ -96,6 +97,7 @@ mod tests {
 					"numPermissionedCandidates": 1,
 					"numRegisteredCandidates": 2
 				},
+				"candidateRegistrations": {},
 				"permissionedCandidates":[
 					{
 						"sidechainPublicKey": "0x0389411795514af1627765eceffcbd002719f031604fadd7d188e2dc585b4e1afb",

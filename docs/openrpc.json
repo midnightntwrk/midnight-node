@@ -1014,9 +1014,13 @@
         "description": "Ariadne parameters response\n\nReturns the same schema as `sidechain_getAriadneParameters` but with D Parameter sourced from pallet-system-parameters instead of Cardano.\n\nNote: `permissioned_candidates` uses `serde_json::Value`, producing a permissive schema. The actual structure corresponds to `PermissionedCandidateData` from partner-chains.",
         "type": "object",
         "required": [
+          "candidateRegistrations",
           "dParameter"
         ],
         "properties": {
+          "candidateRegistrations": {
+            "description": "Always an empty object: registrations are no longer queried. Kept so clients that require the field still deserialize the response."
+          },
           "dParameter": {
             "description": "The D-parameter (from pallet-system-parameters)",
             "allOf": [

@@ -227,6 +227,7 @@ where
 		Ok(AriadneParameters {
 			d_parameter: ariadne_parameters_response.d_parameter.into(),
 			permissioned_candidates,
+			candidate_registrations: Default::default(),
 		})
 	}
 }

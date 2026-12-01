@@ -128,6 +128,7 @@ mod ariadne_parameters_tests {
 					.map(|data| PermissionedCandidateData::new(data, None))
 					.collect(),
 			),
+			candidate_registrations: Default::default(),
 		};
 
 		let client = Arc::new(TestApi {});

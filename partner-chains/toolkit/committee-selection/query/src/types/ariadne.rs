@@ -12,6 +12,9 @@ pub struct AriadneParameters {
 	pub d_parameter: DParameter,
 	/// List of permissioned candidates. [None] signifies a list was not set on mainchain.
 	pub permissioned_candidates: Option<Vec<PermissionedCandidateData>>,
+	/// Always empty: registrations are no longer queried. Kept so clients that require the
+	/// field still deserialize the response.
+	pub candidate_registrations: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

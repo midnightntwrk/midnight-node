@@ -78,6 +78,9 @@ pub struct AriadneParametersRpcResponse {
 	pub d_parameter: DParameterRpcResponse,
 	/// List of permissioned candidates from Cardano. None signifies a list was not set on mainchain.
 	pub permissioned_candidates: Option<Vec<serde_json::Value>>,
+	/// Always an empty object: registrations are no longer queried. Kept so clients that
+	/// require the field still deserialize the response.
+	pub candidate_registrations: serde_json::Value,
 }
 
 /// RPC error types
@@ -256,6 +259,9 @@ where
 					.map(|c| serde_json::to_value(c).unwrap_or_default())
 					.collect()
 			}),
+			candidate_registrations: serde_json::Value::Object(
+				ariadne_params.candidate_registrations,
+			),
 		})
 	}
 }
