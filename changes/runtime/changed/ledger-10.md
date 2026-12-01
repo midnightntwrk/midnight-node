@@ -10,4 +10,4 @@ ledger 10.
 New system-transaction errors: `ZeroMintAmount` (code 147) and
 `UtxoAlreadyPresent` (code 148).
 
-PR: <TBD>
+PR: https://github.com/midnightntwrk/midnight-node/pull/2542

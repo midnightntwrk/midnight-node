@@ -15,4 +15,4 @@ tag.
 Ledger 10 moves `midnight-storage-core` to 1.3.0, which is shared by all three
 ledger generations.
 
-PR: <TBD>
+PR: https://github.com/midnightntwrk/midnight-node/pull/2542

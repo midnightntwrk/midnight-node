@@ -12,5 +12,5 @@ Known gaps:
 - toolkit-js contract flows (`generate-intent` and the contract e2e tests) stay
   on ledger 9 until a Compact toolchain on ledger 10 is available.
 
-PR: <TBD>
+PR: https://github.com/midnightntwrk/midnight-node/pull/2542
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2539
