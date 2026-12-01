@@ -17563,7 +17563,6 @@ dependencies = [
  "sp-session-validator-management",
  "sp-sidechain",
  "sp-std",
- "thiserror 2.0.21",
  "tokio",
 ]
 

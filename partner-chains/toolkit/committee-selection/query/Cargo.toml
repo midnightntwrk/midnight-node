@@ -26,7 +26,6 @@ sp-sidechain = { workspace = true, features = ["std"] }
 sidechain-domain = { workspace = true, features = ["std"] }
 sidechain-block-search = { workspace = true }
 authority-selection-inherents = { workspace = true, features = ["std"] }
-thiserror = { workspace = true }
 
 [dev-dependencies]
 sp-std = { workspace = true }
