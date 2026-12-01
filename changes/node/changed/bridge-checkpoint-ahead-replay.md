@@ -12,4 +12,5 @@ rejected them with `IncorrectInherent`. This stopped a from-genesis sync of QANe
 3380954, the first bridge inherent after the bridge was enabled with a checkpoint ahead of the
 stable Cardano tip.
 
+PR: https://github.com/midnightntwrk/midnight-node/pull/2547
 Issue: https://github.com/midnightntwrk/midnight-security-engineering/issues/874

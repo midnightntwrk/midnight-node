@@ -11,4 +11,5 @@ Nodes older than [#2369](https://github.com/midnightntwrk/midnight-node/pull/236
 checkpoint back on any runtime, so do not set a checkpoint ahead of the stable tip while such
 nodes remain on the network.
 
+PR: https://github.com/midnightntwrk/midnight-node/pull/2547
 Issue: https://github.com/midnightntwrk/midnight-security-engineering/issues/874
