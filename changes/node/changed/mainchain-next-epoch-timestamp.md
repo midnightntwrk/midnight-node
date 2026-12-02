@@ -7,4 +7,5 @@ by the full epoch number instead of the epochs since `first_epoch_number`. On ma
 (first epoch 208) the timestamp was 208 epochs, about 2.8 years, late; on preprod (first
 epoch 4) it was 20 days late. Preview was not affected.
 
-PR: https://github.com/midnightntwrk/midnight-node/pull/2493
+PR: https://github.com/midnightntwrk/midnight-node/pull/2554
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2555
