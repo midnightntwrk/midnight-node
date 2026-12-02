@@ -133,6 +133,8 @@ Either way the image then asserts the resulting `compactc --version` equals the
 without regenerating `COMPACTC_VERSION` fails loudly. The full suffixed `COMPACTC_VERSION` is also
 used in the CI/toolkit image tags.
 
+**Ledger bumps and new ledger generations:** follow `.claude/skills/bump-midnight-ledger/SKILL.md`.
+
 **Debugging ledger issues:** Keep a local checkout of `midnight-ledger` for searching error messages and understanding `LedgerState` implementation.
 
 **Recommended tools:**
