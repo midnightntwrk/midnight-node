@@ -66,6 +66,8 @@ from a git tag back to crates.io is checked the same way with the roles swapped.
 - `cargo tree -i <crate>@<ver>` for each moved crate: confirm who pulls it and that the other
   generations' copies are untouched.
 - Rerun A0 on the final lock.
+- Diff the new ledger's error enums against the node's mappings (trap T6); a patch release can
+  add a variant too.
 - A ledger patch bump is a node-binary release; a ledger major bump is a runtime release.
 
 ### A3. Change file
@@ -118,8 +120,17 @@ Below, `N` is the new generation and `P` the previous one (`N-1`).
       `init_ledger_storage_unified`, and the new version in `STATE_KEY_CONTRACT_VERSIONS` with a
       golden block-0 `StateKey` test (see `docs/development-workflow.md`, "Pin the `StateKey`
       Contract").
-- [ ] Fix the new ledger's API changes (new system transactions and their error codes, proof and
-      verifier-key versions, prover types).
+- [ ] Fix the new ledger's API changes (new system transactions, proof and verifier-key versions,
+      prover types).
+- [ ] Map every new ledger error variant (trap T6). For each `match` in
+      `ledger/src/ledger_<N>/conversions.rs` with a wildcard arm, diff the ledger enum's variants
+      against the arms. For each unmapped one:
+  - append a variant to the node enum in `ledger/src/ledger_<N>/types.rs`, never in the middle
+    (SCALE encodes the variant index, so insertion renumbers every later one);
+  - give it a code in `From<LedgerApiError> for u8` that is unused and not in
+    `RETIRED_U8_ERROR_CODES` (`error_codes_are_unique` and `retired_codes_are_not_reused` check);
+  - add a test that converts the ledger variant and asserts its code, red before the mapping;
+  - list the new codes in the runtime change file, and rebuild metadata (the enums are in it).
 - [ ] Freeze the `P` tests on `P` fixtures: anything in `ledger_<P>` that reads
       `midnight_node_res` "latest" fixtures starts reading `N` bytes once genesis is rebuilt.
 
@@ -233,3 +244,8 @@ node rejects them with `expected header tag '…[vN]…', got '…[vP]…'`.
 - **T5. Version strings of modified builds.** A modified package must never reuse a published
   version number. Suffix it, and keep the upstream compiler's own version where the compiler is
   unmodified.
+- **T6. Ledger error enums are `#[non_exhaustive]`.** The node's `match` on `TransactionInvalid`,
+  `MalformedTransaction`, `MalformedContractDeploy` and `FeeCalculationError` needs a wildcard
+  arm, so the compiler never flags a variant the new ledger adds. It is logged and reported as a
+  generic unknown code (109, 139, 174, 145), which wallets and the indexer cannot explain. Diff
+  the variants by hand on every bump, in mode A too.
