@@ -476,8 +476,6 @@ parity-db = { git = "https://github.com/midnightntwrk/parity-db.git", branch = "
 # serves ledger 9, the renamed `-v2` entry serves ledger 8. `midnight-storage-core` is shared
 # by both (one arena).
 # Drop each entry once its version is published.
-midnight-ledger-v9           = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "crate-ledger-9.1.0.2-rc.0" }
-midnight-storage             = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "storage-3.1.0-rc.0" }
 midnight-storage-core        = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "storage-core-1.2.4-rc.0" }
 midnight-transient-crypto    = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "transient-crypto-3.1.1-rc.0" }
 midnight-transient-crypto-v2 = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "transient-crypto-2.2.1-rc.0", package = "midnight-transient-crypto" }
