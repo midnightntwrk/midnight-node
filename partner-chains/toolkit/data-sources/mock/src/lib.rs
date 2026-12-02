@@ -25,16 +25,18 @@
 //! use std::error::Error;
 //! use std::sync::Arc;
 //!
-//! pub fn create_mock_data_sources()
-//! -> std::result::Result<(), Box<dyn Error + Send + Sync + 'static>> {
-//!    /// The block data source is reused by other data sources
-//!    let block = Arc::new(BlockDataSourceMock::new_from_env()?);
+//! pub fn create_mock_data_sources(
+//!    mc_epoch_duration_millis: u32,
+//!    registrations_file: &str,
+//! ) -> std::result::Result<(), Box<dyn Error + Send + Sync + 'static>> {
+//!    // The block data source is reused by other data sources
+//!    let block = Arc::new(BlockDataSourceMock::new(mc_epoch_duration_millis));
 //!
 //!    let mc_hash             = Arc::new(McHashDataSourceMock::new(block.clone()));
 //!    let sidechain_rpc       = Arc::new(SidechainRpcDataSourceMock::new(block));
-//!    let authority_selection = Arc::new(AuthoritySelectionDataSourceMock::new_from_env()?);
-//!    let block_participation = Arc::new(StakeDistributionDataSourceMock::new());
-//!    let governed_map        = Arc::new(GovernedMapDataSourceMock::default());
+//!    let authority_selection = Arc::new(AuthoritySelectionDataSourceMock {
+//!        registrations_data: MockRegistrationsConfig::read_registrations(registrations_file)?,
+//!    });
 //!
 //!    Ok(())
 //! }
