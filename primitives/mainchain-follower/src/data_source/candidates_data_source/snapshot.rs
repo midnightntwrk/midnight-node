@@ -152,8 +152,7 @@ pub(crate) struct CertificateRow {
 	pub pool_hash: [u8; 28],
 	pub update_id: i64,
 	pub tx_id: i64,
-	/// The margin as db-sync stores it, a `float8`, as PostgreSQL's shortest exact text.
-	pub margin: String,
+	pub margin: f64,
 }
 
 /// An owner of one certificate.
@@ -204,7 +203,7 @@ pub(crate) async fn read_pool_stake(
 			pool_hash.hash_raw AS pool_hash,
 			pool_update.id AS update_id,
 			pool_update.registered_tx_id AS tx_id,
-			CAST(pool_update.margin AS TEXT) AS margin
+			pool_update.margin AS margin
 		FROM pool_update
 		INNER JOIN pool_hash ON pool_hash.id = pool_update.hash_id
 		INNER JOIN tx ON tx.id = pool_update.registered_tx_id
@@ -312,7 +311,7 @@ pub(crate) fn assemble_pool_stake_headers(
 				} else {
 					PoolStatus::Registered
 				},
-				margin: parse_margin(&certificate.margin)?,
+				margin: margin_fraction(certificate.margin)?,
 				owners,
 			})
 		})
@@ -320,45 +319,28 @@ pub(crate) fn assemble_pool_stake_headers(
 	Ok(PoolStakeHeaders { snapshot, pools: headers })
 }
 
-/// A margin as db-sync's `float8` text, as a reduced fraction.
+/// A margin as db-sync's `float8`, as a reduced fraction.
 ///
-/// The ledger holds a margin as an exact rational, and db-sync stores it as a `float8`.
-/// PostgreSQL prints the shortest decimal that reads back as the same double, which is the
-/// decimal the pool declared whenever it declared one of at most 15 significant digits,
-/// so the decimal is taken as the margin.
-pub(crate) fn parse_margin(text: &str) -> Result<(u64, u64), String> {
-	let invalid = || format!("margin {text:?} is not a decimal between 0 and 1");
-	let (mantissa, exponent) = match text.split_once(['e', 'E']) {
-		Some((m, e)) => (m, e.parse::<i32>().map_err(|_| invalid())?),
-		None => (text, 0),
-	};
-	let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-	if whole.is_empty() && fraction.is_empty()
-		|| !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit())
-	{
+/// The ledger holds a margin as an exact rational and db-sync stores its nearest double. The
+/// shortest decimal that reads back as that double is the margin the pool declared whenever it
+/// declared a decimal of at most 15 significant digits; any other rational, such as `1/3`, is
+/// approximated.
+pub(crate) fn margin_fraction(margin: f64) -> Result<(u64, u64), String> {
+	let invalid = || format!("margin {margin} is not a fraction between 0 and 1");
+	if !(0.0..=1.0).contains(&margin) {
 		return Err(invalid());
 	}
+	// Rust prints a finite `f64` as its shortest round-trip decimal, without an exponent;
+	// adding 0.0 turns -0.0 into 0.0, which prints without a sign.
+	let text = format!("{}", margin + 0.0);
+	let (whole, fraction) = text.split_once('.').unwrap_or((&text, ""));
 	let digits: u128 = format!("{whole}{fraction}").parse().map_err(|_| invalid())?;
-	let scale = i32::try_from(fraction.len()).map_err(|_| invalid())? - exponent;
-	let (mut numerator, mut denominator) = if scale >= 0 {
-		(digits, 10u128.checked_pow(scale as u32).ok_or_else(invalid)?)
-	} else {
-		(
-			digits
-				.checked_mul(10u128.checked_pow((-scale) as u32).ok_or_else(invalid)?)
-				.ok_or_else(invalid)?,
-			1,
-		)
-	};
-	let divisor = gcd(numerator, denominator);
-	numerator /= divisor;
-	denominator /= divisor;
-	if numerator > denominator {
-		return Err(invalid());
-	}
+	let scale = u32::try_from(fraction.len()).map_err(|_| invalid())?;
+	let denominator = 10u128.checked_pow(scale).ok_or_else(invalid)?;
+	let divisor = gcd(digits, denominator);
 	Ok((
-		u64::try_from(numerator).map_err(|_| invalid())?,
-		u64::try_from(denominator).map_err(|_| invalid())?,
+		u64::try_from(digits / divisor).map_err(|_| invalid())?,
+		u64::try_from(denominator / divisor).map_err(|_| invalid())?,
 	))
 }
 

@@ -24,20 +24,23 @@ mod margins {
 	use super::*;
 
 	#[test]
-	fn decimals_become_reduced_fractions() {
-		assert_eq!(parse_margin("0"), Ok((0, 1)));
-		assert_eq!(parse_margin("1"), Ok((1, 1)));
-		assert_eq!(parse_margin("0.1"), Ok((1, 10)));
-		assert_eq!(parse_margin("0.25"), Ok((1, 4)));
-		assert_eq!(parse_margin("0.01"), Ok((1, 100)));
-		assert_eq!(parse_margin("2.5e-05"), Ok((1, 40_000)));
-		assert_eq!(parse_margin("1e-10"), Ok((1, 10_000_000_000)));
+	fn doubles_become_the_fraction_of_their_shortest_decimal() {
+		assert_eq!(margin_fraction(0.0), Ok((0, 1)));
+		assert_eq!(margin_fraction(-0.0), Ok((0, 1)));
+		assert_eq!(margin_fraction(1.0), Ok((1, 1)));
+		assert_eq!(margin_fraction(0.1), Ok((1, 10)));
+		assert_eq!(margin_fraction(0.25), Ok((1, 4)));
+		assert_eq!(margin_fraction(0.035), Ok((7, 200)));
+		assert_eq!(margin_fraction(2.5e-5), Ok((1, 40_000)));
+		assert_eq!(margin_fraction(1e-10), Ok((1, 10_000_000_000)));
+		// A margin declared as 1/3 reaches db-sync as its nearest double.
+		assert_eq!(margin_fraction(1.0 / 3.0), Ok((3_333_333_333_333_333, 10_000_000_000_000_000)));
 	}
 
 	#[test]
 	fn anything_else_is_refused() {
-		for text in ["", ".", "-0.1", "1.5", "NaN", "Infinity", "0.1x", "1e-30"] {
-			assert!(parse_margin(text).is_err(), "{text:?}");
+		for margin in [f64::NAN, f64::INFINITY, -0.1, 1.5, 1e-30, f64::MIN_POSITIVE] {
+			assert!(margin_fraction(margin).is_err(), "{margin}");
 		}
 	}
 }
@@ -91,6 +94,34 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 			},
 		]
 	);
+}
+
+#[tokio::test]
+async fn the_margin_does_not_depend_on_the_connections_float_text() {
+	let (db, _container) = crate::test_db::test_db(MIGRATIONS).await;
+	// An operator's connection string or PGOPTIONS can set this; at -14 a float8's text has
+	// one significant digit.
+	let options = db.connect_options().as_ref().clone().extra_float_digits(-14);
+	db.close().await;
+	let db = sqlx::PgPool::connect_with(options).await.unwrap();
+	let text: String =
+		sqlx::query_scalar("SELECT CAST(margin AS TEXT) FROM pool_update WHERE id = 3")
+			.fetch_one(&db)
+			.await
+			.unwrap();
+	assert_ne!(text, "0.25");
+
+	let source = CandidatesDataSourceImpl::new(db, None).await.unwrap();
+	let headers = source
+		.get_pool_stake_headers(
+			McEpochNumber(10),
+			&[pool(0xa0), pool(0xb0)],
+			&McBlockHash([0x09; 32]),
+		)
+		.await
+		.unwrap();
+	let margins: Vec<_> = headers.pools.iter().map(|pool| pool.margin).collect();
+	assert_eq!(margins, vec![(1, 10), (1, 4)]);
 }
 
 #[tokio::test]
