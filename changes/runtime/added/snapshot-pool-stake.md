@@ -25,7 +25,9 @@ The runtime accepts the headers only for the next snapshot, taken in order witho
 from the first complete one, and only if they name exactly that snapshot's registered
 candidates. The stake and certificates are checked by every node against its own db-sync,
 which must hold the Cardano block the Midnight block names. db-sync stores a margin as a
-`float8`; the node reads it back as the reduced fraction of PostgreSQL's shortest decimal.
+`float8`; the node takes the reduced fraction of the double's shortest round-trip decimal,
+which is the declared margin when the pool declared a decimal of at most 15 significant
+digits, and an approximation when it declared another rational, such as `1/3`.
 
 Phase 2: once a snapshot's headers are in, the inherent carries that distribution's rows
 for its candidates, one per delegating stake credential, in pages of at most 2,000 that
