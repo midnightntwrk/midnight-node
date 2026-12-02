@@ -97,6 +97,10 @@ cargo test           # Run tests
 
 ## Ledger Upgrades
 
+The full checklist, for a version bump and for adding a ledger generation with its hard-fork
+state translation, is the `bump-midnight-ledger` skill (`.claude/skills/bump-midnight-ledger/SKILL.md`).
+The steps below are the short form for a bump.
+
 When upgrading the midnight-ledger dependency:
 
 ### Step 1: Update Dependencies
