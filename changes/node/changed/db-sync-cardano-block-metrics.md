@@ -7,3 +7,5 @@
 the node built both Db-Sync block data sources without the metrics client, so the code that sets
 them never ran. Both data sources now get it, and the gauges show the latest and referenced
 Cardano block, so an operator can alert when the node stops seeing new Cardano blocks.
+
+PR: https://github.com/midnightntwrk/midnight-node/pull/2550
