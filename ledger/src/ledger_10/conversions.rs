@@ -83,6 +83,10 @@ impl<D: DB> From<TransactionInvalid<D>> for InvalidError {
 			Ti::MerkleTreeError(..) => Ie::MerkleTreeError,
 			Ti::BridgeClaimTooSmall { .. } => Ie::BridgeClaimTooSmall,
 			Ti::ContractTooManyOperations { .. } => Ie::ContractTooManyOperations,
+			Ti::ContractMetadataTooLarge { .. } => Ie::ContractMetadataTooLarge,
+			Ti::ContractAuthorityMetadataTooLarge { .. } => Ie::ContractAuthorityMetadataTooLarge,
+			Ti::IrNotFound(..) => Ie::IrNotFound,
+			Ti::IrAlreadyPresent(..) => Ie::IrAlreadyPresent,
 			other => {
 				log::warn!("Unmapped TransactionInvalid variant: {other:?}");
 				Ie::UnknownError
@@ -184,6 +188,12 @@ impl<D: DB> From<MalformedTransaction<D>> for MalformedError {
 				MalformedContractDeploy::TooManyOperations { .. } => {
 					MalformedContractDeployErrorCode::TooManyOperations
 				},
+				MalformedContractDeploy::MetadataTooLarge { .. } => {
+					MalformedContractDeployErrorCode::MetadataTooLarge
+				},
+				MalformedContractDeploy::AuthorityMetadataTooLarge { .. } => {
+					MalformedContractDeployErrorCode::AuthorityMetadataTooLarge
+				},
 				other => {
 					log::warn!("Unmapped MalformedContractDeploy variant: {other:?}");
 					MalformedContractDeployErrorCode::Unknown
@@ -263,10 +273,89 @@ impl<D: DB> From<MalformedTransaction<D>> for MalformedError {
 			Mt::ContractDustTransfer { .. } => Me::ContractDustTransfer,
 			Mt::RepeatedCommitteeSignature { .. } => Me::RepeatedCommitteeSignature,
 			Mt::RepeatedDustRegistration { .. } => Me::RepeatedDustRegistration,
+			Mt::ZeroValueUtxo(..) => Me::ZeroValueUtxo,
 			other => {
 				log::warn!("Unmapped MalformedTransaction variant: {other:?}");
 				Me::UnknownError
 			},
 		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use crate::ledger_10::{
+		coin_structure_local::contract::ContractAddress,
+		onchain_runtime_local::state::EntryPointBuf,
+		types::{LedgerApiError, TransactionError},
+	};
+	use ledger_storage_local::db::InMemoryDB;
+	use mn_ledger_local::structure::UtxoOutput;
+
+	fn code(error: TransactionError) -> u8 {
+		LedgerApiError::Transaction(error).into()
+	}
+
+	fn invalid(error: TransactionInvalid<InMemoryDB>) -> u8 {
+		code(TransactionError::Invalid(error.into()))
+	}
+
+	fn malformed(error: MalformedTransaction<InMemoryDB>) -> u8 {
+		code(TransactionError::Malformed(error.into()))
+	}
+
+	fn entry_point() -> EntryPointBuf {
+		EntryPointBuf(b"increment".to_vec())
+	}
+
+	/// Errors ledger 10 added each get their own code. A variant that falls through to a wildcard
+	/// arm is reported as unknown (109, 139 or 174), which wallets and the indexer cannot explain.
+	#[test]
+	fn ledger_10_errors_have_their_own_codes() {
+		let address = ContractAddress::default();
+		assert_eq!(
+			invalid(TransactionInvalid::ContractMetadataTooLarge {
+				address,
+				entry_point: entry_point(),
+				size: 2,
+				limit: 1,
+			}),
+			149
+		);
+		assert_eq!(
+			invalid(TransactionInvalid::ContractAuthorityMetadataTooLarge {
+				address,
+				size: 2,
+				limit: 1
+			}),
+			158
+		);
+		assert_eq!(invalid(TransactionInvalid::IrNotFound(entry_point())), 159);
+		assert_eq!(invalid(TransactionInvalid::IrAlreadyPresent(entry_point())), 160);
+		assert_eq!(
+			malformed(MalformedTransaction::ZeroValueUtxo(UtxoOutput {
+				value: 0,
+				owner: Default::default(),
+				type_: Default::default(),
+			})),
+			161
+		);
+		assert_eq!(
+			malformed(MalformedTransaction::MalformedContractDeploy(
+				MalformedContractDeploy::MetadataTooLarge {
+					entry_point: entry_point(),
+					size: 2,
+					limit: 1
+				}
+			)),
+			162
+		);
+		assert_eq!(
+			malformed(MalformedTransaction::MalformedContractDeploy(
+				MalformedContractDeploy::AuthorityMetadataTooLarge { size: 2, limit: 1 }
+			)),
+			163
+		);
 	}
 }

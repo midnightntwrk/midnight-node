@@ -16,8 +16,23 @@ fails.
 A node must support ledger 10 before this runtime is enacted: the runtime imports host
 functions that older node binaries do not provide.
 
-Two ledger errors are new, both from the `ProtocolMint` system transaction: `ZeroMintAmount`
-(code 147) and `UtxoAlreadyPresent` (code 148). No runtime call applies `ProtocolMint` yet.
+Ledger 10 adds nine errors, each with its own code. Each new variant is appended to its enum,
+so existing SCALE indices are unchanged:
+
+| Error                                                         | Code |
+| ------------------------------------------------------------- | ---- |
+| `SystemTransactionError::ZeroMintAmount`                      | 147  |
+| `SystemTransactionError::UtxoAlreadyPresent`                  | 148  |
+| `InvalidError::ContractMetadataTooLarge`                      | 149  |
+| `InvalidError::ContractAuthorityMetadataTooLarge`             | 158  |
+| `InvalidError::IrNotFound`                                    | 159  |
+| `InvalidError::IrAlreadyPresent`                              | 160  |
+| `MalformedError::ZeroValueUtxo`                               | 161  |
+| `MalformedContractDeployErrorCode::MetadataTooLarge`          | 162  |
+| `MalformedContractDeployErrorCode::AuthorityMetadataTooLarge` | 163  |
+
+Without them the last seven were reported as the generic unknown codes 109, 139 and 174. The
+first two come from the `ProtocolMint` system transaction, which no runtime call applies yet.
 
 PR: https://github.com/midnightntwrk/midnight-node/pull/2537
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2461

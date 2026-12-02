@@ -55,6 +55,10 @@ pub enum InvalidError {
 	UnknownError,
 	BridgeClaimTooSmall,
 	ContractTooManyOperations,
+	ContractMetadataTooLarge,
+	ContractAuthorityMetadataTooLarge,
+	IrNotFound,
+	IrAlreadyPresent,
 }
 
 #[derive(Debug, Encode, Decode, DecodeWithMemTracking, Clone, TypeInfo, PalletError, PartialEq)]
@@ -162,6 +166,7 @@ pub enum MalformedError {
 	ContractDustTransfer,
 	RepeatedCommitteeSignature,
 	RepeatedDustRegistration,
+	ZeroValueUtxo,
 }
 
 #[derive(Debug, Encode, Decode, DecodeWithMemTracking, Clone, TypeInfo, PalletError, PartialEq)]
@@ -188,6 +193,8 @@ pub enum MalformedContractDeployErrorCode {
 	IncorrectChargedState,
 	Unknown,
 	TooManyOperations,
+	MetadataTooLarge,
+	AuthorityMetadataTooLarge,
 }
 
 #[derive(Debug, Encode, Decode, DecodeWithMemTracking, Clone, TypeInfo, PalletError, PartialEq)]
@@ -442,6 +449,10 @@ impl From<LedgerApiError> for u8 {
 					InvalidError::UnknownError => 109,
 					InvalidError::BridgeClaimTooSmall => 251,
 					InvalidError::ContractTooManyOperations => 252,
+					InvalidError::ContractMetadataTooLarge => 149,
+					InvalidError::ContractAuthorityMetadataTooLarge => 158,
+					InvalidError::IrNotFound => 159,
+					InvalidError::IrAlreadyPresent => 160,
 				},
 				Malformed(e) => match e {
 					MalformedError::VerifierKeyNotSet => 110,
@@ -497,6 +508,8 @@ impl From<LedgerApiError> for u8 {
 						MalformedContractDeployErrorCode::IncorrectChargedState => 234,
 						MalformedContractDeployErrorCode::Unknown => 174,
 						MalformedContractDeployErrorCode::TooManyOperations => 146,
+						MalformedContractDeployErrorCode::MetadataTooLarge => 162,
+						MalformedContractDeployErrorCode::AuthorityMetadataTooLarge => 163,
 					},
 					MalformedError::IntentSignatureVerificationFailure => 175,
 					MalformedError::IntentSignatureKeyMismatch => 176,
@@ -545,6 +558,7 @@ impl From<LedgerApiError> for u8 {
 					MalformedError::ContractDustTransfer => 141,
 					MalformedError::RepeatedCommitteeSignature => 142,
 					MalformedError::RepeatedDustRegistration => 143,
+					MalformedError::ZeroValueUtxo => 161,
 				},
 				SystemTransaction(e) => match e {
 					SystemTransactionError::IllegalPayout => 201,
