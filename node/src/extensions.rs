@@ -19,7 +19,7 @@ use sc_client_api::execution_extensions::ExtensionsFactory as ExtensionsFactoryT
 use sc_executor::RuntimeVersionOf;
 use sp_core::traits::{CallContext, CodeExecutor, ReadRuntimeVersion, RuntimeCode};
 use sp_externalities::{Extensions, Externalities};
-use sp_runtime::traits::{Block as BlockT, NumberFor};
+use sp_runtime::traits::{Block as BlockT, NumberFor, UniqueSaturatedInto};
 use sp_version::RuntimeVersion;
 use std::{
 	marker::PhantomData,
@@ -50,13 +50,14 @@ where
 	fn extensions_for(
 		&self,
 		_block_hash: Block::Hash,
-		_block_number: NumberFor<Block>,
+		block_number: NumberFor<Block>,
 	) -> Extensions {
 		let mut exts = Extensions::new();
 
 		exts.register(LedgerMetricsExt::new(self.ledger_metrics.clone()));
 		exts.register(LedgerStorageExt::new(self.ledger_storage.clone()));
-		exts.register(LedgerEphemeralExt::default());
+		// Off-chain ledger reads at this block accept its state only while it is retained.
+		exts.register(LedgerEphemeralExt::at(block_number.unique_saturated_into()));
 		exts.register(LedgerStatesExt::default());
 
 		exts

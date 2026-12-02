@@ -1,3 +1,6 @@
+# A local dev node keeps every block's state (archive), and every ledger state with it.
+disable_ledger_gc = true
+
 # Mock the main chain when in dev mode
 use_main_chain_follower_mock = true
 mock_registrations_file = "res/mock-bridge-data/default-registrations.json"

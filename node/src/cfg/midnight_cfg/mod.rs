@@ -164,6 +164,9 @@ pub struct MidnightCfg {
 	/// Size of ledger storage cache (number of nodes)
 	pub storage_cache_size: usize,
 
+	/// Turn ledger GC off, as `--disable-ledger-gc` does
+	pub disable_ledger_gc: bool,
+
 	/// Deprecated: the node stores the ledger in the single Substrate parity-db (the former
 	/// `unified` layout) and the `separate` layout was removed. Only `unified` is accepted, as a
 	/// no-op; `separate` is rejected because such a data directory must be resynced.

@@ -50,6 +50,20 @@ pub struct RunMidnight {
 	/// and finality duties.
 	#[arg(long)]
 	pub serve_warp_ledger_sync: bool,
+
+	/// Keep the ledger state of only the last `N` blocks behind finality (at least 256).
+	/// To keep every ledger state (archive use), use `--disable-ledger-gc` instead.
+	#[arg(
+		long,
+		value_name = "N",
+		default_value_t = crate::ledger_gc::DEFAULT_LEDGER_WINDOW,
+		value_parser = clap::value_parser!(u32).range(i64::from(crate::ledger_gc::MIN_LEDGER_WINDOW)..),
+	)]
+	pub ledger_state_pruning: u32,
+
+	/// Turn ledger GC off.
+	#[arg(long)]
+	pub disable_ledger_gc: bool,
 }
 
 #[derive(Debug, clap::Parser)]
@@ -506,3 +520,22 @@ impl std::fmt::Display for NotImplementedError {
 	}
 }
 impl core::error::Error for NotImplementedError {}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use clap::Parser;
+
+	fn ledger_window(args: &[&str]) -> Result<u32, clap::Error> {
+		let argv = std::iter::once("midnight-node").chain(args.iter().copied());
+		RunMidnight::try_parse_from(argv).map(|run| run.ledger_state_pruning)
+	}
+
+	#[test]
+	fn ledger_state_pruning_has_a_floor() {
+		assert_eq!(ledger_window(&[]).unwrap(), crate::ledger_gc::DEFAULT_LEDGER_WINDOW);
+		assert_eq!(ledger_window(&["--ledger-state-pruning", "256"]).unwrap(), 256);
+		assert!(ledger_window(&["--ledger-state-pruning", "255"]).is_err());
+		assert!(ledger_window(&["--ledger-state-pruning", "0"]).is_err());
+	}
+}
