@@ -27,6 +27,10 @@ use frame_support::{
 /// migration cursor, so the chain keeps producing blocks (with user calls filtered) and
 /// governance can ship a fixed runtime and `force_exit` safe mode.
 ///
+/// Ship the fixed runtime before `force_exit`: the node's ledger GC releases no ledger state
+/// while a multi-block migration runs or safe mode is entered (`node/src/ledger_gc.rs`), so a
+/// migration run again from the start still finds the old states it reads.
+///
 /// Upstream's `FreezeChainOnFailedMigration` (and `EnterSafeModeOnFailedMigration`, which
 /// falls back to `KeepStuck` — see paritytech/polkadot-sdk#12921) leave the cursor `Stuck`:
 /// `MultiBlockMigrator::ongoing()` stays true forever, Executive admits only inherents, and
