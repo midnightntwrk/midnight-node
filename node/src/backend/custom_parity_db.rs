@@ -86,14 +86,26 @@ pub struct StorageFormat {
 }
 
 impl StorageFormat {
-	/// Whether the database was created at (or after) the current storage format.
+	/// Whether the database was created at exactly the current storage format, the only one
+	/// this node's ledger GC knows how to release.
 	pub fn is_current(&self) -> bool {
-		self.version >= CURRENT_STORAGE_FORMAT
+		self.version == CURRENT_STORAGE_FORMAT
+	}
+
+	/// Whether the database was created by a newer node, with a format this node does not know.
+	pub fn is_newer(&self) -> bool {
+		self.version > CURRENT_STORAGE_FORMAT
 	}
 
 	/// Label for logs and metrics.
 	pub fn status(&self) -> &'static str {
-		if self.is_current() { "current" } else { "legacy" }
+		if self.is_current() {
+			"current"
+		} else if self.is_newer() {
+			"newer"
+		} else {
+			"legacy"
+		}
 	}
 }
 
@@ -242,7 +254,7 @@ pub fn open<H: Clone + AsRef<[u8]>>(
 
 	// Version-aware: a ledger-9 node may boot on a ledger-8 genesis during the 8->9 hardfork; the
 	// arena is seeded with the deserializer matching the genesis `ledger-state[vN]` tag.
-	midnight_node_ledger::init_ledger_storage::<_, NUM_COLUMNS_POLKADOT>(
+	midnight_node_ledger::init_ledger_storage::<NUM_COLUMNS_POLKADOT>(
 		OwnedDb(db.clone()),
 		&storage_config.genesis_state,
 		storage_config.cache_size,
@@ -363,13 +375,15 @@ mod storage_format_tests {
 	}
 
 	#[test]
-	fn newer_format_is_accepted() {
+	fn newer_format_is_not_current() {
 		let dir = tempfile::TempDir::new().unwrap();
 		let db = open_tmp(&dir);
 		put(&db, STORAGE_FORMAT_KEY, b"3");
 		let f = storage_format(&db).unwrap();
 		assert_eq!(f.version, 3);
-		assert!(f.is_current());
+		assert!(!f.is_current(), "the ledger GC must not run on a format it does not know");
+		assert!(f.is_newer());
+		assert_eq!(f.status(), "newer");
 	}
 
 	#[test]

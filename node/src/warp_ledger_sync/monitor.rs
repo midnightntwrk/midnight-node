@@ -27,7 +27,7 @@ use sc_network::{NetworkPeers, NetworkRequest, NetworkStatusProvider, PeerId, Pr
 use sc_network_sync::SyncingService;
 use sp_blockchain::HeaderBackend;
 use sp_consensus::SyncOracle;
-use sp_runtime::traits::{Block as BlockT, NumberFor};
+use sp_runtime::traits::{Block as BlockT, NumberFor, UniqueSaturatedInto};
 
 use super::{LOG_TARGET, client::LedgerSyncClient, oracle::RecoveryGate};
 
@@ -62,7 +62,8 @@ pub async fn run_recovery_monitor<B, Client, BE, Network>(
 	if let Some((finalized_hash, finalized_number)) = client.info().finalized_state {
 		match super::read_state_key::<B, Client, BE>(&client, finalized_hash) {
 			Ok(Some(state_key)) => {
-				if midnight_node_ledger::has_ledger_state(&state_key) {
+				let height: u32 = finalized_number.unique_saturated_into();
+				if midnight_node_ledger::ledger_state_available(&state_key, height) {
 					log::debug!(
 						target: LOG_TARGET,
 						"Ledger arena already holds the state at finalized #{finalized_number}; no warp recovery needed"

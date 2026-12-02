@@ -76,9 +76,16 @@ const MAX_STEPS: u64 = 100_000;
 ///
 /// If `state_key_v9` already references a ledger-10 state this is a no-op: it
 /// returns the key unchanged with zero cost.
+///
+/// On-chain the v10 state is persisted under a wrapper tagged with `block`, the overlay's
+/// `System::Number`, which before `System::initialize` is still the previous block's. The GC may
+/// release it one block early: safe, as it is an intra-block state superseded by the migrating
+/// block's own tip. Re-running on the same v9 key yields the same v10 key and bumps the wrapper's
+/// count.
 pub fn migrate_state_v9_to_v10<D: DB>(
 	ext: &mut dyn Externalities,
 	state_key_v9: &[u8],
+	block: u32,
 ) -> Result<(Vec<u8>, u64), LedgerApiError> {
 	let t_total = std::time::Instant::now();
 
@@ -98,6 +105,22 @@ pub fn migrate_state_v9_to_v10<D: DB>(
 		return Ok((state_key_v9.to_vec(), 0));
 	}
 
+	let onchain = crate::ephemeral::is_onchain(ext);
+	let result = translate_v9_to_v10::<D>(ext, state_key_v9, block);
+	// `translate_v9_to_v10` flushed while the new state was alive; what dropping it and the
+	// v9 state staged is written now (see `ephemeral::flush_holding`).
+	if onchain && result.is_ok() {
+		crate::ephemeral::flush_if_dirty::<D>();
+	}
+	log::debug!(target: LOG_TARGET, "[perf] migrate_state_v9_to_v10 took {:?}", t_total.elapsed());
+	result
+}
+
+fn translate_v9_to_v10<D: DB>(
+	ext: &mut dyn Externalities,
+	state_key_v9: &[u8],
+	block: u32,
+) -> Result<(Vec<u8>, u64), LedgerApiError> {
 	// 1. Decode the v9 arena root and load the v9 ledger wrapper from the arena.
 	let t_load = std::time::Instant::now();
 	let key9: TypedArenaKey<Ledger9<D>, D::Hasher> = tagged_deserialize(&mut &state_key_v9[..])
@@ -154,17 +177,17 @@ pub fn migrate_state_v9_to_v10<D: DB>(
 		t_translate.elapsed()
 	);
 
-	// 3. Wrap the translated state in the v10 ledger wrapper, persist it, and
-	//    flush the arena so the new root is durable before the pallet stores it.
+	// 3. Wrap the translated state in the v10 ledger wrapper, persist it, and flush the arena
+	//    while it is alive, so the new root is durable and whole before the pallet stores it.
 	let t_persist = std::time::Instant::now();
 	let ledger10 = Ledger10::new((*state10).clone());
-	let mut sp10: Sp<Ledger10<D>, D> = default_storage::<D>().arena.alloc(ledger10);
-	// The root is serialized after `persist`, which can change its key form, so the ephemeral
-	// path persists too (into the ephemeral storage only) and drops the root again below.
-	sp10.persist();
+	// `into_tracked` promotes a `Direct` key to the `Ref` form `persist` would give it, so the
+	// returned key is the same whether or not anything is persisted below.
+	let sp10: Sp<Ledger10<D>, D> = default_storage::<D>().arena.alloc(ledger10).into_tracked();
 	let onchain = crate::ephemeral::is_onchain(ext);
 	if onchain {
-		default_storage::<D>().with_backend(|backend| backend.flush_all_changes_to_db());
+		crate::tagged_root::persist_tagged(&default_storage::<D>().arena, block, &sp10);
+		crate::ephemeral::flush_all::<D>();
 	}
 	log::debug!(
 		target: LOG_TARGET,
@@ -179,11 +202,9 @@ pub fn migrate_state_v9_to_v10<D: DB>(
 		LedgerApiError::Serialization(SerializationError::TypedArenaKey)
 	})?;
 	if !onchain {
-		sp10.unpersist();
-		crate::ephemeral::retain(ext, &bytes, sp10);
+		// Off-chain: held in the ephemeral storage only; nothing touches the shared storage.
+		crate::ephemeral::hold_offchain(ext, &bytes, sp10);
 	}
-
-	log::debug!(target: LOG_TARGET, "[perf] migrate_state_v9_to_v10 took {:?}", t_total.elapsed());
 	Ok((bytes, consumed_cost_ps))
 }
 

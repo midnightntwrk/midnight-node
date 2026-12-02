@@ -18,7 +18,9 @@
 
 use frame_support::{assert_ok, storage::with_storage_layer, traits::OnFinalize};
 use midnight_node_ledger::{
-	has_ledger_state, latest::storage::get_state_root_count, types::active_version::BlockContext,
+	has_ledger_state,
+	latest::storage::{get_state_root_count, tagged_pin_count},
+	types::active_version::BlockContext,
 };
 use midnight_node_res::{
 	networks::{MidnightNetwork, UndeployedNetwork},
@@ -62,6 +64,22 @@ fn current_state_key() -> Vec<u8> {
 	pallet_midnight::StateKey::<Test>::get()
 }
 
+/// `key` is not a raw GC root and is pinned `count` times through tagged roots.
+#[track_caller]
+fn assert_pinned(key: &[u8], count: u32, msg: &str) {
+	assert_eq!(get_state_root_count(key), None, "{msg}: must not be a raw GC root");
+	assert_eq!(tagged_pin_count(key), Some(count), "{msg}");
+}
+
+/// `key` is neither a raw GC root nor pinned through a tagged root: a released intermediate. The
+/// block's flush wrote it while it was held (`ephemeral::retain_tip`), so it stays on disk as
+/// garbage until the ledger GC sweeps it.
+#[track_caller]
+fn assert_released(key: &[u8], msg: &str) {
+	assert_eq!(get_state_root_count(key), None, "{msg}: must not be a raw GC root");
+	assert_eq!(tagged_pin_count(key), None, "{msg}: must not be pinned");
+}
+
 /// Walks several blocks and a storage rollback, asserting the keep-alive contract at each
 /// transition.
 ///
@@ -78,6 +96,7 @@ fn keep_alive_invariants() {
 	let (maintenance_tx, maintenance_ctx) =
 		midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(MAINTENANCE_TX);
 
+	let replay_deploy_tx = deploy_tx.clone();
 	let deploy_call = MidnightCall::<Test>::send_mn_transaction { midnight_tx: deploy_tx.clone() };
 	let store_call = MidnightCall::<Test>::send_mn_transaction { midnight_tx: store_tx.clone() };
 
@@ -85,10 +104,10 @@ fn keep_alive_invariants() {
 		init_ledger_state(deploy_ctx.clone().into());
 
 		let genesis_key = current_state_key();
-		assert_eq!(
-			get_state_root_count(&genesis_key),
-			Some(1),
-			"genesis is persisted at rc=1 by alloc_with_initial_state"
+		assert_pinned(
+			&genesis_key,
+			1,
+			"genesis is pinned by a tagged root by alloc_with_initial_state",
 		);
 
 		assert_ok!(<mock::Midnight as ValidateUnsigned>::validate_unsigned(
@@ -97,11 +116,7 @@ fn keep_alive_invariants() {
 		));
 		assert_ok!(<mock::Midnight as ValidateUnsigned>::pre_dispatch(&deploy_call));
 		assert_eq!(current_state_key(), genesis_key);
-		assert_eq!(
-			get_state_root_count(&genesis_key),
-			Some(1),
-			"validation must not change the tip's root count"
-		);
+		assert_pinned(&genesis_key, 1, "validation must not change the tip's pin count");
 
 		// Block 1: apply DEPLOY.
 		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), deploy_tx));
@@ -116,10 +131,10 @@ fn keep_alive_invariants() {
 			has_ledger_state(&post_deploy_key),
 			"the intermediate must stay addressable until the post-block update"
 		);
-		assert_eq!(
-			get_state_root_count(&genesis_key),
-			Some(1),
-			"the persisted genesis tip must be untouched by apply_transaction"
+		assert_pinned(
+			&genesis_key,
+			1,
+			"the persisted genesis tip must be untouched by apply_transaction",
 		);
 
 		// These catch a broken keep-alive: each reads through `get_ledger` with the raw
@@ -148,17 +163,13 @@ fn keep_alive_invariants() {
 		process_block(1, store_ctx.clone().into());
 		let post_block_1_key = current_state_key();
 		assert_ne!(post_block_1_key, post_deploy_key);
-		assert_eq!(
-			get_state_root_count(&post_block_1_key),
-			Some(1),
-			"the post-block tip is the one state per block that is persisted"
+		assert_pinned(
+			&post_block_1_key,
+			1,
+			"the post-block tip is the one state per block that is persisted",
 		);
-		// `on_finalize` flushed storage. A released intermediate must be gone from the arena,
-		// not merely unrooted, or that flush wrote it to disk as garbage.
-		assert!(
-			!midnight_node_ledger::has_ledger_state(&post_deploy_key),
-			"a released intermediate must not survive the block's storage flush"
-		);
+		// `on_finalize` flushed storage with the intermediates held, then released them.
+		assert_released(&post_deploy_key, "the block's flush releases its intermediates");
 		assert!(
 			midnight_node_ledger::has_ledger_state(&post_block_1_key),
 			"the persisted post-block tip must survive it"
@@ -169,27 +180,57 @@ fn keep_alive_invariants() {
 		let post_store_key = current_state_key();
 		assert_eq!(get_state_root_count(&post_store_key), None, "intermediate, so not rooted");
 		assert!(has_ledger_state(&post_store_key));
-		assert_eq!(
-			get_state_root_count(&post_block_1_key),
-			Some(1),
-			"the previous block's persisted tip must not be unpersisted by the next apply"
+		assert_pinned(
+			&post_block_1_key,
+			1,
+			"the previous block's persisted tip must not be unpersisted by the next apply",
 		);
 		process_block(2, check_ctx.clone().into());
-		assert!(!has_ledger_state(&post_store_key));
+		assert_released(&post_store_key, "block 2's intermediate");
 
-		// Block 3: apply CHECK, then finalize into the parent of the fork below.
+		// Block 3: apply CHECK, then finalize into the parent of the rollback below.
 		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), check_tx));
 		let post_check_key = current_state_key();
 		assert_eq!(get_state_root_count(&post_check_key), None);
 		assert!(has_ledger_state(&post_check_key));
-		assert_eq!(get_state_root_count(&genesis_key), Some(1), "genesis still rooted");
-		assert_eq!(
-			get_state_root_count(&post_block_1_key),
-			Some(1),
-			"older post-block tips stay rooted for history"
-		);
+		assert_pinned(&genesis_key, 1, "genesis still pinned");
+		assert_pinned(&post_block_1_key, 1, "older post-block tips stay pinned for history");
 		process_block(3, maintenance_ctx.clone().into());
-		assert!(!has_ledger_state(&post_check_key));
+		assert_released(&post_check_key, "block 3's intermediate");
+
+		// --- A replayed block on a second branch ---
+		//
+		// Replay block 1 on a second branch: rewind to genesis and finalize the same
+		// block again. Same block number, hence the same tag, hence the same wrapper:
+		// the count goes 1 -> 2 and no second wrapper appears. The returned state key
+		// stays the tip's own (inner) key.
+		let tip3 = current_state_key();
+		assert_eq!(tagged_pin_count(&post_block_1_key), Some(1), "one branch so far");
+		pallet_midnight::StateKey::<Test>::put(genesis_key.clone());
+		mock::System::set_block_number(1);
+		mock::Timestamp::set_timestamp(BlockContext::from(deploy_ctx.clone()).tblock * 1000);
+		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), replay_deploy_tx));
+		mock::Midnight::on_finalize(1);
+		assert_eq!(
+			current_state_key(),
+			post_block_1_key,
+			"the same block on both branches yields the same tip key"
+		);
+		assert_pinned(
+			&post_block_1_key,
+			2,
+			"same-parent forks share one wrapper, persisted once per branch",
+		);
+		// Back on the main chain.
+		pallet_midnight::StateKey::<Test>::put(tip3.clone());
+		mock::System::set_block_number(4);
+		mock::Timestamp::set_timestamp(BlockContext::from(maintenance_ctx.clone()).tblock * 1000);
+
+		// The only wrapper persisted twice is block 1's; find it through the DB-only scan.
+		let roots = midnight_node_ledger::gc::scan::<midnight_node_ledger::gc::Db>().0.wrappers;
+		let twice: Vec<_> = roots.into_iter().filter(|r| r.count == 2).collect();
+		assert_eq!(twice.len(), 1, "exactly one wrapper is persisted twice: {twice:?}");
+		assert_eq!(twice[0].block, 1, "the tag is the block's number");
 
 		// --- Storage rollback ---
 		//
@@ -209,14 +250,9 @@ fn keep_alive_invariants() {
 		assert_eq!(get_state_root_count(&replayed_key), None, "still never rooted");
 
 		mock::Midnight::on_finalize(4);
-		assert!(
-			!has_ledger_state(&replayed_key),
-			"both holds must be dropped before the block's storage flush"
-		);
-		assert_eq!(
-			get_state_root_count(&fork_parent),
-			Some(1),
-			"the persisted parent must survive the rollback"
-		);
+		let fork_tip = current_state_key();
+		assert_pinned(&fork_tip, 1, "one branch finalized: one pin");
+		assert_released(&replayed_key, "both holds are dropped by the block's storage flush");
+		assert_pinned(&fork_parent, 1, "the persisted parent must survive the rollback");
 	});
 }

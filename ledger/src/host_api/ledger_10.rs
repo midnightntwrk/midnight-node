@@ -86,8 +86,10 @@ macro_rules! with_bridge {
 	($bridge:ident<$sig:ty>, $ext:expr, $ephemeral:expr, $call:ident($($arg:expr),* $(,)?)) => {
 		with_db!($ext, Db => if $ephemeral {
 			ensure_storage::<Db>($ext);
+			let _read = crate::ephemeral::offchain_read_scope($ext);
 			$bridge::<$sig, EphemeralDb<Db>>::$call($($arg),*)
 		} else {
+			let _onchain = crate::ephemeral::onchain_call_scope();
 			$bridge::<$sig, Db>::$call($($arg),*)
 		})
 	};
@@ -605,14 +607,18 @@ pub trait Ledger10Bridge {
 		// The migration runs before pallet_midnight's on_initialize has (re)initialized
 		// storage this block. `set_default_storage` is idempotent: a no-op if the pre-fork
 		// ledger-9 blocks already set it (v9 and v10 share one parity-db arena).
+		// On-chain the output is persisted under a wrapper tagged with the overlay's
+		// `System::Number`, still the previous block's this early (see
+		// `migrate_state_v9_to_v10`). Off-chain nothing is persisted.
+		let block = crate::tagged_root::overlay_block_number(*self);
 		let ephemeral = !is_onchain(*self);
 		with_db!(*self, Db => {
 			Bridge::<Signature, Db>::set_default_storage(*self);
 			if ephemeral {
 				ensure_storage::<Db>(*self);
-				migration_9_to_10::migrate_state_v9_to_v10::<EphemeralDb<Db>>(*self, state_key)
+				migration_9_to_10::migrate_state_v9_to_v10::<EphemeralDb<Db>>(*self, state_key, block)
 			} else {
-				migration_9_to_10::migrate_state_v9_to_v10::<Db>(*self, state_key)
+				migration_9_to_10::migrate_state_v9_to_v10::<Db>(*self, state_key, block)
 			}
 		})
 	}

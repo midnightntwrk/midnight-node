@@ -27,6 +27,7 @@ use midnight_node_ledger::{
 		arena_storage::{DefaultDB, storage::default_storage},
 	},
 	suite_storage::{SuiteDb, SuiteStorageExt},
+	tagged_root::wrapper_hash,
 	types::active_ledger_bridge as LedgerApi,
 };
 use midnight_node_ledger_helpers::{DustPublicKey, Fr, serialize_untagged};
@@ -366,7 +367,7 @@ impl Exec {
 			held.iter().map(|state| suite::held_key(&**state)).collect()
 		} else {
 			let held = ext.extension::<LedgerEphemeralExt>().expect("registered at the start");
-			held.iter().map(|(key, _)| key.clone()).collect()
+			held.held_roots().map(<[u8]>::to_vec).collect()
 		}
 	}
 }
@@ -376,7 +377,8 @@ impl Exec {
 struct World {
 	model: bool,
 	disk: DefaultDB,
-	tips: Vec<Vec<u8>>,
+	/// Each tip with the number of the block it is the tip of (genesis: 0).
+	tips: Vec<(Vec<u8>, u32)>,
 	execs: BTreeMap<usize, Exec>,
 	/// Every key a call produced, and whether on-chain.
 	produced: BTreeSet<(Vec<u8>, bool)>,
@@ -392,7 +394,7 @@ impl World {
 		Self {
 			model,
 			disk,
-			tips: vec![genesis],
+			tips: vec![(genesis, 0)],
 			execs: BTreeMap::new(),
 			produced: BTreeSet::new(),
 			onchain_parents: vec![],
@@ -451,8 +453,8 @@ impl World {
 		let mut outcome = match call {
 			Call::Start { onchain, parent, .. } => {
 				let parent = match parent {
-					Parent::Genesis => self.tips[0].clone(),
-					Parent::Tip(i) => i.get(&self.tips).clone(),
+					Parent::Genesis => self.tips[0].0.clone(),
+					Parent::Tip(i) => i.get(&self.tips).0.clone(),
 				};
 				if *onchain {
 					if self.onchain_parents.contains(&parent) {
@@ -527,10 +529,11 @@ impl World {
 				let header = e.ext.execute_with(Executive::finalize_block);
 				e.finalized = true;
 				let tip = e.state_key();
-				if self.tips.contains(&tip) {
+				let number = e.ext.execute_with(frame_system::Pallet::<Test>::block_number);
+				if self.tips.iter().any(|(key, _)| *key == tip) {
 					see(Class::Reimport);
 				}
-				self.tips.push(tip);
+				self.tips.push((tip, number.try_into().expect("a u32 block number")));
 				Outcome { ok: true, encoded: header.encode(), state_key: vec![] }
 			},
 			Call::End { .. } => {
@@ -569,7 +572,7 @@ impl World {
 	/// on-chain: every tip, and each execution's `StateKey`. With `held`, every key a live
 	/// execution holds too.
 	fn live(&mut self, held: bool) -> Vec<(Vec<u8>, bool)> {
-		let mut live: Vec<_> = self.tips.iter().map(|key| (key.clone(), true)).collect();
+		let mut live: Vec<_> = self.tips.iter().map(|(key, _)| (key.clone(), true)).collect();
 		for e in self.execs.values_mut() {
 			live.push((e.state_key(), e.onchain));
 			if held {
@@ -594,12 +597,13 @@ impl World {
 		live.collect()
 	}
 
-	/// The arena's root counts, and how many times each tip was produced.
+	/// The arena's root counts, and how many times the tagged-root wrapper of each tip was
+	/// produced: a tip is persisted under a wrapper tagged with its block's number.
 	fn roots_and_tips(&self) -> (HashMap<Hash, u32>, HashMap<Hash, u32>) {
 		let roots = default_storage::<SuiteDb>().with_backend(|backend| backend.get_roots());
 		let mut tips = HashMap::new();
-		for tip in &self.tips {
-			*tips.entry(suite::root(tip).hash().clone()).or_default() += 1;
+		for (tip, number) in &self.tips {
+			*tips.entry(wrapper_hash(*number, suite::root(tip))).or_default() += 1;
 		}
 		(roots, tips)
 	}
@@ -639,6 +643,8 @@ pub fn check_history(history: &History, classes: &mut Classes) -> Result<(), Tes
 		let (roots, tips) = real.roots_and_tips();
 		properties::roots_are_tips(step, &roots, &tips)?;
 		if matches!(call, Call::Finalize { .. }) {
+			// The block's flush writes its released intermediates as garbage; the sweep removes it.
+			world::collect_garbage();
 			properties::released_states_gone(step, &real.released())?;
 			properties::disk_reachable_from_roots(step, &world::unreachable(&real.disk))?;
 		}
