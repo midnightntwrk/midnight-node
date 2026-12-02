@@ -7969,7 +7969,8 @@ dependencies = [
 [[package]]
 name = "midnight-ledger-v9"
 version = "1.0.2"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=crate-ledger-9.1.0.2-rc.0#bfd7adffca380bb7f7f55c8542686baacc6cd2bc"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1cada60eea42e69ba5ee0eae6cedd5dd1f46bb8682b4046b32fc64b06de94d8c"
 dependencies = [
  "anyhow",
  "derive-where",
@@ -7990,7 +7991,7 @@ dependencies = [
  "midnight-transient-crypto 2.2.1",
  "midnight-transient-crypto 3.1.1",
  "midnight-zkir 2.2.0",
- "midnight-zkir 3.2.0",
+ "midnight-zkir 3.2.1",
  "midnight-zswap 9.0.1",
  "rand 0.8.5",
  "rayon",
@@ -8777,7 +8778,8 @@ dependencies = [
 [[package]]
 name = "midnight-storage"
 version = "3.1.0"
-source = "git+https://github.com/midnightntwrk/midnight-ledger?tag=storage-3.1.0-rc.0#4586496ae410c41d646c71515ca47c01ef42e504"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dc34b5e07c91b3a0fa6de295c76586a1264786e45802e3bf0e99814c4f07a7c"
 dependencies = [
  "crypto",
  "derive-where",
@@ -8981,8 +8983,9 @@ dependencies = [
 
 [[package]]
 name = "midnight-zkir"
-version = "3.2.0"
-source = "git+https://github.com/midnightntwrk/midnight-zkir?tag=zkir-3.2.0#446c7fecc6bd41dab99ebe89ab404e9d077d11a9"
+version = "3.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaeb48ea50efc4ee1dfdeed72ab6f38a64a6bb76b05d95851306a8f4cfd5202"
 dependencies = [
  "anyhow",
  "const-hex",
