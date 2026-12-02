@@ -8748,6 +8748,7 @@ dependencies = [
  "sha2 0.10.9",
  "sp-externalities",
  "sp-io",
+ "sp-panic-handler",
  "sp-runtime",
  "sp-runtime-interface",
  "sp-state-machine",

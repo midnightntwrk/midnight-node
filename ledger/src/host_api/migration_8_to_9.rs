@@ -75,9 +75,16 @@ const MAX_STEPS: usize = 100_000;
 ///
 /// If `state_key_v8` already references a ledger-9 state this is a no-op: it
 /// returns the key unchanged with zero cost (see the idempotency guard below).
+///
+/// On-chain the v9 state is persisted under a wrapper tagged with `block`, the overlay's
+/// `System::Number`, which before `System::initialize` is still the previous block's. The GC may
+/// release it one block early: safe, as it is an intra-block state superseded by the migrating
+/// block's own tip. Re-running on the same v8 key yields the same v9 key and bumps the wrapper's
+/// count.
 pub fn migrate_state_v8_to_v9<D: DB>(
 	ext: &mut dyn Externalities,
 	state_key_v8: &[u8],
+	block: u32,
 ) -> Result<(Vec<u8>, u64), LedgerApiError> {
 	let t_total = std::time::Instant::now();
 
@@ -103,6 +110,22 @@ pub fn migrate_state_v8_to_v9<D: DB>(
 		return Ok((state_key_v8.to_vec(), 0));
 	}
 
+	let onchain = crate::ephemeral::is_onchain(ext);
+	let result = translate_v8_to_v9::<D>(ext, state_key_v8, block);
+	// `translate_v8_to_v9` flushed while the new state was alive; what dropping it and the
+	// v8 state staged is written now (see `ephemeral::flush_holding`).
+	if onchain && result.is_ok() {
+		crate::ephemeral::flush_if_dirty::<D>();
+	}
+	log::debug!(target: LOG_TARGET, "[perf] migrate_state_v8_to_v9 took {:?}", t_total.elapsed());
+	result
+}
+
+fn translate_v8_to_v9<D: DB>(
+	ext: &mut dyn Externalities,
+	state_key_v8: &[u8],
+	block: u32,
+) -> Result<(Vec<u8>, u64), LedgerApiError> {
 	// 1. Decode the v8 arena root and load the v8 ledger wrapper from the arena.
 	let t_load = std::time::Instant::now();
 	let key8: TypedArenaKey<Ledger8<D>, D::Hasher> = tagged_deserialize(&mut &state_key_v8[..])
@@ -160,17 +183,17 @@ pub fn migrate_state_v8_to_v9<D: DB>(
 		t_translate.elapsed()
 	);
 
-	// 3. Wrap the translated state in the v9 ledger wrapper, persist it, and
-	//    flush the arena so the new root is durable before the pallet stores it.
+	// 3. Wrap the translated state in the v9 ledger wrapper, persist it, and flush the arena
+	//    while it is alive, so the new root is durable and whole before the pallet stores it.
 	let t_persist = std::time::Instant::now();
 	let ledger9 = Ledger9::new((*state9).clone());
-	let mut sp9: Sp<Ledger9<D>, D> = default_storage::<D>().arena.alloc(ledger9);
-	// The root is serialized after `persist`, which can change its key form, so the ephemeral
-	// path persists too (into the ephemeral storage only) and drops the root again below.
-	sp9.persist();
+	// `into_tracked` promotes a `Direct` key to the `Ref` form `persist` would give it, so the
+	// returned key is the same whether or not anything is persisted below.
+	let sp9: Sp<Ledger9<D>, D> = default_storage::<D>().arena.alloc(ledger9).into_tracked();
 	let onchain = crate::ephemeral::is_onchain(ext);
 	if onchain {
-		default_storage::<D>().with_backend(|backend| backend.flush_all_changes_to_db());
+		crate::tagged_root::persist_tagged(&default_storage::<D>().arena, block, &sp9);
+		crate::ephemeral::flush_all::<D>();
 	}
 	log::debug!(
 		target: LOG_TARGET,
@@ -185,11 +208,9 @@ pub fn migrate_state_v8_to_v9<D: DB>(
 		LedgerApiError::Serialization(SerializationError::TypedArenaKey)
 	})?;
 	if !onchain {
-		sp9.unpersist();
-		crate::ephemeral::retain(ext, &bytes, sp9);
+		// Off-chain: held in the ephemeral storage only; nothing touches the shared storage.
+		crate::ephemeral::hold_offchain(ext, &bytes, sp9);
 	}
-
-	log::debug!(target: LOG_TARGET, "[perf] migrate_state_v8_to_v9 took {:?}", t_total.elapsed());
 	Ok((bytes, consumed_cost_ps))
 }
 
@@ -298,6 +319,98 @@ mod tests {
 		assert_eq!(*v9.dust, mn_ledger_9::dust::DustState::default());
 	}
 
+	/// Test externalities that count as block execution.
+	fn onchain_ext() -> sp_io::TestExternalities {
+		let mut ext = sp_io::TestExternalities::default();
+		ext.register_extension(midnight_primitives_ledger::LedgerOnchainExt::default());
+		ext
+	}
+
+	/// A persisted v8 ledger root unique to `network_id`, as `StateKey` bytes.
+	fn v8_key(network_id: &str) -> Vec<u8> {
+		let arena = default_storage::<InMemoryDB>().arena.clone();
+		let v8 = Ledger8::<InMemoryDB>::new(LedgerState8::<InMemoryDB>::new(network_id));
+		let mut sp8 = arena.alloc(v8);
+		sp8.persist();
+		let mut key8 = Vec::new();
+		tagged_serialize(&sp8.as_typed_key(), &mut key8).expect("serialize v8 key");
+		key8
+	}
+
+	/// The migration output is pinned by a tagged-root wrapper, never rooted raw, and a
+	/// re-run on the same v8 key yields the same v9 key with the wrapper's count bumped.
+	#[test]
+	fn migration_output_is_pinned_by_a_tagged_root() {
+		let arena = default_storage::<InMemoryDB>().arena.clone();
+		// A network id no other test uses, so the v8 root (and the v9 tip) is unique in the
+		// shared default arena.
+		let key8 = v8_key("migration-tag-test");
+
+		let block = 0x5a5a_5a5a;
+		let mut ext = onchain_ext();
+		let (key_a, _) =
+			migrate_state_v8_to_v9::<InMemoryDB>(&mut ext.ext(), &key8, block).expect("run 1");
+		let (key_b, _) =
+			migrate_state_v8_to_v9::<InMemoryDB>(&mut ext.ext(), &key8, block).expect("run 2");
+		assert_eq!(key_a, key_b, "same v8 key must translate to the same v9 key");
+
+		let typed: TypedArenaKey<Ledger9<InMemoryDB>, _> =
+			tagged_deserialize(&mut &key_a[..]).expect("decode v9 key");
+		let hash = storage::arena::ArenaKey::from(typed).hash().clone();
+		assert_eq!(arena.with_backend(|b| b.get_roots().get(&hash).copied()), None);
+		assert_eq!(crate::tagged_root::tagged_pin_count(&arena, &hash), Some(2));
+		assert!(
+			crate::gc::scan::<InMemoryDB>()
+				.0
+				.wrappers
+				.iter()
+				.any(|r| r.block == block && r.count == 2)
+		);
+	}
+
+	/// Off-chain the migration returns the same v9 key as on-chain but leaves the shared
+	/// storage untouched: no wrapper, no raw root.
+	#[test]
+	fn offchain_migration_creates_no_root_in_shared_storage() {
+		use crate::ephemeral::{EphemeralDb, ensure_storage};
+
+		let arena = default_storage::<InMemoryDB>().arena.clone();
+		let key8 = v8_key("migration-offchain-test");
+		let block = 0xa5a5_a5a5;
+
+		let mut offchain = sp_io::TestExternalities::default();
+		ensure_storage::<InMemoryDB>(&mut offchain.ext());
+		let (key_off, _) =
+			migrate_state_v8_to_v9::<EphemeralDb<InMemoryDB>>(&mut offchain.ext(), &key8, block)
+				.expect("off-chain run");
+
+		let typed: TypedArenaKey<Ledger9<InMemoryDB>, _> =
+			tagged_deserialize(&mut &key_off[..]).expect("decode v9 key");
+		let hash = storage::arena::ArenaKey::from(typed).hash().clone();
+		assert_eq!(arena.with_backend(|b| b.get_roots().get(&hash).copied()), None);
+		assert_eq!(crate::tagged_root::tagged_pin_count(&arena, &hash), None);
+		assert!(!crate::gc::scan::<InMemoryDB>().0.wrappers.iter().any(|r| r.block == block));
+
+		let (key_on, _) =
+			migrate_state_v8_to_v9::<InMemoryDB>(&mut onchain_ext().ext(), &key8, block)
+				.expect("on-chain run");
+		assert_eq!(key_off, key_on, "off-chain and on-chain runs must agree on the v9 key");
+		assert_eq!(crate::tagged_root::tagged_pin_count(&arena, &hash), Some(1));
+	}
+
+	#[test]
+	fn overlay_block_number_falls_back_to_unknown() {
+		use crate::tagged_root::{UNKNOWN_BLOCK, overlay_block_number, system_number_key};
+		let mut ext = sp_io::TestExternalities::default();
+		assert_eq!(overlay_block_number(&mut ext.ext()), UNKNOWN_BLOCK);
+		ext.insert(system_number_key(), 41u32.to_le_bytes().to_vec());
+		assert_eq!(overlay_block_number(&mut ext.ext()), 41);
+		ext.insert(system_number_key(), 42u64.to_le_bytes().to_vec());
+		assert_eq!(overlay_block_number(&mut ext.ext()), 42, "a u64 block number");
+		ext.insert(system_number_key(), vec![1u8; 5]);
+		assert_eq!(overlay_block_number(&mut ext.ext()), UNKNOWN_BLOCK);
+	}
+
 	/// Dev-only: verify that seeding a v8 genesis blob with *this* crate's
 	/// ledger_8 `Ledger` wrapper reproduces the exact arena root a ledger-8 node
 	/// (e.g. release 1.0.1) stored in the chain-spec as `genesisStateKey`. If the
@@ -320,6 +433,7 @@ mod tests {
 				.expect("deserialize v8 state");
 		let ledger = Ledger8::<InMemoryDB>::new(state);
 		let mut sp = default_storage::<InMemoryDB>().arena.alloc(ledger);
+		// Raw persist on purpose: this dev-only test never feeds a GC worker.
 		sp.persist();
 		let mut got = Vec::new();
 		tagged_serialize(&sp.as_typed_key(), &mut got).expect("serialize key");

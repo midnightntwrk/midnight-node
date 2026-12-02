@@ -101,6 +101,18 @@ pub fn leftover<D: DB<Hasher = <DefaultDB as DB>::Hasher>>(
 	found.into_iter().filter(|hash| !live.contains(hash)).collect()
 }
 
+/// Runs the ledger GC's sweep over the suite storage until a full cycle has completed, flushing
+/// first so it does not refuse.
+pub fn collect_garbage() {
+	midnight_node_ledger::latest::suite::flush();
+	for _ in 0..4 {
+		let swept = midnight_node_ledger::gc::try_collect_garbage::<SuiteDb>(
+			std::time::Duration::from_secs(60),
+		);
+		assert!(swept.0.is_some(), "the sweep runs on a flushed write cache");
+	}
+}
+
 /// The nodes on `disk` that no root on it reaches.
 pub fn unreachable(disk: &DefaultDB) -> Vec<Hash> {
 	let mut reached = HashSet::new();

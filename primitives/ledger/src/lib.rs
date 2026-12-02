@@ -12,8 +12,8 @@
 // limitations under the License.
 
 use prometheus_endpoint::{
-	self as prometheus, CounterVec, GaugeVec, HistogramOpts, HistogramVec, Opts, PrometheusError,
-	Registry, U64,
+	self as prometheus, Counter, CounterVec, Gauge, GaugeVec, HistogramOpts, HistogramVec, Opts,
+	PrometheusError, Registry, U64,
 };
 use sp_externalities::{Externalities, ExternalitiesExt};
 use std::{
@@ -47,8 +47,21 @@ pub struct LedgerMetrics {
 	pub tx_validation_cache_misses: CounterVec<U64>,
 	/// Current cache entry count (labeled by cache_type: "strict" or "soft")
 	pub tx_validation_cache_size: GaugeVec<U64>,
+	/// Tagged GC roots seen by the last ledger GC scan
+	pub ledger_gc_tagged_roots: Gauge<U64>,
+	/// GC roots that are not tagged-root wrappers, skipped by the last ledger GC scan
+	/// (contract state references held by a block in flight; never released)
+	pub ledger_gc_untagged_roots: Gauge<U64>,
 	/// Storage format of the node's database (labels `version`, `status`); the matching series is 1
 	pub storage_format: GaugeVec<U64>,
+	/// Tagged GC roots released by the ledger GC
+	pub ledger_gc_released_total: Counter<U64>,
+	/// Nodes culled by the ledger GC arena sweep
+	pub ledger_gc_culled_total: Counter<U64>,
+	/// Ledger GC release slices that panicked
+	pub ledger_gc_failures_total: Counter<U64>,
+	/// Ledger GC sweep slices refused because the write cache was not flushed
+	pub ledger_gc_sweeps_refused_total: Counter<U64>,
 }
 
 /// Time constants to build a Prometheus Histogram bucket
@@ -193,6 +206,20 @@ impl LedgerMetrics {
 				)?,
 				registry,
 			)?,
+			ledger_gc_tagged_roots: prometheus::register(
+				Gauge::new(
+					"ledger_gc_tagged_roots",
+					"Tagged GC roots seen by the last ledger GC scan",
+				)?,
+				registry,
+			)?,
+			ledger_gc_untagged_roots: prometheus::register(
+				Gauge::new(
+					"ledger_gc_untagged_roots",
+					"GC roots that are not tagged-root wrappers, skipped by the last ledger GC scan",
+				)?,
+				registry,
+			)?,
 			storage_format: prometheus::register(
 				GaugeVec::new(
 					Opts::new(
@@ -201,6 +228,31 @@ impl LedgerMetrics {
 						 the matching series is 1",
 					),
 					&["version", "status"],
+				)?,
+				registry,
+			)?,
+			ledger_gc_released_total: prometheus::register(
+				Counter::new(
+					"ledger_gc_released_total",
+					"Tagged GC roots released by the ledger GC",
+				)?,
+				registry,
+			)?,
+			ledger_gc_culled_total: prometheus::register(
+				Counter::new(
+					"ledger_gc_culled_total",
+					"Nodes culled by the ledger GC arena sweep",
+				)?,
+				registry,
+			)?,
+			ledger_gc_failures_total: prometheus::register(
+				Counter::new("ledger_gc_failures_total", "Ledger GC release slices that panicked")?,
+				registry,
+			)?,
+			ledger_gc_sweeps_refused_total: prometheus::register(
+				Counter::new(
+					"ledger_gc_sweeps_refused_total",
+					"Ledger GC sweep slices refused because the write cache was not flushed",
 				)?,
 				registry,
 			)?,
@@ -288,6 +340,30 @@ impl LedgerMetricsExt {
 			m.tx_validation_cache_size.with_label_values(&[cache_type]).set(size);
 		});
 	}
+
+	/// Record one ledger GC root scan.
+	pub fn set_gc_roots(&mut self, tagged: u64, untagged: u64) {
+		self.observe(|m| {
+			m.ledger_gc_tagged_roots.set(tagged);
+			m.ledger_gc_untagged_roots.set(untagged);
+		});
+	}
+
+	pub fn inc_gc_failures(&mut self) {
+		self.observe(|m| m.ledger_gc_failures_total.inc());
+	}
+
+	pub fn inc_gc_released(&mut self, n: u64) {
+		self.observe(|m| m.ledger_gc_released_total.inc_by(n));
+	}
+
+	pub fn inc_gc_culled(&mut self, n: u64) {
+		self.observe(|m| m.ledger_gc_culled_total.inc_by(n));
+	}
+
+	pub fn inc_gc_sweeps_refused(&mut self) {
+		self.observe(|m| m.ledger_gc_sweeps_refused_total.inc());
+	}
 }
 
 /// Ledger Storage info to be sent to host functions.
@@ -331,19 +407,42 @@ sp_externalities::decl_extension! {
 /// A ledger value kept alive for the rest of an off-chain execution, with its serialized root.
 pub type HeldState = (Vec<u8>, Box<dyn std::any::Any + Send>);
 
+/// What [`LedgerEphemeralExt`] keeps for one off-chain execution.
+#[derive(Default)]
+pub struct EphemeralExecution {
+	held: Vec<HeldState>,
+	at: Option<u32>,
+}
+
 sp_externalities::decl_extension! {
-	/// Ledger states produced by an off-chain execution.
+	/// Ledger states produced by an off-chain execution, and the number of the block it runs at.
 	///
-	/// They are not persisted, so they stay resolvable only while held here; dropping the
+	/// The states are not persisted, so they stay resolvable only while held here; dropping the
 	/// extension releases them.
 	#[derive(Default)]
-	pub struct LedgerEphemeralExt(Vec<HeldState>);
+	pub struct LedgerEphemeralExt(EphemeralExecution);
 }
 
 impl LedgerEphemeralExt {
+	/// For an execution at the block numbered `at`, whose ledger state off-chain reads accept only
+	/// while it is retained on disk as that block's state.
+	pub fn at(at: u32) -> Self {
+		Self(EphemeralExecution { held: Vec::new(), at: Some(at) })
+	}
+
 	/// Keep `state` alive under its serialized root `state_root`.
 	pub fn hold(&mut self, state_root: Vec<u8>, state: Box<dyn std::any::Any + Send>) {
-		self.0.push((state_root, state));
+		self.0.held.push((state_root, state));
+	}
+
+	/// The number of the block the execution runs at, if the node registered it.
+	pub fn at_block(&self) -> Option<u32> {
+		self.0.at
+	}
+
+	/// The serialized roots of the states held so far.
+	pub fn held_roots(&self) -> impl Iterator<Item = &[u8]> {
+		self.0.held.iter().map(|(root, _)| root.as_slice())
 	}
 }
 

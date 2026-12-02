@@ -56,8 +56,8 @@ fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 		midnight_node_ledger::init_ledger_storage_standalone(dir.path(), genesis_state, 1024);
 	assert!(!state_key.is_empty(), "genesis init must produce a StateKey");
 
-	// Server side: serialize the `Ledger`-rooted snapshot at that StateKey.
-	let blob = midnight_node_ledger::serialize_ledger_snapshot(&state_key)
+	// Server side: serialize the `Ledger`-rooted snapshot at that StateKey, the state of block 0.
+	let blob = midnight_node_ledger::serialize_ledger_snapshot(&state_key, 0)
 		.expect("serialize ledger snapshot");
 	assert!(blob.len() > state_key.len(), "snapshot blob should carry the arena, not just the key");
 
@@ -68,15 +68,46 @@ fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 
 	// Client/import: verify root == StateKey and persist. Idempotent against the
 	// already-initialized arena (content-addressed; genesis nodes dedup).
-	midnight_node_ledger::import_verified_ledger_snapshot(&reassembled, &state_key)
+	// The test has no block, so use a fixed stand-in for the target block number.
+	const BLOCK: u32 = 7;
+	midnight_node_ledger::import_verified_ledger_snapshot(&reassembled, &state_key, BLOCK)
 		.expect("verified import of a faithful snapshot should succeed");
+
+	// The imported tip is held by a tagged-root wrapper, not rooted raw. The snapshot is the
+	// genesis state, so the genesis wrapper and the import wrapper both hold it.
+	assert_eq!(
+		midnight_node_ledger::ledger_8::storage::get_state_root_count(&state_key),
+		None,
+		"the imported tip must not be a raw GC root"
+	);
+	assert_eq!(
+		midnight_node_ledger::ledger_8::storage::tagged_pin_count(&state_key),
+		Some(2),
+		"genesis wrapper + warp-import wrapper"
+	);
+
+	// The import wrapper is tagged with the block number handed to the import, and the state is
+	// readable as that block's.
+	assert!(
+		midnight_node_ledger::gc::scan::<midnight_node_ledger::gc::Db>()
+			.0
+			.wrappers
+			.iter()
+			.any(|r| r.block == BLOCK && r.count == 1)
+	);
+	assert!(midnight_node_ledger::ledger_state_available(&state_key, BLOCK));
+	assert_eq!(
+		midnight_node_ledger::serialize_ledger_snapshot(&state_key, BLOCK).as_ref(),
+		Ok(&blob)
+	);
 
 	// Security property: tamper a byte well past the tag prefix (in the node-data region). The
 	// native multi-pass deserializer / root check must reject it — never a successful import.
 	let mut tampered = blob.clone();
 	let idx = tampered.len() / 2;
 	tampered[idx] ^= 0xFF;
-	let result = midnight_node_ledger::import_verified_ledger_snapshot(&tampered, &state_key);
+	let result =
+		midnight_node_ledger::import_verified_ledger_snapshot(&tampered, &state_key, BLOCK);
 	assert!(
 		result.is_err(),
 		"a tampered snapshot must fail verification and not be imported, got {result:?}"

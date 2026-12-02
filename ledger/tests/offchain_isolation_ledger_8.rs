@@ -66,7 +66,7 @@ fn in_ephemeral(key: &ArenaHash<storage_sha2::Sha256>) -> bool {
 
 fn held(ext: &mut BasicExternalities) -> Option<usize> {
 	let mut ext: &mut dyn Externalities = ext;
-	ext.extension::<LedgerEphemeralExt>().map(|held| held.len())
+	ext.extension::<LedgerEphemeralExt>().map(|held| held.held_roots().count())
 }
 
 fn flushes(metrics: &Arc<Mutex<Option<LedgerMetrics>>>) -> u64 {

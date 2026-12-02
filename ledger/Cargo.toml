@@ -54,6 +54,8 @@ serde_json = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
 lazy_static = { workspace = true, optional = true }
+# Panic guards: node-side arena reads unwind (`read_guard`), failed flushes abort (`ephemeral`); std-only.
+sp-panic-handler = { workspace = true, optional = true }
 moka = { version = "0.11.3", optional = true }
 storage-sha2 = { workspace = true, optional = true }
 midnight-node-ledger-helpers = { workspace = true, optional = true }
@@ -85,6 +87,7 @@ std = [
     "hex",
     "log",
     "lazy_static",
+    "sp-panic-handler",
     "moka",
     "base-crypto",
     "coin-structure",

@@ -41,7 +41,7 @@ use sc_client_api::{Backend, StorageProvider};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sp_blockchain::HeaderBackend;
-use sp_runtime::traits::Block as BlockT;
+use sp_runtime::traits::{Block as BlockT, Header as HeaderT, UniqueSaturatedInto};
 use std::{
 	collections::HashMap,
 	hash::Hash,
@@ -268,19 +268,18 @@ where
 	/// reads hit the backend and the arena resolve loads root nodes from disk, so
 	/// this is run on the blocking pool, never inline on an async worker.
 	fn read_stats(client: &C, at: Block::Hash) -> Result<LedgerStats, LedgerStatsError> {
-		if client
+		let height: u32 = (*client
 			.header(at)
 			.map_err(|e| LedgerStatsError::StateKeyUnavailable(e.to_string()))?
-			.is_none()
-		{
-			return Err(LedgerStatsError::UnknownBlock);
-		}
+			.ok_or(LedgerStatsError::UnknownBlock)?
+			.number())
+		.unique_saturated_into();
 
 		let state_key = read_state_key::<Block, C, BE>(client, at)
 			.map_err(|e| LedgerStatsError::StateKeyUnavailable(e.to_string()))?
 			.ok_or(LedgerStatsError::NoStateKey)?;
 
-		Ok(midnight_node_ledger::ledger_stats(&state_key)
+		Ok(midnight_node_ledger::ledger_stats(&state_key, height)
 			.map_err(LedgerStatsError::LedgerUnavailable)?
 			.into())
 	}
