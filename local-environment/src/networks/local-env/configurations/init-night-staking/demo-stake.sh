@@ -24,6 +24,12 @@
 
 set -euo pipefail
 
+# With the pools left unregistered (LOCAL_ENV_MANUAL_REGISTRATION) there is nothing to lock for.
+if [ -n "${LOCAL_ENV_MANUAL_REGISTRATION:-}" ]; then
+  echo "LOCAL_ENV_MANUAL_REGISTRATION is set: creating no demo stake."
+  exit 0
+fi
+
 MARKER=/runtime-values/demo-stake-created
 NODE4=/pools/midnight-node-4/keys
 NODE5=/pools/midnight-node-5/keys

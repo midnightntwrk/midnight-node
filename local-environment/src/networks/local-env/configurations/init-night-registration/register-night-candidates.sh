@@ -25,6 +25,13 @@
 
 set -euo pipefail
 
+# LOCAL_ENV_MANUAL_REGISTRATION leaves the set empty, for registering the pools by hand
+# (moth-demo/). The signatures are still written by sign-night-registrations.
+if [ -n "${LOCAL_ENV_MANUAL_REGISTRATION:-}" ]; then
+  echo "LOCAL_ENV_MANUAL_REGISTRATION is set: registering no pools."
+  exit 0
+fi
+
 reward_address_of() {
   local pair
   for pair in ${NIGHT_REWARD_ADDRESSES:-}; do
