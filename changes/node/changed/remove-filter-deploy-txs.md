@@ -8,4 +8,4 @@ is now a CLI error, so drop it from any node invocations before upgrading.
 The `gateway_tx_received_total`, `gateway_tx_forwarded_total` and `gateway_tx_denied_total`
 Prometheus metrics are no longer exported.
 
-PR: TBD
+PR: https://github.com/midnightntwrk/midnight-node/pull/2558
