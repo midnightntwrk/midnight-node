@@ -28,7 +28,7 @@ jobs:
     # kept off our own infrastructure. Same-repo PRs and push/merge_group keep self-hosted.
     # The 16-core size is for its memory: on ubuntu-latest rustc is OOM-killed compiling
     # midnight-node-ledger.
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON('["ubuntu-latest-16-core-x64"]') || fromJSON('["self-hosted", "tier:large"]') }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON(github.repository_owner == 'midnightntwrk' && '["ubuntu-latest-16-core-x64"]' || '["ubuntu-latest"]') || fromJSON('["self-hosted", "tier:large"]') }}
     permissions:
       contents: read
       packages: write
