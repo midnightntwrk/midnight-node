@@ -1316,6 +1316,14 @@ jobs:
           cd indexer || exit 1
           . .envrc
 
+          # The pinned submodule pins an apt version Debian has since superseded, so a fresh
+          # build fails at `apt-get install`. Same-repo PRs reuse the pushed image and never
+          # rebuild; fork PRs always do. Unpin for their throwaway images only. A no-op once
+          # the submodule carries a pin that still resolves.
+          if [ "$IS_FORK_PR" = "true" ]; then
+            sed -i 's/ca-certificates=20250419 /ca-certificates /' ./*/Dockerfile
+          fi
+
           DOCKER_DEFAULT_PLATFORM=linux/amd64 just build-docker-image indexer-api
           DOCKER_DEFAULT_PLATFORM=linux/amd64 just build-docker-image chain-indexer
           DOCKER_DEFAULT_PLATFORM=linux/amd64 just build-docker-image wallet-indexer
