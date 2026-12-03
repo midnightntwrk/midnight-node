@@ -47,7 +47,7 @@ fn compress_page_reassemble_decompress(blob: &[u8], chunk: u32) -> Vec<u8> {
 fn ledger_snapshot_roundtrip_serialize_chunk_verify_import() {
 	let dir = tempfile::tempdir().expect("tempdir");
 	// Use a bundled v13 fixture to exercise the `ledger_8` dispatch path; the local undeployed
-	// fixture is v18 (`ledger_9`).
+	// fixture is the latest ledger's.
 	let genesis_state = include_bytes!("../../../res/genesis/genesis_state_preview.mn");
 
 	// Initialize the arena from genesis in Separate mode. This sets the process-global

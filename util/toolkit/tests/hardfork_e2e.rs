@@ -16,14 +16,15 @@
 //! Fork-boundary e2e: build a chain-spec from the previous release, run the
 //! current node on it, upgrade the runtime, and check the boundary.
 //!
-//! The previous release is runtime 2.1.0 (`midnight-node-fork-from` in
-//! `test-images.docker-compose.yml`): AURA + GRANDPA session keys, committee
-//! storage v1, and delayed runtime upgrades (`system_version` 3, so the new code
-//! is staged in `:pending_code` and first executes one block after
-//! `apply_authorized_upgrade`). The upgrade to the current runtime has to run the
-//! committee/session-key migration (BABE and BEEFY keys) and the BEEFY genesis
-//! reset, after which the chain must keep producing and finalizing blocks and
-//! accepting transactions.
+//! The previous release is node 2.1.101 (`midnight-node-fork-from` in
+//! `test-images.docker-compose.yml`): ledger 9, AURA + GRANDPA session keys,
+//! committee storage v1, and delayed runtime upgrades (`system_version` 3, so the
+//! new code is staged in `:pending_code` and first executes one block after
+//! `apply_authorized_upgrade`). The upgrade to the current runtime has to translate
+//! the ledger state from ledger 9 to ledger 10, run the committee/session-key
+//! migration (BABE and BEEFY keys) and reset the BEEFY genesis. Afterwards the
+//! chain must keep producing and finalizing blocks, still hold what was paid on
+//! ledger 9, and accept ledger 10 transactions.
 //!
 //! Set `NODE_BINARY=target/release/midnight-node` to run the node under test as a
 //! local process instead of the `midnight-node` docker image, which skips the image
@@ -35,7 +36,10 @@ mod common;
 
 use clap::Parser;
 use common::{test_image, wait_for_node::wait_for_finalized_block};
-use midnight_node_toolkit::cli::{Cli, run_command};
+use midnight_node_toolkit::{
+	cli::{Cli, Commands, run_command},
+	commands::show_wallet::{self, ShowWalletResult},
+};
 use std::{
 	net::TcpListener,
 	path::{Path, PathBuf},
@@ -51,6 +55,13 @@ use testcontainers::{
 
 /// Genesis-funded dev wallet the test transacts from.
 const SOURCE_SEED: &str = "0000000000000000000000000000000000000000000000000000000000000001";
+
+/// Paid `TRANSFER` NIGHT by each `single-tx` the test sends, once on ledger 9 and once on
+/// ledger 10. Its genesis funding is in far larger outputs, so an output worth exactly
+/// `TRANSFER` is one of those payments.
+const RECIPIENT: &str =
+	"mn_addr_undeployed1gkasr3z3vwyscy2jpp53nzr37v7n4r3lsfgj6v5g584dakjzt0xqun4d4r";
+const TRANSFER: u128 = 10;
 
 /// SCALE encoding of a pallet's `StorageVersion` (a `u16`).
 fn storage_version(v: u16) -> Vec<u8> {
@@ -218,6 +229,47 @@ async fn run_cli(args: &[&str]) {
 	eprintln!("[hardfork_e2e] CLI command succeeded");
 }
 
+/// How many unshielded outputs worth exactly `TRANSFER` the chain at `url` holds for `address`.
+///
+/// Read by replaying the chain from genesis, so after the fork this crosses the ledger
+/// 9 -> 10 boundary the same way any toolkit command does.
+async fn transfers_held(url: &str, address: &str) -> usize {
+	let cli = Cli::parse_from([
+		"midnight-node-toolkit",
+		"show-wallet",
+		"--fetch-cache",
+		"inmemory",
+		"--address",
+		address,
+		"-s",
+		url,
+	]);
+	let Commands::ShowWallet(args) = cli.command else {
+		unreachable!("`show-wallet` parses to `Commands::ShowWallet`")
+	};
+	let wallet = match show_wallet::execute(args).await {
+		Ok(ShowWalletResult::Json(wallet)) => wallet,
+		Ok(other) => panic!("show-wallet returned {other:?}, expected the JSON form"),
+		Err(e) => panic!("show-wallet failed for {address}: {e}"),
+	};
+	wallet.utxos.iter().filter(|utxo| utxo.value == TRANSFER).count()
+}
+
+/// Wait until `address` holds exactly `expected` outputs worth `TRANSFER`, or panic with the
+/// count it does hold.
+async fn wait_for_transfers(url: &str, address: &str, expected: usize, when: &str) {
+	let mut held = 0;
+	for _ in 0..20 {
+		held = transfers_held(url, address).await;
+		if held == expected {
+			eprintln!("[hardfork_e2e] {address} holds {held} payment(s) of {TRANSFER} {when}");
+			return;
+		}
+		tokio::time::sleep(Duration::from_secs(3)).await;
+	}
+	panic!("{address} holds {held} payment(s) of {TRANSFER} {when}, expected {expected}");
+}
+
 /// Hash of the block at `height`, hex-encoded.
 async fn block_hash_at(rpc: &RpcClient, height: u64) -> String {
 	let hash: serde_json::Value = rpc
@@ -364,9 +416,9 @@ async fn hardfork_single_tx() {
 		"--source-seed",
 		SOURCE_SEED,
 		"--unshielded-amount",
-		"10",
+		&TRANSFER.to_string(),
 		"--destination-address",
-		"mn_addr_undeployed1gkasr3z3vwyscy2jpp53nzr37v7n4r3lsfgj6v5g584dakjzt0xqun4d4r",
+		RECIPIENT,
 		"--destination-address",
 		"mn_addr_undeployed1g9nr3mvjcey7ca8shcs5d4yjndcnmczf90rhv4nju7qqqlfg4ygs0t4ngm",
 		"--destination-address",
@@ -377,6 +429,9 @@ async fn hardfork_single_tx() {
 		&url,
 	])
 	.await;
+
+	// 3a. The ledger 9 payment landed. This is the state the fork has to carry over.
+	wait_for_transfers(&url, RECIPIENT, 1, "before the fork").await;
 
 	// 4. Runtime upgrade: take the new WASM from the node under test and apply it
 	let wasm_path = tempdir.path().join("runtime.wasm");
@@ -425,16 +480,34 @@ async fn hardfork_single_tx() {
 	let pre_fork_hash = block_hash_at(&rpc, applied - 1).await;
 	let applied_hash = block_hash_at(&rpc, applied).await;
 
-	// 5a. The fork-from release must already be on ledger 9 (pallet-midnight storage
-	//     version 2): the runtime no longer carries the ledger 8->9 translation, so a
-	//     ledger-8 `FORK_FROM_NODE_IMAGE` would fail later in a far less obvious way
-	//     (`apply_post_block_update` panicking on the untranslated state key).
+	// 5a. The ledger 9 -> 10 state translation ran in the boundary block: pallet-midnight
+	//     moved from storage version 2 to 3 and its `StateKey` now roots a ledger-10 state.
+	//     A ledger-8 `FORK_FROM_NODE_IMAGE` fails the first check: the runtime no longer
+	//     carries the ledger 8->9 translation.
 	assert_eq!(
 		storage_at(&rpc, b"Midnight", b":__STORAGE_VERSION__:", &pre_fork_hash).await,
 		Some(storage_version(2)),
 		"the fork-from release must be on ledger 9 (pallet-midnight storage version 2) \
 		 before the upgrade; the runtime carries no ledger 8->9 migration anymore",
 	);
+	assert_eq!(
+		storage_at(&rpc, b"Midnight", b":__STORAGE_VERSION__:", &applied_hash).await,
+		Some(storage_version(3)),
+		"the ledger 9 -> 10 migration must have run in the boundary block #{applied}",
+	);
+	let state_key_has = |key: &[u8], tag: &[u8]| key.windows(tag.len()).any(|w| w == tag);
+	let pre_key = storage_at(&rpc, b"Midnight", b"StateKey", &pre_fork_hash)
+		.await
+		.expect("pre-fork StateKey");
+	let post_key = storage_at(&rpc, b"Midnight", b"StateKey", &applied_hash)
+		.await
+		.expect("post-fork StateKey");
+	assert!(state_key_has(&pre_key, b"ledger-state[v18]"), "pre-fork StateKey is not ledger 9");
+	assert!(
+		state_key_has(&post_key, b"ledger-state[v19]"),
+		"StateKey at #{applied} is not a ledger-10 root"
+	);
+	eprintln!("[hardfork_e2e] ledger state translated 9 -> 10 at #{applied}");
 
 	// 5b. The 3.0.0 migrations ran in the boundary block: the committee pallet moved to
 	//     storage version 2 (BABE and BEEFY keys added to the session keys, queued
@@ -469,6 +542,10 @@ async fn hardfork_single_tx() {
 	//     rewrote must still produce and finalize blocks.
 	wait_for_finalized_block(&url, applied + 3, Duration::from_secs(60)).await;
 
+	// 5e. What was paid on ledger 9 is still there once the state is ledger 10. A translation
+	//     that dropped or mangled the unshielded outputs would lose it.
+	wait_for_transfers(&url, RECIPIENT, 1, "after the fork").await;
+
 	// 6. Post-fork: run single-tx again to verify the node still works after the upgrade
 	run_cli(&[
 		"generate-txs",
@@ -478,9 +555,9 @@ async fn hardfork_single_tx() {
 		"--source-seed",
 		SOURCE_SEED,
 		"--unshielded-amount",
-		"10",
+		&TRANSFER.to_string(),
 		"--destination-address",
-		"mn_addr_undeployed1gkasr3z3vwyscy2jpp53nzr37v7n4r3lsfgj6v5g584dakjzt0xqun4d4r",
+		RECIPIENT,
 		"--destination-address",
 		"mn_addr_undeployed1g9nr3mvjcey7ca8shcs5d4yjndcnmczf90rhv4nju7qqqlfg4ygs0t4ngm",
 		"--destination-address",
@@ -491,4 +568,8 @@ async fn hardfork_single_tx() {
 		&url,
 	])
 	.await;
+
+	// 7. The ledger 10 payment joined the ledger 9 one: both generations' outputs are in the
+	//    one translated state.
+	wait_for_transfers(&url, RECIPIENT, 2, "after the post-fork tx").await;
 }
