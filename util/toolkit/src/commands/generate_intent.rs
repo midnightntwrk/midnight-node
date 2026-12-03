@@ -147,6 +147,13 @@ pub async fn fetch_zswap_state(
 		|ctx| {
 			crate::commands::fork::ledger_9::generate_intent::fetch_zswap_state_from_context(
 				&ctx,
+				crate::tx_generator::builder::builders::ledger_9::type_convert::convert_wallet_seed(wallet_seed.clone()),
+				crate::tx_generator::builder::builders::ledger_9::type_convert::convert_coin_public_key(coin_public),
+			)
+		},
+		|ctx| {
+			crate::commands::fork::ledger_10::generate_intent::fetch_zswap_state_from_context(
+				&ctx,
 				wallet_seed.clone(),
 				coin_public,
 			)

@@ -87,6 +87,10 @@ ignored = ["parity-scale-codec"]
 name = "persist_refcount"
 required-features = ["test-utils"]
 
+[[test]]
+name = "migration_v9_to_v10"
+required-features = ["test-utils"]
+
 [lints]
 workspace = true
 

@@ -12,7 +12,7 @@
 // limitations under the License.
 
 import { createRequire, registerHooks, type ResolveHookContext } from 'node:module';
-import { dirname, sep } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** A regular expression to match module resolution paths in error messages. */
@@ -20,7 +20,7 @@ const ERROR_MODULE_REGEXP = /module '(?<path>.*)'$/;
 
 /** Currently supported `compactc` versions (in full `<major>.<minor>.<patch>` form). Each maps to a sibling
  * `compact-<major>.<minor>.<patch>/` workspace pinning the matched `@midnight-ntwrk/compact-js` line. */
-export const SUPPORTED_COMPACTC_VERSIONS = ['0.29.0', '0.30.0', '0.31.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0'] as const;
+export const SUPPORTED_COMPACTC_VERSIONS = ['0.29.0', '0.30.0', '0.31.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0'] as const;
 
 /**
  * Normalizes a raw `COMPACTC_VERSION` to the supported `<major>.<minor>.<patch>` form used to select a
@@ -102,7 +102,13 @@ const makeVariantResolver = (compactcVersion: string) => {
     }
   };
 
-  return { packageName, toolkitRequire, toolkitResolve, resolving };
+  // A variant may rename the specifiers contract code and configs import, declared as `toolkit.aliases`
+  // in its `package.json`. The ledger 10 variant needs it: its compact-js is published under the
+  // `@midnightntwrk` scope, binds ledger 10 at `/v10/effect` rather than `/effect`, and reaches its
+  // compact-runtime line through an npm alias. Older variants declare none.
+  const aliases: Record<string, string> = toolkitRequire(`${packageName}/package.json`).toolkit?.aliases ?? {};
+
+  return { packageName, toolkitRequire, toolkitResolve, resolving, aliases };
 };
 
 /**
@@ -118,8 +124,22 @@ const makeVariantResolver = (compactcVersion: string) => {
  * version. The hook must already be installed (see {@link installCompactcResolver}) for those transitive
  * imports to be redirected.
  */
-export const resolveVariantModule = (compactcVersion: string, specifier: string): string =>
-  `file://${makeVariantResolver(compactcVersion).toolkitResolve(specifier)}`;
+export const resolveVariantModule = (compactcVersion: string, specifier: string): string => {
+  const { toolkitResolve, aliases } = makeVariantResolver(compactcVersion);
+  return `file://${toolkitResolve(aliases[specifier] ?? specifier)}`;
+};
+
+/**
+ * The `--ledger-era` arguments a command of the variant for `compactcVersion` needs, or none. compact-js
+ * 4 selects its ledger era per command and defaults to ledger 9, so a variant built for another era
+ * declares it as `toolkit.ledgerEra` in its `package.json`. The variant's own `run()` adds these itself;
+ * this is for callers that drive a command directly.
+ */
+export const variantLedgerEraArgs = (compactcVersion: string): string[] => {
+  const { packageName, toolkitRequire } = makeVariantResolver(compactcVersion);
+  const ledgerEra: number | undefined = toolkitRequire(`${packageName}/package.json`).toolkit?.ledgerEra;
+  return ledgerEra === undefined ? [] : ['--ledger-era', String(ledgerEra)];
+};
 
 /**
  * Installs a module-resolution hook that redirects every `@midnight-ntwrk/compact-js*` and
@@ -132,7 +152,7 @@ export const resolveVariantModule = (compactcVersion: string, specifier: string)
  * @returns The resolved variant package name, so callers can dynamically import it.
  */
 export const installCompactcResolver = (compactcVersion: string): string => {
-  const { packageName, toolkitRequire, toolkitResolve, resolving } = makeVariantResolver(compactcVersion);
+  const { packageName, toolkitRequire, toolkitResolve, resolving, aliases } = makeVariantResolver(compactcVersion);
 
   // tsc/ts-node (used by compact-js-command's `ConfigCompiler` to type-check `contract.config.ts`) do NOT
   // honour the runtime resolve hook below — they use their own module resolution. Left to defaults they
@@ -147,9 +167,17 @@ export const installCompactcResolver = (compactcVersion: string): string => {
   try {
     const tsPaths: Record<string, string[]> = {};
     for (const id of ['@midnight-ntwrk/compact-js', '@midnight-ntwrk/compact-runtime']) {
+      if (Object.keys(aliases).some((alias) => alias === id || alias.startsWith(`${id}/`))) continue;
       const dir = packageDir(id);
       tsPaths[id] = [dir];
       tsPaths[`${id}/*`] = [`${dir}/*`];
+    }
+    // An alias target is `<package>[/<subpath>]`; the packed packages ship a stub directory per subpath
+    // export, so the subpath is also a directory under the package root.
+    for (const [alias, target] of Object.entries(aliases)) {
+      const parts = target.split('/');
+      const name = parts.slice(0, target.startsWith('@') ? 2 : 1).join('/');
+      tsPaths[alias] = [join(packageDir(name), ...parts.slice(name.split('/').length))];
     }
     const existing = process.env.TS_NODE_COMPILER_OPTIONS
       ? JSON.parse(process.env.TS_NODE_COMPILER_OPTIONS)
@@ -172,7 +200,12 @@ export const installCompactcResolver = (compactcVersion: string): string => {
       // Deferring to `next` then lets Node's default resolution finish — rooted at the variant package,
       // since the re-entrant lookup originates from `toolkitRequire` — instead of recursing until the
       // stack overflows.
+      const alias = aliases[specifier];
+      if (alias !== undefined && !resolving.has(alias)) {
+        return { url: `file://${toolkitResolve(alias)}`, shortCircuit: true };
+      }
       if (
+        alias === undefined &&
         !resolving.has(specifier) &&
         (specifier.startsWith('@midnight-ntwrk/compact-js') ||
           specifier.startsWith('@midnight-ntwrk/compact-runtime') ||

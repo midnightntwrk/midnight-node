@@ -22,7 +22,7 @@ use std::{
 
 use midnight_ledger_unsafe_helpers::{
 	IndexerClient, UnshieldedSignatureScheme, WalletSeed, WalletSyncState,
-	indexer_client::BlockInfo, ledger_8, ledger_9,
+	indexer_client::BlockInfo, ledger_8, ledger_9, ledger_10,
 };
 use midnight_node_ledger_helpers::fork::raw_block_data::LedgerVersion;
 use subxt::utils::H256;
@@ -31,7 +31,7 @@ use super::builder::{WalletSchemes, builders::ledger_8::type_convert::convert_wa
 use super::source::{Source, create_file_wallet_cache};
 use crate::fetcher::{
 	fetch_storage::WalletStateCaching,
-	wallet_state_cache::{CachedWalletState, indexer_wallet_cache_key},
+	wallet_state_cache::{CachedWalletState, indexer_wallet_cache_key, seed_9},
 };
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -65,6 +65,7 @@ fn stale_indexer_tip_warning(block: &BlockInfo, now: SystemTime) -> Option<Strin
 pub enum IndexerLedgerContext {
 	Ledger8(Arc<ledger_8::IndexerContext<ledger_8::DefaultDB>>),
 	Ledger9(Arc<ledger_9::IndexerContext<ledger_9::DefaultDB>>),
+	Ledger10(Arc<ledger_10::IndexerContext<ledger_10::DefaultDB>>),
 }
 
 /// A context whose wallets are synced to the indexer's tip, plus the cache entries to persist.
@@ -86,7 +87,7 @@ impl SyncedIndexer {
 /// Pick the context matching the indexer chain's ledger generation and sync `seeds` to its tip,
 /// resuming each seed from the wallet cache where possible.
 ///
-/// The indexer carries both ledger generations and serves each chain in its own encodings, so the
+/// The indexer carries every ledger generation and serves each chain in its own encodings, so the
 /// generation is read off the chain rather than assumed.
 pub async fn sync_indexer(
 	source: &Source,
@@ -145,10 +146,28 @@ pub async fn sync_indexer(
 	let network = source.network.as_str();
 	let concurrency = source.indexer_concurrency;
 	let (context, mut synced) = match ledger_version {
-		LedgerVersion::Ledger9 => {
-			let ctx = ledger_9::IndexerContext::with_client(client.clone(), network, concurrency)
+		LedgerVersion::Ledger10 => {
+			let ctx = ledger_10::IndexerContext::with_client(client.clone(), network, concurrency)
 				.with_fast_sync(!source.no_fast_sync);
 			let synced = ctx.init_wallets(seeds, &resume).await?;
+			(IndexerLedgerContext::Ledger10(Arc::new(ctx)), synced)
+		},
+		LedgerVersion::Ledger9 => {
+			// `WalletSeed` is a per-generation type; the replay path converts the same way.
+			let seeds_v9: Vec<_> = seeds.iter().map(seed_9).collect();
+			let resume_v9 = seeds
+				.iter()
+				.zip(&seeds_v9)
+				.filter_map(|(seed, seed_v9)| Some((seed_v9.clone(), resume.get(seed)?.clone())))
+				.collect();
+			let ctx = ledger_9::IndexerContext::with_client(client.clone(), network, concurrency)
+				.with_fast_sync(!source.no_fast_sync);
+			let synced_v9 = ctx.init_wallets(&seeds_v9, &resume_v9).await?;
+			let synced = seeds
+				.iter()
+				.zip(&seeds_v9)
+				.filter_map(|(seed, seed_v9)| Some((seed.clone(), synced_v9.get(seed_v9)?.clone())))
+				.collect();
 			(IndexerLedgerContext::Ledger9(Arc::new(ctx)), synced)
 		},
 		LedgerVersion::Ledger8 => {
@@ -186,7 +205,7 @@ pub async fn sync_indexer(
 mod tests {
 	use super::*;
 	use crate::fetcher::fetch_storage::file_backend::FileBackend;
-	use ledger_9::{
+	use ledger_10::{
 		BuilderContext, DefaultDB, DustWallet, HashMapStorage, HashOutput, INITIAL_PARAMETERS,
 		Intent, IntentHash, SeedableRng, SerdeTransaction, ShieldedWallet, Signature, StdRng,
 		Timestamp, Transaction, UnshieldedOffer, UnshieldedTokenType, UnshieldedWallet, Utxo,
@@ -218,7 +237,7 @@ mod tests {
 		assert!(stale_indexer_tip_warning(&tip(0, 0), now).is_none(), "genesis time is arbitrary");
 	}
 
-	fn wallet(seed: &ledger_9::WalletSeed) -> Wallet<DefaultDB> {
+	fn wallet(seed: &ledger_10::WalletSeed) -> Wallet<DefaultDB> {
 		Wallet {
 			root_seed: Some(seed.clone()),
 			shielded: ShieldedWallet::default(seed.clone()),
@@ -230,7 +249,7 @@ mod tests {
 	#[tokio::test]
 	async fn pending_tx_changes_the_context_but_not_the_cache() {
 		let (alice, bob) =
-			(ledger_9::WalletSeed::Short([1; 16]), ledger_9::WalletSeed::Short([2; 16]));
+			(ledger_10::WalletSeed::Short([1; 16]), ledger_10::WalletSeed::Short([2; 16]));
 		let (alice_wallet, bob_wallet) = (wallet(&alice), wallet(&bob));
 		let token = UnshieldedTokenType(HashOutput([0; 32]));
 		let coin = Utxo {
@@ -250,7 +269,7 @@ mod tests {
 		let bob_address = bob_wallet.unshielded.user_address;
 
 		// Unroutable: any indexer query fails the test.
-		let ctx = ledger_9::IndexerContext::<DefaultDB>::new(
+		let ctx = ledger_10::IndexerContext::<DefaultDB>::new(
 			"http://127.0.0.1:1/api/v4",
 			"undeployed",
 			NonZeroUsize::MIN,
@@ -259,7 +278,7 @@ mod tests {
 		ctx.insert_wallet(
 			alice.clone(),
 			alice_wallet,
-			vec![ledger_9::SyncedUtxo {
+			vec![ledger_10::SyncedUtxo {
 				utxo: coin.clone(),
 				ctime: Timestamp::from_secs(1),
 				backs_dust_generation: false,
@@ -272,7 +291,7 @@ mod tests {
 		let key = indexer_wallet_cache_key(
 			&alice,
 			UnshieldedSignatureScheme::Schnorr,
-			LedgerVersion::Ledger9,
+			LedgerVersion::Ledger10,
 		);
 		let entry = CachedWalletState::from_sync_state(
 			key,
@@ -291,11 +310,11 @@ mod tests {
 			},
 		);
 		let synced = SyncedIndexer {
-			context: IndexerLedgerContext::Ledger9(Arc::new(ctx)),
+			context: IndexerLedgerContext::Ledger10(Arc::new(ctx)),
 			cache: Some((chain_id, Box::new(FileBackend::new(dir.path())))),
 			entries: vec![entry.clone()],
 		};
-		let IndexerLedgerContext::Ledger9(ctx) = &synced.context else { unreachable!() };
+		let IndexerLedgerContext::Ledger10(ctx) = &synced.context else { unreachable!() };
 
 		let mut rng = StdRng::seed_from_u64(0);
 		let offer = UnshieldedOffer {

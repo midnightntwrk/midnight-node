@@ -401,6 +401,10 @@ impl frame_system::Config for Runtime {
 	type MaxConsumers = frame_support::traits::ConstU32<16>;
 	type RuntimeTask = RuntimeTask;
 	type SingleBlockMigrations = (
+		// Ledger v9 -> v10 state translation (the ledger 9->10 hardfork). First, so every
+		// later migration and hook reads the ledger through a v10 root. Runs once, when
+		// pallet-midnight goes from storage version 2 to 3.
+		pallet_midnight::migrations::v3::MigrateV2ToV3<Runtime>,
 		// Initializes QueuedCommittee (v1 -> v2), adds BABE and BEEFY keys, and activates the
 		// consensus-engine pallet (pre-seeds pallet-babe's GenesisSlot before its
 		// `on_initialize` sees the first BABE pre-digest).
