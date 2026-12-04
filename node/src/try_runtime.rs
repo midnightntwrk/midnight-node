@@ -19,7 +19,10 @@
 
 #![allow(clippy::result_large_err)]
 
-use std::path::{Path, PathBuf};
+use std::{
+	path::{Path, PathBuf},
+	sync::Arc,
+};
 
 use clap::Args;
 use frame_support::weights::Weight;
@@ -42,7 +45,10 @@ use tempfile::TempDir;
 use midnight_node_runtime::Block;
 use midnight_primitives_ledger::{LedgerStorage, LedgerStorageExt};
 
-use crate::service::HostFunctions;
+use crate::{
+	backend::custom_parity_db::{NUM_COLUMNS, NUM_COLUMNS_POLKADOT},
+	service::HostFunctions,
+};
 
 type Externalities = TestExternalities<HashingFor<Block>>;
 
@@ -84,8 +90,9 @@ pub struct TryRuntimeCmd {
 	#[arg(long)]
 	pub disable_spec_name_check: bool,
 
-	/// A node's `<base-path>/ledger_storage`, for migrations that read ledger state, which a
-	/// snapshot does not carry (see `docs/fork-testing.md`). Defaults to an empty ledger.
+	/// A stopped node's parity-db (`<base-path>/chains/<chain>/paritydb/full`), whose ledger
+	/// columns serve migrations that read ledger state, which a snapshot does not carry.
+	/// Defaults to an empty ledger.
 	#[arg(long)]
 	pub ledger_db: Option<PathBuf>,
 }
@@ -167,21 +174,42 @@ impl TryRuntimeCmd {
 		Ok(())
 	}
 
-	/// The `TempDir` backs the empty-ledger default and must outlive the run.
 	fn ledger_storage(&self) -> sc_cli::Result<(LedgerStorage, Option<TempDir>)> {
-		let (path, temp_dir) = match &self.ledger_db {
-			Some(path) => (path.clone(), None),
-			None => {
-				let dir = tempfile::Builder::new()
-					.prefix("midnight-try-runtime-ledger-")
-					.tempdir()
-					.map_err(|e| format!("creating a temporary ledger dir: {e}"))?;
-				log::warn!("No --ledger-db; using an empty ledger at {}", dir.path().display());
-				(dir.path().to_path_buf(), Some(dir))
-			},
-		};
-		Ok((LedgerStorage::new_separate(path, LEDGER_CACHE_SIZE), temp_dir))
+		ledger_storage(self.ledger_db.as_deref())
 	}
+}
+
+/// The `TempDir` backs the empty-ledger default and must outlive the run.
+fn ledger_storage(ledger_db: Option<&Path>) -> sc_cli::Result<(LedgerStorage, Option<TempDir>)> {
+	let (options, temp_dir) = match ledger_db {
+		// Opened with the column options stored in the database, as parity-db refuses any other.
+		Some(path) => {
+			let meta = parity_db::Options::load_metadata(path)
+				.map_err(|e| format!("reading the parity-db metadata at {}: {e}", path.display()))?
+				.ok_or_else(|| format!("no parity-db database at {}", path.display()))?;
+			let mut options = parity_db::Options::with_columns(path, meta.columns.len() as u8);
+			options.columns = meta.columns;
+			options.salt = Some(meta.salt);
+			(options, None)
+		},
+		None => {
+			let dir = tempfile::Builder::new()
+				.prefix("midnight-try-runtime-ledger-")
+				.tempdir()
+				.map_err(|e| format!("creating a temporary ledger dir: {e}"))?;
+			log::warn!("No --ledger-db; using an empty ledger at {}", dir.path().display());
+			let mut options = parity_db::Options::with_columns(dir.path(), NUM_COLUMNS);
+			midnight_storage_core::db::paritydb::set_init_options(
+				&mut options,
+				NUM_COLUMNS_POLKADOT,
+				true,
+			);
+			(options, Some(dir))
+		},
+	};
+	let db = parity_db::Db::open_or_create(&options)
+		.map_err(|e| format!("opening the ledger database: {e}"))?;
+	Ok((LedgerStorage::new(Arc::new(db), LEDGER_CACHE_SIZE), temp_dir))
 }
 
 fn load_snapshot(path: &Path) -> sc_cli::Result<Externalities> {
@@ -219,4 +247,39 @@ fn runtime_version(
 		.map_err(|e| format!("reading the runtime version: {e}"))?;
 	RuntimeVersion::decode(&mut &encoded[..])
 		.map_err(|e| format!("decoding the runtime version: {e}").into())
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn ledger_db_opens_with_its_stored_column_options() {
+		let dir = tempfile::tempdir().unwrap();
+		// Options that differ from parity-db's defaults, as a node database's do.
+		let mut options = parity_db::Options::with_columns(dir.path(), NUM_COLUMNS);
+		options.columns[0].compression = parity_db::CompressionType::Lz4;
+		midnight_storage_core::db::paritydb::set_init_options(
+			&mut options,
+			NUM_COLUMNS_POLKADOT,
+			true,
+		);
+		drop(parity_db::Db::open_or_create(&options).unwrap());
+
+		let (_, temp_dir) = ledger_storage(Some(dir.path())).unwrap();
+		assert!(temp_dir.is_none());
+	}
+
+	#[test]
+	fn missing_ledger_db_is_an_error() {
+		let dir = tempfile::tempdir().unwrap();
+		assert!(ledger_storage(Some(&dir.path().join("absent"))).is_err());
+	}
+
+	#[test]
+	fn no_ledger_db_opens_an_empty_ledger() {
+		let (storage, temp_dir) = ledger_storage(None).unwrap();
+		assert!(temp_dir.is_some());
+		assert_eq!(storage.db.num_columns(), NUM_COLUMNS);
+	}
 }
