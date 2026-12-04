@@ -9264,8 +9264,6 @@ dependencies = [
  "cardano-serialization-lib",
  "db-sync-sqlx",
  "figment",
- "hex-literal 1.1.0",
- "itertools 0.14.0",
  "log",
  "lru 0.18.2",
  "midnight-primitives-cnight-observation",
@@ -9282,7 +9280,6 @@ dependencies = [
  "sp-runtime",
  "sqlx",
  "substrate-prometheus-endpoint",
- "testcontainers",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -12079,7 +12076,6 @@ dependencies = [
  "clap",
  "cli-commands",
  "frame-support",
- "once_cell",
  "parity-scale-codec",
  "plutus",
  "sc-cli",
@@ -17953,9 +17949,7 @@ dependencies = [
  "authority-selection-inherents",
  "derive-new",
  "hex-literal 1.1.0",
- "minicbor 2.2.1",
  "parity-scale-codec",
- "plutus",
  "scale-info",
  "serde",
  "serde_json",
@@ -17968,7 +17962,6 @@ dependencies = [
  "sp-session-validator-management",
  "sp-sidechain",
  "sp-std",
- "thiserror 2.0.21",
  "tokio",
 ]
 

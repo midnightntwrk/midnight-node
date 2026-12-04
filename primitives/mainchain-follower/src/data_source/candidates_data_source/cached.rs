@@ -33,13 +33,10 @@ use std::{
 pub type ArcMut<T> = Arc<Mutex<T>>;
 
 type AriadneParametersCacheKey = (McEpochNumber, PolicyId, PolicyId);
-type CandidatesCacheKey = (McEpochNumber, String);
 pub struct CandidateDataSourceCached {
 	inner: CandidatesDataSourceImpl,
 	get_ariadne_parameters_for_epoch_cache:
 		ArcMut<LruCache<AriadneParametersCacheKey, AriadneParameters>>,
-	get_candidates_for_epoch_cache:
-		ArcMut<LruCache<CandidatesCacheKey, Vec<CandidateRegistrations>>>,
 	get_epoch_nonce_for_epoch_cache: ArcMut<LruCache<McEpochNumber, Option<EpochNonce>>>,
 	security_parameter: u32,
 	highest_seen_stable_epoch: ArcMut<Option<McEpochNumber>>,
@@ -64,18 +61,6 @@ impl AuthoritySelectionDataSource for CandidateDataSourceCached {
 			self.inner
 				.get_ariadne_parameters(epoch, d_parameter_policy, permissioned_candidates_policy)
 				.await
-		}
-	}
-
-	async fn get_candidates(
-		&self,
-		epoch: McEpochNumber,
-		committee_candidate_address: MainchainAddress,
-	) -> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
-		if self.can_use_caching_for_request(epoch).await? {
-			self.get_candidates_with_caching(epoch, committee_candidate_address).await
-		} else {
-			self.inner.get_candidates(epoch, committee_candidate_address).await
 		}
 	}
 
@@ -138,9 +123,6 @@ impl CandidateDataSourceCached {
 			get_ariadne_parameters_for_epoch_cache: Arc::new(Mutex::new(LruCache::new(
 				candidates_for_epoch_cache_size.try_into().unwrap(),
 			))),
-			get_candidates_for_epoch_cache: Arc::new(Mutex::new(LruCache::new(
-				candidates_for_epoch_cache_size.try_into().unwrap(),
-			))),
 			get_epoch_nonce_for_epoch_cache: Arc::new(Mutex::new(LruCache::new(
 				candidates_for_epoch_cache_size.try_into().unwrap(),
 			))),
@@ -155,28 +137,6 @@ impl CandidateDataSourceCached {
 	) -> std::result::Result<Self, Box<dyn Error + Send + Sync + 'static>> {
 		let config = CandidateDataSourceCacheConfig::from_env()?;
 		Ok(Self::new(inner, candidates_for_epoch_cache_size, config.cardano_security_parameter))
-	}
-
-	async fn get_candidates_with_caching(
-		&self,
-		epoch: McEpochNumber,
-		committee_candidate_address: MainchainAddress,
-	) -> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
-		log::debug!("get_candidates_with_caching({:?})", epoch.0);
-		let key = (epoch, committee_candidate_address.to_string());
-		if let Ok(mut cache) = self.get_candidates_for_epoch_cache.lock()
-			&& let Some(resp) = cache.get(&key)
-		{
-			log::debug!("Serving cached candidates for epoch: {:?}", epoch.0);
-			return Ok(resp.clone());
-		}
-
-		let response = self.inner.get_candidates(epoch, committee_candidate_address).await?;
-		if let Ok(mut cache) = self.get_candidates_for_epoch_cache.lock() {
-			log::debug!("Caching candidates for epoch: {:?}", epoch.0);
-			cache.put(key, response.clone());
-		}
-		Ok(response)
 	}
 
 	// Use only for stable epochs
