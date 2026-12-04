@@ -15,41 +15,14 @@
 use crate::data_source::metrics::{MidnightDataSourceMetrics, start_sub_query_timer};
 use crate::db::MultiAssetCache;
 use authority_selection_inherents::*;
-use db_sync_sqlx::{Address, Asset, BlockNumber, EpochNumber};
-use itertools::Itertools;
-use log::error;
-use partner_chains_plutus_data::{
-	permissioned_candidates::PermissionedCandidateDatums,
-	registered_candidates::RegisterValidatorDatum,
-};
+use db_sync_sqlx::{Asset, EpochNumber};
+use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
 use sidechain_domain::*;
 use sqlx::PgPool;
-use std::collections::HashMap;
 use std::error::Error;
 
 pub mod cached;
 mod db_model;
-
-#[derive(Clone, Debug)]
-struct ParsedCandidate {
-	utxo_info: UtxoInfo,
-	datum: RegisterValidatorDatum,
-	tx_inputs: Vec<UtxoId>,
-}
-
-#[derive(Debug)]
-struct RegisteredCandidate {
-	stake_pool_pub_key: StakePoolPublicKey,
-	registration_utxo: UtxoId,
-	tx_inputs: Vec<UtxoId>,
-	sidechain_signature: SidechainSignature,
-	mainchain_signature: MainchainSignature,
-	cross_chain_signature: CrossChainSignature,
-	sidechain_pub_key: SidechainPublicKey,
-	cross_chain_pub_key: CrossChainPublicKey,
-	keys: CandidateKeys,
-	utxo_info: UtxoInfo,
-}
 
 /// Db-Sync data source serving data for Partner Chain committee selection
 pub struct CandidatesDataSourceImpl {
@@ -57,8 +30,6 @@ pub struct CandidatesDataSourceImpl {
 	pool: PgPool,
 	/// Prometheus metrics client
 	metrics_opt: Option<MidnightDataSourceMetrics>,
-	/// Configuration used by Db-Sync
-	db_sync_config: db_model::DbSyncConfigurationProvider,
 	/// Cache for resolving multi_asset.id from (policy, name) pairs
 	multi_asset_cache: MultiAssetCache,
 }
@@ -102,26 +73,6 @@ impl AuthoritySelectionDataSource for CandidatesDataSourceImpl {
 		Ok(AriadneParameters { d_parameter, permissioned_candidates })
 	}
 
-	async fn get_candidates(
-			&self,
-			epoch: McEpochNumber,
-			committee_candidate_address: MainchainAddress
-	)-> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
-		let epoch = EpochNumber::from(self.get_epoch_of_data_storage(epoch)?);
-		let candidates = self.get_registered_candidates(epoch, committee_candidate_address).await?;
-		let _stake_timer = start_sub_query_timer(&self.metrics_opt, "candidates_get_stake_distribution");
-		let stake_entries = db_model::get_stake_distribution(&self.pool, epoch).await?;
-		drop(_stake_timer);
-		let stake_map = Self::make_stake_map(stake_entries);
-		Ok(Self::group_candidates_by_mc_pub_key(candidates).into_iter().map(|(mainchain_pub_key, candidate_registrations)| {
-			CandidateRegistrations {
-				stake_pool_public_key: mainchain_pub_key.clone(),
-				registrations: candidate_registrations.into_iter().map(Self::make_registration_data).collect(),
-				stake_delegation: Self::get_stake_delegation(&stake_map, &mainchain_pub_key),
-			}
-		}).collect())
-	}
-
 	async fn get_epoch_nonce(&self, epoch: McEpochNumber) -> Result<Option<EpochNonce>, Box<dyn std::error::Error + Send + Sync>> {
 		let epoch = self.get_epoch_of_data_storage(epoch)?;
 		let _sq_timer = start_sub_query_timer(&self.metrics_opt, "candidates_get_epoch_nonce");
@@ -145,12 +96,7 @@ impl CandidatesDataSourceImpl {
 		db_model::create_idx_tx_out_address(&pool).await?;
 		db_model::create_idx_ma_tx_out_id_ident(&pool).await?;
 		let multi_asset_cache = MultiAssetCache::new(pool.clone());
-		Ok(Self {
-			pool: pool.clone(),
-			metrics_opt,
-			db_sync_config: db_model::DbSyncConfigurationProvider::new(pool),
-			multi_asset_cache,
-		})
+		Ok(Self { pool: pool.clone(), metrics_opt, multi_asset_cache })
 	}
 
 	/// Creates a new caching instance of the data source
@@ -159,181 +105,6 @@ impl CandidatesDataSourceImpl {
 		candidates_for_epoch_cache_size: usize,
 	) -> std::result::Result<cached::CandidateDataSourceCached, Box<dyn Error + Send + Sync>> {
 		cached::CandidateDataSourceCached::new_from_env(self, candidates_for_epoch_cache_size)
-	}
-
-	/// Registrations state up to this block are considered as "active", after it - as "pending".
-	async fn get_last_block_for_epoch(
-		&self,
-		epoch: EpochNumber,
-	) -> Result<Option<BlockNumber>, Box<dyn std::error::Error + Send + Sync>> {
-		let _sq_timer =
-			start_sub_query_timer(&self.metrics_opt, "candidates_get_latest_block_for_epoch");
-		let block_option = db_model::get_latest_block_for_epoch(&self.pool, epoch).await?;
-		drop(_sq_timer);
-		Ok(block_option.map(|b| b.block_no))
-	}
-
-	async fn get_registered_candidates(
-		&self,
-		epoch: EpochNumber,
-		committee_candidate_address: MainchainAddress,
-	) -> Result<Vec<RegisteredCandidate>, Box<dyn std::error::Error + Send + Sync>> {
-		let registrations_block_for_epoch = self.get_last_block_for_epoch(epoch).await?;
-		let address: Address = Address(committee_candidate_address.to_string());
-		let active_utxos = match registrations_block_for_epoch {
-			Some(block) => {
-				let _sq_timer =
-					start_sub_query_timer(&self.metrics_opt, "candidates_get_utxos_for_address");
-				let utxos = db_model::get_utxos_for_address(
-					&self.pool,
-					&address,
-					block,
-					self.db_sync_config.get_tx_in_config().await?,
-				)
-				.await?;
-				drop(_sq_timer);
-				utxos
-			},
-			None => vec![],
-		};
-		self.convert_utxos_to_candidates(&active_utxos)
-	}
-
-	fn group_candidates_by_mc_pub_key(
-		candidates: Vec<RegisteredCandidate>,
-	) -> HashMap<StakePoolPublicKey, Vec<RegisteredCandidate>> {
-		candidates.into_iter().into_group_map_by(|c| c.stake_pool_pub_key.clone())
-	}
-
-	fn make_registration_data(c: RegisteredCandidate) -> RegistrationData {
-		RegistrationData {
-			registration_utxo: c.registration_utxo,
-			sidechain_signature: c.sidechain_signature,
-			mainchain_signature: c.mainchain_signature,
-			cross_chain_signature: c.cross_chain_signature,
-			sidechain_pub_key: c.sidechain_pub_key,
-			cross_chain_pub_key: c.cross_chain_pub_key,
-			keys: c.keys,
-			utxo_info: c.utxo_info,
-			tx_inputs: c.tx_inputs,
-		}
-	}
-
-	fn make_stake_map(
-		stake_pool_entries: Vec<db_model::StakePoolEntry>,
-	) -> HashMap<MainchainKeyHash, StakeDelegation> {
-		stake_pool_entries
-			.into_iter()
-			.map(|e| (MainchainKeyHash(e.pool_hash), StakeDelegation(e.stake.0)))
-			.collect()
-	}
-
-	fn get_stake_delegation(
-		stake_map: &HashMap<MainchainKeyHash, StakeDelegation>,
-		stake_pool_pub_key: &StakePoolPublicKey,
-	) -> Option<StakeDelegation> {
-		if stake_map.is_empty() {
-			None
-		} else {
-			Some(
-				stake_map
-					.get(&MainchainKeyHash::from_vkey(&stake_pool_pub_key.0))
-					.cloned()
-					.unwrap_or(StakeDelegation(0)),
-			)
-		}
-	}
-
-	// Converters
-	fn convert_utxos_to_candidates(
-		&self,
-		outputs: &[db_model::MainchainTxOutput],
-	) -> Result<Vec<RegisteredCandidate>, Box<dyn std::error::Error + Send + Sync>> {
-		Self::parse_candidates(outputs)
-			.into_iter()
-			.map(|c| {
-				match c.datum {
-					RegisterValidatorDatum::V0 {
-						stake_ownership,
-						sidechain_pub_key,
-						sidechain_signature,
-						registration_utxo,
-						own_pkh: _own_pkh,
-						aura_pub_key,
-						grandpa_pub_key,
-					} => Ok(RegisteredCandidate {
-						stake_pool_pub_key: stake_ownership.pub_key,
-						mainchain_signature: stake_ownership.signature,
-						// For now we use the same key for both cross chain and sidechain actions
-						cross_chain_pub_key: CrossChainPublicKey(sidechain_pub_key.0.clone()),
-						cross_chain_signature: CrossChainSignature(sidechain_signature.0.clone()),
-						sidechain_signature,
-						sidechain_pub_key,
-						keys: CandidateKeys(vec![aura_pub_key.into(), grandpa_pub_key.into()]),
-						registration_utxo,
-						tx_inputs: c.tx_inputs,
-						utxo_info: c.utxo_info,
-					}),
-					RegisterValidatorDatum::V1 {
-						stake_ownership,
-						sidechain_pub_key,
-						sidechain_signature,
-						registration_utxo,
-						own_pkh: _own_pkh,
-						keys,
-					} => Ok(RegisteredCandidate {
-						stake_pool_pub_key: stake_ownership.pub_key,
-						mainchain_signature: stake_ownership.signature,
-						// For now we use the same key for both cross chain and sidechain actions
-						cross_chain_pub_key: CrossChainPublicKey(sidechain_pub_key.0.clone()),
-						cross_chain_signature: CrossChainSignature(sidechain_signature.0.clone()),
-						sidechain_signature,
-						sidechain_pub_key,
-						keys,
-						registration_utxo,
-						tx_inputs: c.tx_inputs,
-						utxo_info: c.utxo_info,
-					}),
-				}
-			})
-			.collect()
-	}
-
-	fn parse_candidates(outputs: &[db_model::MainchainTxOutput]) -> Vec<ParsedCandidate> {
-		let results: Vec<std::result::Result<ParsedCandidate, String>> = outputs
-			.iter()
-			.map(|output| {
-				let datum = output.datum.clone().ok_or(format!(
-					"Missing registration datum for {:?}",
-					output.clone().utxo_id
-				))?;
-				let register_validator_datum =
-					RegisterValidatorDatum::try_from(datum).map_err(|_| {
-						format!("Invalid registration datum for {:?}", output.clone().utxo_id)
-					})?;
-				Ok(ParsedCandidate {
-					utxo_info: UtxoInfo {
-						utxo_id: output.utxo_id,
-						epoch_number: output.tx_epoch_no.into(),
-						block_number: output.tx_block_no.into(),
-						slot_number: output.tx_slot_no.into(),
-						tx_index_within_block: McTxIndexInBlock(output.tx_index_in_block.0),
-					},
-					datum: register_validator_datum,
-					tx_inputs: output.tx_inputs.clone(),
-				})
-			})
-			.collect();
-		results
-			.into_iter()
-			.filter_map(|r| match r {
-				Ok(candidate) => Some(candidate.clone()),
-				Err(msg) => {
-					error!("{msg}");
-					None
-				},
-			})
-			.collect()
 	}
 
 	fn get_epoch_of_data_storage(
@@ -402,86 +173,4 @@ pub async fn get_epoch_for_block_hash(
 	Ok(db_model::get_epoch_for_block_hash(pool, &block_hash.0)
 		.await?
 		.map(|e| McEpochNumber(e.0)))
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use ctor::{ctor, dtor};
-	use hex_literal::hex;
-	use std::str::FromStr;
-	use std::sync::{OnceLock, mpsc};
-	use testcontainers_modules::postgres::Postgres;
-	use testcontainers_modules::testcontainers::{
-		Container, ImageExt,
-		bollard::query_parameters::{RemoveContainerOptions, StopContainerOptions},
-		core::client::docker_client_instance,
-		runners::SyncRunner,
-	};
-
-	static POSTGRES: OnceLock<Container<Postgres>> = OnceLock::new();
-
-	// `sqlx::test` reads DATABASE_URL before any test code runs.
-	#[ctor]
-	fn on_startup() {
-		let postgres =
-			POSTGRES.get_or_init(|| Postgres::default().with_tag("17.2").start().unwrap());
-		let database_url = format!(
-			"postgres://postgres:postgres@127.0.0.1:{}/postgres",
-			postgres.get_host_port_ipv4(5432).unwrap()
-		);
-		unsafe {
-			std::env::set_var("DATABASE_URL", database_url);
-		}
-	}
-
-	// Statics are never dropped, so the container must be removed explicitly.
-	#[dtor]
-	fn on_shutdown() {
-		let (tx, rx) = mpsc::channel();
-		std::thread::spawn(move || {
-			let runtime =
-				tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-			runtime.block_on(async {
-				let docker = docker_client_instance().await.unwrap();
-				let id = POSTGRES.get().unwrap().id();
-				docker.stop_container(id, None::<StopContainerOptions>).await.unwrap();
-				docker.remove_container(id, None::<RemoveContainerOptions>).await.unwrap();
-				let _ = tx.send(());
-			});
-		});
-		let _: () = rx.recv().unwrap();
-	}
-
-	// Fixtures also hold a 2^64 integer datum and a 64-deep nested list datum at this address.
-	async fn undecodable_datums_do_not_fail_candidate_query(pool: PgPool) {
-		let source = CandidatesDataSourceImpl::new(pool, None).await.unwrap();
-		let candidates = source
-			.get_candidates(McEpochNumber(191), MainchainAddress::from_str("script_addr").unwrap())
-			.await
-			.unwrap();
-		let mut keys: Vec<_> = candidates.iter().map(|c| c.mainchain_pub_key().0).collect();
-		keys.sort();
-		assert_eq!(
-			keys,
-			vec![
-				hex!("bfbee74ab533f40979101057f96de62e95233f2a5216eb16b54106f09fd7350d"),
-				hex!("cfbee74ab533f40979101057f96de62e95233f2a5216eb16b54106f09fd7350d"),
-			]
-		);
-	}
-
-	#[sqlx::test(
-		migrations = "../../partner-chains/toolkit/data-sources/db-sync/testdata/migrations-tx-in-enabled"
-	)]
-	async fn undecodable_datums_do_not_fail_candidate_query_tx_in_enabled(pool: PgPool) {
-		undecodable_datums_do_not_fail_candidate_query(pool).await
-	}
-
-	#[sqlx::test(
-		migrations = "../../partner-chains/toolkit/data-sources/db-sync/testdata/migrations-tx-in-consumed"
-	)]
-	async fn undecodable_datums_do_not_fail_candidate_query_tx_in_consumed(pool: PgPool) {
-		undecodable_datums_do_not_fail_candidate_query(pool).await
-	}
 }

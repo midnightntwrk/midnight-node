@@ -82,8 +82,6 @@ follower_commands! {
 	candidate {
 		/// Returns values of D-parameter and Permissioned Candidates effective at given epoch. Policy IDs should be hex encoded.
 		async fn get_ariadne_parameters(1 epoch_number: McEpochNumber, 2 d_parameter_policy_id: PolicyId, 3 permissioned_candidates_policy_id: PolicyId);
-		/// Returns registered candidates data effective at given Cardano epoch.
-		async fn get_candidates(1 epoch_number: McEpochNumber, 2 committee_candidate_validator_address: MainchainAddress);
 		/// Returns Cardano epoch nonce used by committee selection during given Cardano epoch. It is not nonce of the given epoch.
 		async fn get_epoch_nonce(1 epoch_number: McEpochNumber);
 	}

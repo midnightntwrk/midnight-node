@@ -1,13 +1,10 @@
 use crate::candidates::CandidatesDataSourceImpl;
-use crate::db_model::{DbSyncConfigurationProvider, TxInConfiguration, index_exists_unsafe};
+use crate::db_model::{TxInConfiguration, index_exists_unsafe};
 use crate::metrics::mock::test_metrics;
 use authority_selection_inherents::AuthoritySelectionDataSource;
 use hex_literal::hex;
 use sidechain_domain::*;
 use sqlx::PgPool;
-use std::cell::OnceCell;
-use std::str::FromStr;
-use std::sync::Arc;
 use tokio_test::assert_err;
 
 const D_PARAM_POLICY: [u8; 28] = hex!("500000000000000000000000000000000000434845434b504f494e69");
@@ -34,30 +31,8 @@ macro_rules! with_migration_versions {
 }
 
 with_migration_versions! {
-	async fn test_get_candidates_for_epoch as (
-		test_get_candidates_for_epoch_v1,
-		test_get_candidates_for_epoch_v2
-	) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-		let source = make_source(pool, tx_in_cfg);
-		let result = source.get_candidates(McEpochNumber(191), candidates_address()).await.unwrap();
-		let mut candidates = result;
-		candidates.sort_by_key(|c| c.mainchain_pub_key().0);
-		assert_eq!(candidates, vec![leader_candidate_spo_a(), leader_candidate_spo_b()])
-	}
-
-	async fn test_get_candidates_after_some_deregistrations as (
-		test_get_candidates_after_some_deregistrations_v1,
-		test_get_candidates_after_some_deregistrations_v2
-	) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-		let source = make_source(pool, tx_in_cfg);
-		let result = source.get_candidates(McEpochNumber(195), candidates_address()).await.unwrap();
-		let mut candidates = result;
-		candidates.sort_by_key(|c| c.mainchain_pub_key().0);
-		assert_eq!(candidates, vec![leader_candidate_spo_c(), leader_candidate_spo_b()])
-	}
-
-	async fn test_get_epoch_nonce as (test_get_epoch_nonce_v1, test_get_epoch_nonce_v2) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-		let source = make_source(pool, tx_in_cfg);
+	async fn test_get_epoch_nonce as (test_get_epoch_nonce_v1, test_get_epoch_nonce_v2) (pool: PgPool, _tx_in_cfg: TxInConfiguration) {
+		let source = make_source(pool);
 		let epoch_189_nonce = EpochNonce(
 			hex!("ABEED7FB0067F14D6F6436C7F7DEDB27CE3CEB4D2D18FF249D43B22D86FAE3F1").to_vec(),
 		);
@@ -68,8 +43,8 @@ with_migration_versions! {
 	async fn test_get_ariadne_parameters_returns_err_if_there_were_no_set_transactions as (
 		test_get_ariadne_parameters_returns_err_if_there_were_no_set_transactions_v1,
 		test_get_ariadne_parameters_returns_err_if_there_were_no_set_transactions_v2
-	) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-		let source = make_source(pool, tx_in_cfg);
+	) (pool: PgPool, _tx_in_cfg: TxInConfiguration) {
+		let source = make_source(pool);
 		// The first permissioned candidates tx was submitted at epoch 190
 		let result = source
 			.get_ariadne_parameters(
@@ -84,8 +59,8 @@ with_migration_versions! {
 	async fn test_get_ariadne_parameters_returns_the_latest_value_for_the_future_epochs as (
 		test_get_ariadne_parameters_returns_the_latest_value_for_the_future_epochs_v1,
 		test_get_ariadne_parameters_returns_the_latest_value_for_the_future_epochs_v2
-	) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-		let source = make_source(pool, tx_in_cfg);
+	) (pool: PgPool, _tx_in_cfg: TxInConfiguration) {
+		let source = make_source(pool);
 		// The last tx was submitted at epoch 192
 		let result = source
 			.get_ariadne_parameters(
@@ -106,9 +81,9 @@ with_migration_versions! {
 		test_get_ariadne_parameters_returns_the_latest_candidates_if_there_were_multiple_in_the_same_epoch_v2
 	) (
 		pool: PgPool,
-		tx_in_cfg: TxInConfiguration
+		_tx_in_cfg: TxInConfiguration
 	) {
-		let source = make_source(pool, tx_in_cfg);
+		let source = make_source(pool);
 		// There were 2 transactions in epoch 190, one at block "1", second at block "2"
 		// see 6_insert_transactions.sql
 		let result = source
@@ -129,8 +104,8 @@ with_migration_versions! {
 	async fn test_get_ariadne_parameters_returns_none_when_permissioned_list_not_set as (
 		test_get_ariadne_parameters_returns_none_when_permissioned_list_not_set_v1,
 		test_get_ariadne_parameters_returns_none_when_permissioned_list_not_set_v2
-	) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-		let source = make_source(pool, tx_in_cfg);
+	) (pool: PgPool, _tx_in_cfg: TxInConfiguration) {
+		let source = make_source(pool);
 		let result = source
 			.get_ariadne_parameters(
 				McEpochNumber(191),
@@ -149,8 +124,8 @@ with_migration_versions! {
 	async fn test_get_ariadne_parameters_returns_the_latest_params_for_the_future_epochs as (
 		test_get_ariadne_parameters_returns_the_latest_params_for_the_future_epochs_v1,
 		test_get_ariadne_parameters_returns_the_latest_params_for_the_future_epochs_v2
-	) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-		let source = make_source(pool, tx_in_cfg);
+	) (pool: PgPool, _tx_in_cfg: TxInConfiguration) {
+		let source = make_source(pool);
 		// The last tx was submitted at epoch 192
 		let result = source
 			.get_ariadne_parameters(
@@ -181,65 +156,14 @@ mod candidate_caching {
 	use crate::candidates::tests::*;
 
 	with_migration_versions! {
-		async fn candidates_caching_test as (candidates_caching_test_v1, candidates_caching_test_v2) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-			let security_parameter = 2;
-			let cache_size = 100;
-			let service = CandidateDataSourceCached::new(
-				make_source(pool.clone(), tx_in_cfg),
-				cache_size,
-				security_parameter,
-			);
-			// With security parameter 2, block 3 (from epoch 191) is the latest stable block, so epoch 190 is the latest stable epoch.
-			// get_candidates(192) uses data from the last block of epoch 190 (block 2), so result should be cached.
-			let epoch_192_candidates =
-				service.get_candidates(McEpochNumber(192), candidates_address()).await.unwrap();
-			// get_candidates(193) uses data from the last block of epoch 191 (block 3), so result should not be cached.
-			let epoch_193_candidates =
-				service.get_candidates(McEpochNumber(193), candidates_address()).await.unwrap();
-			assert!(!epoch_193_candidates.is_empty());
-			// Remove all registrations to prove that one request was cached and the other not
-			sqlx::raw_sql("DELETE FROM tx WHERE block_id >= 0")
-				.execute(&pool)
-				.await
-				.unwrap();
-			let epoch_192_candidates_after_txs_removal =
-				service.get_candidates(McEpochNumber(192), candidates_address()).await.unwrap();
-			assert_eq!(epoch_192_candidates, epoch_192_candidates_after_txs_removal);
-			let epoch_193_candidates_after_txs_removal =
-				service.get_candidates(McEpochNumber(193), candidates_address()).await.unwrap();
-			// Proves epoch 193 candidates were not cached
-			assert_ne!(epoch_193_candidates, epoch_193_candidates_after_txs_removal);
-		}
-
-		async fn candidates_caching_key_test as (
-			candidates_caching_key_test_v1,
-			candidates_caching_key_test_v2
-		) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
-			let service = CandidateDataSourceCached::new(
-				make_source(pool.clone(), tx_in_cfg),
-				10,
-				2,
-			);
-			// With security parameter 2, block 3 (from epoch 191) is the latest stable block, so epoch 190 is the latest stable epoch.
-			// get_candidates(192) uses data from the last block of epoch 190 (block 2), so result should be cached.
-			let epoch_192_candidates =
-				service.get_candidates(McEpochNumber(192), candidates_address()).await.unwrap();
-			let epoch_192_candidates_from_different_address = service
-				.get_candidates(McEpochNumber(192), MainchainAddress::from_str("script_addr2").unwrap())
-				.await
-				.unwrap();
-			assert!(!epoch_192_candidates.is_empty());
-			assert!(epoch_192_candidates_from_different_address.is_empty());
-		}
-
 		async fn ariadne_parameters_caching_test as (
 			ariadne_parameters_caching_test_v1,
 			ariadne_parameters_caching_test_v2
-		) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
+		) (pool: PgPool, _tx_in_cfg: TxInConfiguration) {
 			let security_parameter = 2;
 			let cache_size = 100;
 			let service = CandidateDataSourceCached::new(
-				make_source(pool.clone(), tx_in_cfg),
+				make_source(pool.clone()),
 				cache_size,
 				security_parameter,
 			);
@@ -294,9 +218,9 @@ mod candidate_caching {
 		async fn ariadne_parameters_caching_key_test as (
 			ariadne_parameters_caching_key_test_v1,
 			ariadne_parameters_caching_key_test_v2
-		) (pool: PgPool, tx_in_cfg: TxInConfiguration) {
+		) (pool: PgPool, _tx_in_cfg: TxInConfiguration) {
 			let service = CandidateDataSourceCached::new(
-				make_source(pool.clone(), tx_in_cfg),
+				make_source(pool.clone()),
 				10,
 				2,
 			);
@@ -322,19 +246,8 @@ mod candidate_caching {
 	}
 }
 
-fn make_source(pool: PgPool, tx_in_config: TxInConfiguration) -> CandidatesDataSourceImpl {
-	CandidatesDataSourceImpl {
-		pool: pool.clone(),
-		metrics_opt: Some(test_metrics()),
-		db_sync_config: DbSyncConfigurationProvider {
-			pool,
-			tx_in_config: Arc::new(tokio::sync::Mutex::new(OnceCell::from(tx_in_config))),
-		},
-	}
-}
-
-fn candidates_address() -> MainchainAddress {
-	MainchainAddress::from_str("script_addr").unwrap()
+fn make_source(pool: PgPool) -> CandidatesDataSourceImpl {
+	CandidatesDataSourceImpl { pool, metrics_opt: Some(test_metrics()) }
 }
 
 fn d_parameter_policy() -> PolicyId {
@@ -382,99 +295,4 @@ fn latest_permissioned_candidates() -> Vec<PermissionedCandidateData> {
 			]),
 		},
 	]
-}
-
-fn leader_candidate_spo_a() -> CandidateRegistrations {
-	CandidateRegistrations {
-			stake_pool_public_key: StakePoolPublicKey(hex!("bfbee74ab533f40979101057f96de62e95233f2a5216eb16b54106f09fd7350d")),
-			registrations: vec![
-				RegistrationData {
-					registration_utxo: UtxoId::new(hex!("cdefe62b0a0016c2ccf8124d7dda71f6865283667850cc7b471f761d2bc1eb13"), 1),
-					sidechain_signature: SidechainSignature(hex!("f8ec6c7f935d387aaa1693b3bf338cbb8f53013da8a5a234f9c488bacac01af259297e69aee0df27f553c0a1164df827d016125c16af93c99be2c19f36d2f66e").to_vec()),
-					mainchain_signature: MainchainSignature(hex!("28d1c3b7df297a60d24a3f88bc53d7029a8af35e8dd876764fd9e7a24203a3482a98263cc8ba2ddc7dc8e7faea31c2e7bad1f00e28c43bc863503e3172dc6b0a")),
-					cross_chain_signature: CrossChainSignature(hex!("f8ec6c7f935d387aaa1693b3bf338cbb8f53013da8a5a234f9c488bacac01af259297e69aee0df27f553c0a1164df827d016125c16af93c99be2c19f36d2f66e").to_vec()),
-					sidechain_pub_key: SidechainPublicKey(hex!("02fe8d1eb1bcb3432b1db5833ff5f2226d9cb5e65cee430558c18ed3a3c86ce1af").to_vec()),
-					cross_chain_pub_key: CrossChainPublicKey(hex!("02fe8d1eb1bcb3432b1db5833ff5f2226d9cb5e65cee430558c18ed3a3c86ce1af").to_vec()),
-					keys: CandidateKeys(vec![
-						AuraPublicKey(hex!("d43593c715fdd31c61141abd04a99fd6822c8558854ccde39a5684e7a56da27d").to_vec()).into(),
-						GrandpaPublicKey(hex!("88dc3417d5058ec4b4503e0c12ea1a0a89be200fe98922423d4334014fa6b0ee").to_vec()).into()
-					]),
-					utxo_info: UtxoInfo {
-						utxo_id: UtxoId::new(hex!("abeed7fb0067f14d6f6436c7f7dedb27ce3ceb4d2d18ff249d43b22d86fae3f1"), 0),
-						epoch_number: McEpochNumber(189),
-						block_number: McBlockNumber(0),
-						slot_number: McSlotNumber(189410),
-						tx_index_within_block: McTxIndexInBlock(1),
-					},
-					tx_inputs: vec![
-						UtxoId::new(hex!("cdefe62b0a0016c2ccf8124d7dda71f6865283667850cc7b471f761d2bc1eb13"), 0),
-						UtxoId::new(hex!("cdefe62b0a0016c2ccf8124d7dda71f6865283667850cc7b471f761d2bc1eb13"), 1),
-					],
-				}
-			],
-			stake_delegation: Some(StakeDelegation(1001995478725)),
-		}
-}
-
-fn leader_candidate_spo_b() -> CandidateRegistrations {
-	CandidateRegistrations {
-			stake_pool_public_key: StakePoolPublicKey(hex!("cfbee74ab533f40979101057f96de62e95233f2a5216eb16b54106f09fd7350d")),
-			registrations: vec![
-				RegistrationData {
-					registration_utxo: UtxoId::new(hex!("cdefe62b0a0016c2ccf8124d7dda71f6865283667850cc7b471f761d2bc1eb13"), 1),
-					sidechain_signature: SidechainSignature(hex!("f8ec6c7f935d387aaa1693b3bf338cbb8f53013da8a5a234f9c488bacac01af259297e69aee0df27f553c0a1164df827d016125c16af93c99be2c19f36d2f66e").to_vec()),
-					mainchain_signature: MainchainSignature(hex!("28d1c3b7df297a60d24a3f88bc53d7029a8af35e8dd876764fd9e7a24203a3482a98263cc8ba2ddc7dc8e7faea31c2e7bad1f00e28c43bc863503e3172dc6b0a")),
-					cross_chain_signature: CrossChainSignature(hex!("f8ec6c7f935d387aaa1693b3bf338cbb8f53013da8a5a234f9c488bacac01af259297e69aee0df27f553c0a1164df827d016125c16af93c99be2c19f36d2f66e").to_vec()),
-					sidechain_pub_key: SidechainPublicKey(hex!("02fe8d1eb1bcb3432b1db5833ff5f2226d9cb5e65cee430558c18ed3a3c86ce1af").to_vec()),
-					cross_chain_pub_key: CrossChainPublicKey(hex!("02fe8d1eb1bcb3432b1db5833ff5f2226d9cb5e65cee430558c18ed3a3c86ce1af").to_vec()),
-					keys: CandidateKeys(vec![
-						AuraPublicKey(hex!("8eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f26a48").to_vec()).into(),
-						GrandpaPublicKey(hex!("d17c2d7823ebf260fd138f2d7e27d114c0145d968b5ff5006125f2414fadae69").to_vec()).into()
-					]),
-					utxo_info: UtxoInfo {
-						utxo_id: UtxoId::new(hex!("abeed7fb0067f14d6f6436c7f7dedb27ce3ceb4d2d18ff249d43b22d86fae3f1"), 2),
-						epoch_number: McEpochNumber(189),
-						block_number: McBlockNumber(0),
-						slot_number: McSlotNumber(189410),
-						tx_index_within_block: McTxIndexInBlock(1),
-					},
-					tx_inputs: vec![
-						UtxoId::new(hex!("cdefe62b0a0016c2ccf8124d7dda71f6865283667850cc7b471f761d2bc1eb13"), 0),
-						UtxoId::new(hex!("cdefe62b0a0016c2ccf8124d7dda71f6865283667850cc7b471f761d2bc1eb13"), 1),
-					],
-				}
-			],
-			stake_delegation: Some(StakeDelegation(5001995651486)),
-		}
-}
-
-fn leader_candidate_spo_c() -> CandidateRegistrations {
-	CandidateRegistrations {
-			stake_pool_public_key: StakePoolPublicKey(hex!("3fd6618bfcb8d964f44beba4280bd91c6e87ac5bca4aa1c8f1cde9e85352660b")),
-			registrations: vec![
-				RegistrationData {
-					registration_utxo: UtxoId::new(hex!("cdefe62b0a0016c2ccf8124d7dda71f6865283667850cc7b471f761d2bc1eb13"), 2),
-					sidechain_signature: SidechainSignature(hex!("3e8a8b29e513a08d0a66e22422a1a85d1bf409987f30a8c6fcab85ba38a85d0d27793df7e7fb63ace12203b062feb7edb5e6664ac1810b94c38182acc6167425").to_vec()),
-					mainchain_signature: MainchainSignature(hex!("1fd2f1e5ad14c829c7359474764701cd74ab9c433c29b0bbafaa6bcf22376e9d651391d08ae6f40b418d2abf827c4c1fcb007e779a2beba7894d68012942c708")),
-					cross_chain_signature: CrossChainSignature(hex!("3e8a8b29e513a08d0a66e22422a1a85d1bf409987f30a8c6fcab85ba38a85d0d27793df7e7fb63ace12203b062feb7edb5e6664ac1810b94c38182acc6167425").to_vec()),
-					sidechain_pub_key: SidechainPublicKey(hex!("02333e47cab242fefe88d7da1caa713307290291897f100efb911672d317147f72").to_vec()),
-					cross_chain_pub_key: CrossChainPublicKey(hex!("02333e47cab242fefe88d7da1caa713307290291897f100efb911672d317147f72").to_vec()),
-					keys: CandidateKeys(vec![
-						AuraPublicKey(hex!("8eaf04151687736326c9fea17e25fc5287613693c912909cb226aa4794f23333").to_vec()).into(),
-					    GrandpaPublicKey(hex!("d17c2d7823ebf260fd138f2d7e27d114c0145d968b5ff5006125f2414fad3333").to_vec()).into(),
-					]),
-					utxo_info: UtxoInfo {
-						utxo_id: UtxoId::new(hex!("055557fb0067f14d6f6436c7f7dedb27ce3ceb4d2d18ff249d43b22d86fae3f1"), 0),
-						epoch_number: McEpochNumber(191),
-						block_number: McBlockNumber(3),
-						slot_number: McSlotNumber(191500),
-						tx_index_within_block: McTxIndexInBlock(0),
-					},
-					tx_inputs: vec![
-						UtxoId::new(hex!("cdefe62b0a0016c2ccf8124d7dda71f6865283667850cc7b471f761d2bc1eb13"), 2),
-					],
-				}
-			],
-			stake_delegation: Some(StakeDelegation(123456789)),
-		}
 }

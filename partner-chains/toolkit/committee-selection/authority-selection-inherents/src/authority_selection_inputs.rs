@@ -75,15 +75,6 @@ pub trait AuthoritySelectionDataSource {
 		permissioned_candidates: PolicyId,
 	) -> Result<AriadneParameters, Box<dyn std::error::Error + Send + Sync>>;
 
-	/// Returns the list of registrations that is effective for the given epoch.
-	/// The data from the latest block of `data_epoch(epoch)` will be used if available, otherwise returns data at the latest block of the chain.
-	/// Each item is a list of one candidate registrations.
-	async fn get_candidates(
-		&self,
-		epoch: McEpochNumber,
-		committee_candidate_address: MainchainAddress,
-	) -> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>>;
-
 	/// Returns Cardano Epoch Nonce. None, if the nonce for given epoch is not known yet.
 	async fn get_epoch_nonce(
 		&self,
