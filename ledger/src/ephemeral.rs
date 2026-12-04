@@ -289,9 +289,9 @@ where
 /// before this call.
 ///
 /// During block execution it is *not* persisted: [`LedgerStatesExt`] keeps it addressable until
-/// the post-block update ([`retain_tip`]) releases it. The input state is not released, so a FRAME
-/// storage rollback after the apply can still resolve the `StateKey` it reverts to. Otherwise it
-/// is held for the rest of the execution, like every off-chain state.
+/// the end-of-block `flush_storage` has written it and releases it. The apply's input state stays
+/// held too, so a FRAME storage rollback after the apply can still resolve the `StateKey` it
+/// reverts to. Off-chain it is held for the rest of the execution, like every off-chain state.
 pub fn retain_intermediate<T, D>(
 	ext: &mut dyn Externalities,
 	state_root: &[u8],

@@ -269,10 +269,10 @@ where
 	///
 	/// During block execution the post-block tip is the one state per block that is
 	/// persisted, under a wrapper tagged with the block's number ([`crate::tagged_root`]), kept
-	/// for RPC and history until the ledger GC releases it. Then every intermediate held in
-	/// [`LedgerStatesExt`](midnight_primitives_ledger::LedgerStatesExt) is dropped, the input
-	/// included, so the following storage flush `uncache`s them instead of writing them to
-	/// disk. Off-chain the tip is held like any other off-chain state (see
+	/// for RPC and history until the ledger GC releases it. The tip and every intermediate held
+	/// in [`LedgerStatesExt`](midnight_primitives_ledger::LedgerStatesExt), the input included,
+	/// stay held through the end-of-block storage flush, which writes them, and are released
+	/// after it (`flush_storage`); the sweep reclaims the intermediates. Off-chain the tip is held like any other off-chain state (see
 	/// [`crate::ephemeral::retain_tip`]).
 	pub fn post_block_update(
 		externalities: &mut dyn Externalities,

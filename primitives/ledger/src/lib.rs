@@ -472,8 +472,8 @@ impl LedgerStatesExt {
 		Ok(())
 	}
 
-	/// Drop every held state. Call before the storage flush, or it writes them to disk
-	/// as garbage.
+	/// Drop every held state. `flush_storage` calls it after the end-of-block flush has written
+	/// them, and flushes again if dropping them staged anything.
 	pub fn release_all(mut ext: &mut dyn Externalities) {
 		if let Some(held) = ext.extension::<Self>() {
 			held.0.clear();
