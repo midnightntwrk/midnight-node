@@ -312,6 +312,21 @@ pub trait Ledger10Bridge {
 		)
 	}
 
+	fn apply_rewards_system_transaction(
+		&mut self,
+		state_key: PassFatPointerAndRead<&[u8]>,
+		tx: PassFatPointerAndRead<&[u8]>,
+		block_context: PassFatPointerAndDecode<BlockContext>,
+		_runtime_version: u32,
+	) -> AllocateAndReturnByCodec<Result<SystemTransactionAppliedStateRoot, LedgerApiError>> {
+		with_bridge!(
+			Bridge<Signature>,
+			*self,
+			!is_onchain(*self),
+			apply_rewards_system_transaction(*self, state_key, tx, block_context)
+		)
+	}
+
 	fn apply_bridge_system_transaction(
 		&mut self,
 		state_key: PassFatPointerAndRead<&[u8]>,
@@ -594,6 +609,32 @@ pub trait Ledger10Bridge {
 				amount,
 				target_address_bytes,
 				nonce_bytes,
+			)
+		}
+	}
+
+	fn construct_distribute_night_reward_system_tx(
+		&mut self,
+		outputs: PassFatPointerAndDecode<Vec<(u128, [u8; 32], [u8; 32])>>,
+	) -> AllocateAndReturnByCodec<Result<Vec<u8>, LedgerApiError>> {
+		if is_unified(*self) {
+			Bridge::<Signature, DbUnified>::construct_distribute_night_reward_system_tx(outputs)
+		} else {
+			Bridge::<Signature, DbSeparate>::construct_distribute_night_reward_system_tx(outputs)
+		}
+	}
+
+	fn construct_pay_block_rewards_to_treasury_system_tx(
+		&mut self,
+		amount: PassFatPointerAndDecode<u128>,
+	) -> AllocateAndReturnByCodec<Result<Vec<u8>, LedgerApiError>> {
+		if is_unified(*self) {
+			Bridge::<Signature, DbUnified>::construct_pay_block_rewards_to_treasury_system_tx(
+				amount,
+			)
+		} else {
+			Bridge::<Signature, DbSeparate>::construct_pay_block_rewards_to_treasury_system_tx(
+				amount,
 			)
 		}
 	}

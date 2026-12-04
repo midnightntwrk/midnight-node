@@ -760,3 +760,47 @@ async fn cache_serves_a_requested_block_above_the_stable_tip() {
 	assert!(!transfers.is_empty());
 	assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(5)))
 }
+
+mod reserve_reward_state_datum {
+	use super::super::reserve_reward_state;
+	use hex_literal::hex;
+
+	#[test]
+	fn reads_aikens_encoding_with_indefinite_field_lists() {
+		// Constr 0 [1000, 0, 21600000, False], as reserve_logic_v2 writes it.
+		let state = reserve_reward_state(&hex!("d8799f1903e8001a01499700d87980ff")).unwrap();
+		assert_eq!(state.curve_remaining_star, 1000);
+		assert_eq!(state.cumulative_released_star, 0);
+		assert_eq!(state.next_interval_start_ms, 21_600_000);
+		assert!(!state.paused);
+	}
+
+	#[test]
+	fn reads_definite_field_lists_and_paused() {
+		// Constr 0 [960, 40, 43200000, True], all lists definite.
+		let state = reserve_reward_state(&hex!("d879841903c018281a02932e00d87a80")).unwrap();
+		assert_eq!(state.cumulative_released_star, 40);
+		assert!(state.paused);
+	}
+
+	#[test]
+	fn reads_the_general_constructor_form() {
+		// 102([0, [1, 2, 3, Constr 0 []]])
+		let state = reserve_reward_state(&hex!("d866820084010203d87980")).unwrap_or_else(|e| panic!("{e}"));
+		assert_eq!(state.next_interval_start_ms, 3);
+	}
+
+	#[test]
+	fn refuses_anything_else() {
+		for (what, bytes) in [
+			("another constructor", &hex!("d87a9f1903e8001a01499700d87980ff")[..]),
+			("three fields", &hex!("d879831903e8001a01499700")[..]),
+			("five fields, indefinite", &hex!("d8799f1903e8001a01499700d8798000ff")[..]),
+			("paused not a Bool", &hex!("d8799f1903e8001a01499700d87b80ff")[..]),
+			("a Bool with fields", &hex!("d8799f1903e8001a01499700d8798100ff")[..]),
+			("not CBOR Plutus data", &hex!("01")[..]),
+		] {
+			assert!(reserve_reward_state(bytes).is_err(), "{what} was read");
+		}
+	}
+}

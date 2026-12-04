@@ -48,7 +48,6 @@
 use crate::McFollowerMetrics;
 use crate::db_model::*;
 use crate::metrics::observed_async_trait;
-use cardano_serialization_lib::{BigNum, PlutusData};
 use sidechain_domain::{McBlockHash, McTxHash, UtxoId};
 use sp_partner_chains_bridge::*;
 use sqlx::PgPool;
@@ -245,9 +244,20 @@ fn reserve_release(tx: &BridgeTx) -> ReserveRelease {
 	let spent = only(&tx.reserve_state.spent);
 	let produced = only(&tx.reserve_state.produced);
 	let state = |utxo: &Option<ReserveStateUtxo>| {
-		utxo.as_ref()
-			.and_then(|utxo| utxo.datum.as_ref())
-			.and_then(|d| reserve_reward_state(&d.0))
+		let utxo = utxo.as_ref()?;
+		match reserve_reward_state(utxo.datum.as_deref()?) {
+			Ok(state) => Some(state),
+			Err(err) => {
+				// The Reserve's own output, so a datum that does not read is a bug to see, not
+				// noise to skip; the release is still reported, without that state.
+				log::warn!(
+					"Reserve state datum of {}#{} is unreadable: {err}",
+					hex::encode(utxo.tx_hash),
+					utxo.output_index.0
+				);
+				None
+			},
+		}
 	};
 	ReserveRelease {
 		cardano_block_hash: McBlockHash(tx.block_hash),
@@ -258,34 +268,57 @@ fn reserve_release(tx: &BridgeTx) -> ReserveRelease {
 	}
 }
 
-/// Decodes `reserve_logic_v2`'s `ReserveRewardState`:
+/// Decodes `reserve_logic_v2`'s `ReserveRewardState` from its datum's CBOR, as on Cardano:
 /// `Constr 0 [curve_remaining_star, cumulative_released_star, next_interval_start_ms, paused]`,
 /// where `paused` is Aiken's `Bool`, `Constr 0 []` for `False` and `Constr 1 []` for `True`.
-fn reserve_reward_state(datum: &PlutusData) -> Option<ReserveRewardState> {
-	let constr = datum.as_constr_plutus_data()?;
-	if constr.alternative() != BigNum::zero() {
-		return None;
+/// Field lists may be definite or indefinite arrays; Aiken writes non-empty ones indefinite.
+fn reserve_reward_state(datum: &[u8]) -> Result<ReserveRewardState, minicbor::decode::Error> {
+	use minicbor::decode::Error;
+	let mut d = minicbor::Decoder::new(datum);
+	if constructor(&mut d)? != 0 {
+		return Err(Error::message("not ReserveRewardState's constructor"));
 	}
-	let fields = constr.data();
-	if fields.len() != 4 {
-		return None;
+	let fields = d.array()?;
+	if fields.is_some_and(|n| n != 4) {
+		return Err(Error::message("ReserveRewardState has 4 fields"));
 	}
-	let int = |i: usize| -> Option<u64> { fields.get(i).as_integer()?.as_u64().map(u64::from) };
-	let paused = fields.get(3).as_constr_plutus_data()?;
-	if paused.data().len() != 0 {
-		return None;
-	}
-	let paused = match u64::from(paused.alternative()) {
+	let curve_remaining_star = d.u64()?;
+	let cumulative_released_star = d.u64()?;
+	let next_interval_start_ms = d.u64()?;
+	let paused = match constructor(&mut d)? {
 		0 => false,
 		1 => true,
-		_ => return None,
+		_ => return Err(Error::message("paused is not a Bool")),
 	};
-	Some(ReserveRewardState {
-		curve_remaining_star: int(0)?.into(),
-		cumulative_released_star: int(1)?.into(),
-		next_interval_start_ms: int(2)?,
+	// A Bool's field list is empty, definite or not; iterating it reads its end.
+	if d.array_iter::<minicbor::data::Int>()?.next().is_some() {
+		return Err(Error::message("a Bool has no fields"));
+	}
+	if fields.is_none() && d.datatype()? != minicbor::data::Type::Break {
+		return Err(Error::message("ReserveRewardState has 4 fields"));
+	}
+	Ok(ReserveRewardState {
+		curve_remaining_star: curve_remaining_star.into(),
+		cumulative_released_star: cumulative_released_star.into(),
+		next_interval_start_ms,
 		paused,
 	})
+}
+
+/// A Plutus data constructor's alternative: tags 121 to 127 for 0 to 6, 1280 to 1400 for 7 to
+/// 127, or 102 before `[alternative, fields]`. Leaves the decoder at the field list.
+fn constructor(d: &mut minicbor::Decoder) -> Result<u64, minicbor::decode::Error> {
+	match d.tag()?.as_u64() {
+		tag @ 121..=127 => Ok(tag - 121),
+		tag @ 1280..=1400 => Ok(tag - 1280 + 7),
+		102 => {
+			if d.array()? != Some(2) {
+				return Err(minicbor::decode::Error::message("a general constructor is [alternative, fields]"));
+			}
+			d.u64()
+		},
+		_ => Err(minicbor::decode::Error::message("not a Plutus data constructor")),
+	}
 }
 
 fn metadata_to_recipient<RecipientAddress>(

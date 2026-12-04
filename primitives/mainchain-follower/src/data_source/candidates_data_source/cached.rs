@@ -406,27 +406,27 @@ impl CandidateDataSourceCached {
 		})
 	}
 
-	async fn get_candidates_with_caching(
-		&self,
-		epoch: McEpochNumber,
-		committee_candidate_address: MainchainAddress,
-	) -> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
-		log::debug!("get_candidates_with_caching({:?})", epoch.0);
-		let key = (epoch, committee_candidate_address.to_string());
-		if let Ok(mut cache) = self.get_candidates_for_epoch_cache.lock()
-			&& let Some(resp) = cache.get(&key)
-		{
-			log::debug!("Serving cached candidates for epoch: {:?}", epoch.0);
-			return Ok(resp.clone());
-		}
-
-		let response = self.inner.get_candidates(epoch, committee_candidate_address).await?;
-		if let Ok(mut cache) = self.get_candidates_for_epoch_cache.lock() {
-			log::debug!("Caching candidates for epoch: {:?}", epoch.0);
-			cache.put(key, response.clone());
-		}
-		Ok(response)
-	}
+// 	async fn get_candidates_with_caching(
+// 		&self,
+// 		epoch: McEpochNumber,
+// 		committee_candidate_address: MainchainAddress,
+// 	) -> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
+// 		log::debug!("get_candidates_with_caching({:?})", epoch.0);
+// 		let key = (epoch, committee_candidate_address.to_string());
+// 		if let Ok(mut cache) = self.get_candidates_for_epoch_cache.lock()
+// 			&& let Some(resp) = cache.get(&key)
+// 		{
+// 			log::debug!("Serving cached candidates for epoch: {:?}", epoch.0);
+// 			return Ok(resp.clone());
+// 		}
+// 
+// 		let response = self.inner.get_candidates(epoch, committee_candidate_address).await?;
+// 		if let Ok(mut cache) = self.get_candidates_for_epoch_cache.lock() {
+// 			log::debug!("Caching candidates for epoch: {:?}", epoch.0);
+// 			cache.put(key, response.clone());
+// 		}
+// 		Ok(response)
+// 	}
 
 	// Use only for stable epochs
 	async fn get_ariadne_parameters_with_caching(

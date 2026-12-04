@@ -17,11 +17,8 @@ use crate::data_source::metrics::{MidnightDataSourceMetrics, start_sub_query_tim
 use crate::db::MultiAssetCache;
 use authority_selection_inherents::*;
 
-use db_sync_sqlx::{Asset, EpochNumber};
-use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
 use sidechain_domain::*;
 use sqlx::PgPool;
-
 use db_sync_sqlx::{Address, Asset, BlockNumber, EpochNumber};
 use midnight_primitives_candidate_registrations::{
 	CardanoTxPosition, CrchHash, ObservedRegistration, RegistrationEvent, RegistrationNode,
@@ -29,8 +26,6 @@ use midnight_primitives_candidate_registrations::{
 };
 use partner_chains_plutus_data::permissioned_candidates::PermissionedCandidateDatums;
 use registration_datum::{ActiveNode, Node, attributes_bytes, decode_node};
-use sidechain_domain::*;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Mutex;
@@ -123,13 +118,13 @@ impl AuthoritySelectionDataSource for CandidatesDataSourceImpl {
 	// migrated because nothing was registered: no registration output exists on any
 	// network, and `num_registered_candidates` is zero everywhere, so an empty
 	// answer here is the answer the old query gave.
-	async fn get_candidates(
-			&self,
-			_epoch: McEpochNumber,
-			_committee_candidate_address: MainchainAddress
-	)-> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
-		Ok(Vec::new())
-	}
+	// async fn get_candidates(
+	// 		&self,
+	// 		_epoch: McEpochNumber,
+	// 		_committee_candidate_address: MainchainAddress
+	// )-> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
+	// 	Ok(Vec::new())
+	// }
 
 	async fn get_epoch_nonce(&self, epoch: McEpochNumber) -> Result<Option<EpochNonce>, Box<dyn std::error::Error + Send + Sync>> {
 		let epoch = self.get_epoch_of_data_storage(epoch)?;

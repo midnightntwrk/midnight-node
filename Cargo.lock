@@ -9293,10 +9293,7 @@ dependencies = [
  "cardano-serialization-lib",
  "db-sync-sqlx",
  "figment",
-<<<<<<< HEAD
-=======
  "itertools 0.14.0",
->>>>>>> 616700d (feat(decentralization): update to new contracts, sign registrations)
  "log",
  "lru 0.18.2",
  "midnight-primitives-candidate-registrations",
@@ -9318,6 +9315,7 @@ dependencies = [
  "sp-runtime",
  "sqlx",
  "substrate-prometheus-endpoint",
+ "testcontainers",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -12165,6 +12163,7 @@ dependencies = [
  "hex",
  "hex-literal 1.1.0",
  "log",
+ "minicbor 2.2.1",
  "pallet-sidechain-rpc",
  "partner-chains-plutus-data",
  "pretty_assertions",

@@ -362,9 +362,8 @@ pub(crate) type TxOrderingKey = (BlockNumber, TxIndexInBlock);
 pub(crate) struct ReserveStateUtxo {
 	pub(crate) tx_hash: [u8; 32],
 	pub(crate) output_index: TxIndex,
-	/// Its datum; `None` when it has none or one that is not Plutus data.
-	#[sqlx(try_from = "DbDatumIfValid")]
-	pub(crate) datum: Option<DbDatum>,
+	/// Its datum's CBOR, as on Cardano; `None` when it has none.
+	pub(crate) datum: Option<Vec<u8>>,
 }
 
 /// The Reserve state UTXOs a transaction spent and the ones it produced.
@@ -396,7 +395,7 @@ pub(crate) async fn get_reserve_state_transition(
 	let spent_query = match tx_in_configuration {
 		TxInConfiguration::Consumed => format!(
 			"
-			SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.value AS datum
+			SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.bytes AS datum
 			FROM tx_out
 				JOIN tx consuming_tx ON consuming_tx.id = tx_out.consumed_by_tx_id
 			{state_utxo}
@@ -406,7 +405,7 @@ pub(crate) async fn get_reserve_state_transition(
 		),
 		TxInConfiguration::Enabled => format!(
 			"
-			SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.value AS datum
+			SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.bytes AS datum
 			FROM tx_in
 				JOIN tx consuming_tx ON consuming_tx.id = tx_in.tx_in_id
 				JOIN tx_out ON tx_out.tx_id = tx_in.tx_out_id AND tx_out.index = tx_in.tx_out_index
@@ -418,7 +417,7 @@ pub(crate) async fn get_reserve_state_transition(
 	};
 	let produced_query = format!(
 		"
-		SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.value AS datum
+		SELECT out_tx.hash AS tx_hash, tx_out.index AS output_index, datum.bytes AS datum
 		FROM tx_out
 		{state_utxo}
 		  AND out_tx.hash = $1

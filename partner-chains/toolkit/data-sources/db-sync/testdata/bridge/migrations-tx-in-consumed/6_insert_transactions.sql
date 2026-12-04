@@ -161,9 +161,9 @@ INSERT INTO tx_out ( id, tx_id               , index, address          , address
                   ,( 85, reserve_release_tx  , 2    , 'reserve address', ''         , TRUE              , forever_hash      , NULL            , 0    , state_after_hash  , NULL              ) -- Reserve state UTXO: the forever NFT and the state after
 ;
 
-INSERT INTO datum ( id, hash              , tx_id              , value             )
-           VALUES ( 4 , state_before_hash , reserve_v2_init_tx , state_before_datum )
-                , ( 5 , state_after_hash  , reserve_release_tx , state_after_datum  )
+INSERT INTO datum ( id, hash              , tx_id              , value              , bytes              )
+           VALUES ( 4 , state_before_hash , reserve_v2_init_tx , state_before_datum , decode('d8799f1903e8001a01499700d87980ff', 'hex') )
+                , ( 5 , state_after_hash  , reserve_release_tx , state_after_datum  , decode('d8799f1903c018281a02932e00d87980ff', 'hex') )
 ;
 
 INSERT INTO multi_asset ( id             , policy       , name      , fingerprint  )
