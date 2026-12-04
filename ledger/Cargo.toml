@@ -71,7 +71,6 @@ tempfile = { workspace = true }
 [features]
 default = [
     "std",
-    "test-utils"
 ]
 std = [
     "sp-runtime-interface/std",
