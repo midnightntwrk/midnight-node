@@ -18,8 +18,7 @@
 
 use ledger_storage_ledger_8::{db::ParityDb, storage::default_storage};
 use midnight_node_ledger::{
-	host_api::ledger_10::ledger_10_bridge as host,
-	ledger_10::BlockContext,
+	host_api::ledger_10::ledger_10_bridge as host, ledger_10::BlockContext,
 };
 use midnight_node_res::{
 	networks::{MidnightNetwork, UndeployedNetwork},
@@ -47,8 +46,11 @@ fn pending_writes() -> usize {
 #[test]
 fn offchain_validation_leaves_no_pending_shared_writes() {
 	let dir = tempfile::tempdir().unwrap();
-	let genesis =
-		midnight_node_ledger::init_ledger_storage_standalone(dir.path(), UndeployedNetwork.genesis_state(), 1024);
+	let genesis = midnight_node_ledger::init_ledger_storage_standalone(
+		dir.path(),
+		UndeployedNetwork.genesis_state(),
+		1024,
+	);
 	let (tx, ctx) = midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
 	let ctx: BlockContext = ctx.into();
 	assert_eq!(pending_writes(), 0);

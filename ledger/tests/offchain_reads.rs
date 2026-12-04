@@ -167,7 +167,11 @@ fn ledger_8_state() -> Vec<u8> {
 #[test]
 fn offchain_reads_leave_nothing_for_a_flush() {
 	let dir = tempfile::tempdir().unwrap();
-	let v10 = midnight_node_ledger::init_ledger_storage_standalone(dir.path(), UndeployedNetwork.genesis_state(), 1024);
+	let v10 = midnight_node_ledger::init_ledger_storage_standalone(
+		dir.path(),
+		UndeployedNetwork.genesis_state(),
+		1024,
+	);
 	let v8 = ledger_8_state();
 	default_storage::<Shared>().with_backend(|backend| backend.flush_all_changes_to_db());
 	let reads = reads(&v10, &v8);

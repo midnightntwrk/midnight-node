@@ -171,8 +171,11 @@ fn run_block(
 #[test]
 fn offchain_calls_match_block_execution_without_touching_shared_storage() {
 	let dir = tempfile::tempdir().unwrap();
-	let genesis =
-		midnight_node_ledger::init_ledger_storage_standalone(dir.path(), UndeployedNetwork.genesis_state(), 1024);
+	let genesis = midnight_node_ledger::init_ledger_storage_standalone(
+		dir.path(),
+		UndeployedNetwork.genesis_state(),
+		1024,
+	);
 	let (tx, ctx) = midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
 	let ctx: BlockContext = ctx.into();
 	let system_tx = {
