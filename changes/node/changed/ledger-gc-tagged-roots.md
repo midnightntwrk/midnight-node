@@ -71,4 +71,4 @@ database read or commit failure, an undecodable node) ends it, as a failed ledge
 sweep fails again after every restart, start the node with `--disable-ledger-gc` and report it.
 
 Issue: https://github.com/midnightntwrk/midnight-node/issues/1983
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2561
