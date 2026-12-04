@@ -70,11 +70,31 @@ runs:
           esac
         done
 
-        # Appended under `global:`. A later 4-space append (tls_enabled) ends the block
-        # scalar, so it stays a global key.
-        {
-          echo "    buildkit_additional_config: |"
-          echo "      [registry.\"${REGISTRY_HOST}\"]"
-          echo "        http = true"
-          echo "        insecure = true"
-        } >> .earthly/config.yml
+        # Edit the config earthly will actually read: .envrc picks a different file per
+        # runner environment. An existing buildkit_additional_config block gets the registry
+        # table inserted at its head (a second key of that name would be a duplicate);
+        # otherwise the block is appended under `global:`, where a later 4-space append
+        # (tls_enabled) ends the block scalar and so stays a global key.
+        cfg=$(. ./.envrc > /dev/null 2>&1; echo "${EARTHLY_CONFIG:-.earthly/config.yml}")
+        if grep -q '^ *buildkit_additional_config: *|' "$cfg"; then
+          awk -v host="$REGISTRY_HOST" '
+            { print }
+            /^ *buildkit_additional_config: *\|/ && !done {
+              getline body; match(body, /^ */); pad = substr(body, 1, RLENGTH)
+              printf "%s[registry.\"%s\"]\n%s  http = true\n%s  insecure = true\n", pad, host, pad, pad
+              print body; done = 1
+            }' "$cfg" > "$cfg.tmp" && mv "$cfg.tmp" "$cfg"
+        else
+          {
+            echo "    buildkit_additional_config: |"
+            echo "      [registry.\"${REGISTRY_HOST}\"]"
+            echo "        http = true"
+            echo "        insecure = true"
+          } >> "$cfg"
+        fi
+        if ! grep -qF "[registry.\"${REGISTRY_HOST}\"]" "$cfg"; then
+          echo "::error file=$cfg::earthly config has no [registry.\"${REGISTRY_HOST}\"] table, so earthly would speak HTTPS to the plain-HTTP fork registry"
+          exit 1
+        fi
+        echo "--- $cfg ---"
+        cat "$cfg"

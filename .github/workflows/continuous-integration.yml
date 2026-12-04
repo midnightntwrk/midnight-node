@@ -98,7 +98,9 @@ jobs:
     # build performance. Revert before merge.
     # Self-hosted only in our own orgs (other repos have no such runners and would queue
     # forever) and never for fork PRs (keeps untrusted code off our infrastructure).
-    runs-on: ${{ (contains(fromJSON('["midnightntwrk", "shieldedtech"]'), github.repository_owner) && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["self-hosted", "tier:large"]') || fromJSON('["ubuntu-latest"]') }}
+    # Fork PRs into midnightntwrk get the 8-core GitHub-hosted runner: on ubuntu-latest the
+    # build starves the runner until it loses contact with GitHub.
+    runs-on: ${{ fromJSON((contains(fromJSON('["midnightntwrk", "shieldedtech"]'), github.repository_owner) && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '["self-hosted", "tier:large"]' || (github.repository_owner == 'midnightntwrk' && '["ubuntu-latest-8-core-x64"]' || '["ubuntu-latest"]')) }}
     env:
       FORCE_COLOR: 1
     outputs:
@@ -773,7 +775,9 @@ jobs:
     if: ${{ !cancelled() && !failure() }}
     # Self-hosted only in our own orgs (other repos have no such runners and would queue
     # forever) and never for fork PRs (keeps untrusted code off our infrastructure).
-    runs-on: ${{ (contains(fromJSON('["midnightntwrk", "shieldedtech"]'), github.repository_owner) && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && fromJSON('["self-hosted", "tier:large"]') || fromJSON('["ubuntu-latest"]') }}
+    # Fork PRs compile the toolkit tests in this job, which gets earthly OOM-killed on
+    # ubuntu-latest; see the image build job for the runner choice.
+    runs-on: ${{ fromJSON((contains(fromJSON('["midnightntwrk", "shieldedtech"]'), github.repository_owner) && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) && '["self-hosted", "tier:large"]' || (github.repository_owner == 'midnightntwrk' && '["ubuntu-latest-8-core-x64"]' || '["ubuntu-latest"]')) }}
     env:
       FORCE_COLOR: 1
     steps:
