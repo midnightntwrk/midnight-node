@@ -353,6 +353,14 @@ append_args = ["--prometheus-external"]
 Common Substrate flags for SREs:
 
 - `--state-pruning archive` - Keep full state history
+- `--ledger-state-pruning <N>` - Midnight flag: keep the ledger state of only the last `N`
+  blocks behind finality (default 4096, at least 256) in the ledger storage, whatever
+  `--state-pruning` says.
+  Requires an indexer that validates against `pallet_midnight::StateKey` (the indexer release that
+  includes midnight-indexer PR 1724) and a ledger storage created by a node with ledger GC.
+  To keep every ledger state (archive use), use `--disable-ledger-gc` instead of a very large
+  `N`: every release scan reads all roots.
+- `--disable-ledger-gc` - Midnight flag: turn ledger GC off
 - `--blocks-pruning archive` - Keep all blocks
 - `--rpc-external` - Expose RPC to external connections
 - `--prometheus-external` - Expose metrics endpoint

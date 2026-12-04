@@ -2,7 +2,7 @@
 
 # Ship the ledger storage changes together so every node resyncs once
 
-The ledger GC (#1991), the indexed and LZ4-compressed ledger columns (#2300) and the removal of
+The ledger GC (#2561), the indexed and LZ4-compressed ledger columns (#2300) and the removal of
 the `separate` storage layout with the switch to upstream parity-db (#2333) each need a database
 created from scratch to take effect. They land together, so operators resync each node once.
 

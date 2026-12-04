@@ -15,10 +15,7 @@
 // global ledger storage backend from other pallet tests.
 
 use frame_support::traits::{GetStorageVersion, OnRuntimeUpgrade, StorageVersion};
-use midnight_node_ledger::{
-	ledger_state_tag_version,
-	types::active_ledger_bridge as LedgerApi,
-};
+use midnight_node_ledger::{ledger_state_tag_version, types::active_ledger_bridge as LedgerApi};
 use pallet_midnight::{
 	StateKey,
 	migrations::v3::MigrateV2ToV3,
@@ -34,7 +31,11 @@ const V9_GENESIS: &[u8] =
 fn runtime_upgrade_translates_the_ledger_state_once() {
 	let dir = tempfile::tempdir().unwrap();
 	mock::new_test_ext().execute_with(|| {
-		let v9_key = midnight_node_ledger::init_ledger_storage_standalone(dir.path(), V9_GENESIS, 1024 * 1024);
+		let v9_key = midnight_node_ledger::init_ledger_storage_standalone(
+			dir.path(),
+			V9_GENESIS,
+			1024 * 1024,
+		);
 		Midnight::initialize_state("undeployed", &v9_key);
 		StorageVersion::new(2).put::<Midnight>();
 		assert_eq!(ledger_state_tag_version(&StateKey::<Test>::get()), Some(18));

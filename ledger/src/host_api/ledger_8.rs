@@ -75,8 +75,10 @@ macro_rules! with_bridge {
 	($bridge:ident<$sig:ty>, $ext:expr, $ephemeral:expr, $call:ident($($arg:expr),* $(,)?)) => {
 		if $ephemeral {
 			ensure_storage::<Db>($ext);
+			let _read = crate::ephemeral::offchain_read_scope($ext);
 			$bridge::<$sig, EphemeralDb<Db>>::$call($($arg),*)
 		} else {
+			let _onchain = crate::ephemeral::onchain_call_scope();
 			$bridge::<$sig, Db>::$call($($arg),*)
 		}
 	};

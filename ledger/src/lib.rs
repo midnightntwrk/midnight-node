@@ -37,6 +37,15 @@ pub mod suite_storage;
 
 pub mod host_api;
 
+#[cfg(feature = "std")]
+pub mod gc;
+
+#[cfg(feature = "std")]
+pub mod tagged_root;
+
+#[cfg(feature = "std")]
+pub mod read_guard;
+
 pub mod ledger_10;
 pub mod ledger_8;
 pub mod ledger_9;
@@ -53,6 +62,7 @@ pub fn drop_all_default_storage() {
 	ledger_8::storage::drop_default_storage_if_exists();
 	ledger_9::storage::drop_default_storage_if_exists();
 	ledger_10::storage::drop_default_storage_if_exists();
+	gc::clear_ledger_db();
 }
 
 /// Parse the `vNN` from a `ledger-state[vNN]` tag embedded in a tagged blob (a `StateKey` or a
@@ -85,66 +95,121 @@ macro_rules! bridge_arena_call {
 	}};
 }
 
-/// Serialize the ledger arena snapshot at `state_key` into the canonical, `Ledger`-rooted warp
-/// transfer blob (trustless warp ledger-sync, server side).
-///
-/// Dispatches to the ledger module matching the `StateKey`'s `ledger-state[vNN]` tag (see
-/// [`ledger_state_tag_version`]) — so a warp node can serve an arena governed by an older ledger
-/// version than this build's latest. Error rendered to `String` (the underlying `LedgerApiError` is
-/// version-specific).
+/// As [`bridge_arena_call!`], but through the ephemeral storage: it reads the shared storage
+/// and keeps its `Sp`s in its own arena (see [`ephemeral::ensure_storage_for_node_read`]).
 #[cfg(feature = "std")]
-pub fn serialize_ledger_snapshot(state_key: &[u8]) -> Result<Vec<u8>, String> {
-	match ledger_state_tag_version(state_key) {
-		Some(19) => bridge_arena_call!(ledger_10, serialize_ledger_snapshot(state_key))
-			.map_err(|e| format!("{e:?}")),
-		Some(16..=18) => bridge_arena_call!(ledger_9, serialize_ledger_snapshot(state_key))
-			.map_err(|e| format!("{e:?}")),
-		Some(13) => bridge_arena_call!(ledger_8, serialize_ledger_snapshot(state_key))
-			.map_err(|e| format!("{e:?}")),
-		other => Err(format!("unsupported ledger-state version {other:?} in StateKey")),
-	}
+macro_rules! bridge_read_call {
+	($ver:ident, $method:ident ( $($arg:expr),* )) => {{
+		type Db = $ver::ledger_storage_local::db::ParityDb<
+			storage_sha2::Sha256,
+			$ver::ledger_storage_local::db::paritydb::OwnedDb,
+			{ midnight_primitives_ledger::LedgerStorageExt::COLUMN_OFFSET },
+		>;
+		crate::ephemeral::ensure_storage_for_node_read::<Db>();
+		$ver::Bridge::<$ver::TransactionSignature, crate::ephemeral::EphemeralDb<Db>>::$method(
+			$($arg),*
+		)
+	}};
 }
 
-/// O(1) collection sizes held at the `LedgerState` root (`midnight_ledgerStats`): the unshielded
-/// UTXO set size, the zswap/DUST commitment and nullifier totals, and the contract count. Reads
-/// annotations maintained at each storage trie root rather than iterating, so the cost does not
-/// grow with the state.
-///
-/// Dispatch on the `StateKey`'s `ledger-state[vNN]` tag picks the ledger module, exactly as in
-/// [`serialize_ledger_snapshot`]. Error rendered to `String` (the underlying `LedgerApiError` is
-/// version-specific).
+/// The arena key `state_key` points to, dispatched on its `ledger-state[vNN]` tag.
 #[cfg(feature = "std")]
-pub fn ledger_stats(state_key: &[u8]) -> Result<types::LedgerStats, String> {
+pub(crate) fn state_arena_key(
+	state_key: &[u8],
+) -> Result<ledger_storage_ledger_8::arena::ArenaKey<storage_sha2::Sha256>, String> {
 	match ledger_state_tag_version(state_key) {
 		Some(19) => {
-			bridge_arena_call!(ledger_10, ledger_stats(state_key)).map_err(|e| format!("{e:?}"))
+			bridge_arena_call!(ledger_10, state_arena_key(state_key)).map_err(|e| format!("{e:?}"))
 		},
 		Some(16..=18) => {
-			bridge_arena_call!(ledger_9, ledger_stats(state_key)).map_err(|e| format!("{e:?}"))
+			bridge_arena_call!(ledger_9, state_arena_key(state_key)).map_err(|e| format!("{e:?}"))
 		},
 		Some(13) => {
-			bridge_arena_call!(ledger_8, ledger_stats(state_key)).map_err(|e| format!("{e:?}"))
+			bridge_arena_call!(ledger_8, state_arena_key(state_key)).map_err(|e| format!("{e:?}"))
 		},
 		other => Err(format!("unsupported ledger-state version {other:?} in StateKey")),
 	}
 }
 
-/// Whether the local ledger arena holds the ledger state `state_key` points to (the `Ledger` root
-/// node is readable). Cheap — a single arena root lookup, no DAG traversal.
-///
-/// Used by warp ledger-sync's recovery monitor to decide whether arena recovery is needed at all:
-/// a node restarted *after* a completed recovery (or a normally full-synced node) already has the
-/// state and must not re-fetch or re-gate; a node restarted *mid*-recovery does not, and must.
-/// Returns `false` for an unsupported/undecodable `StateKey` (recovery will then verify against it
-/// and fail loudly rather than silently skipping).
+/// Check that node code may read the ledger state at `state_key` as the state of the block at
+/// `height`: it is retained on disk as that block's state ([`gc::state_retained`]). Run inside
+/// [`read_guard::guard_arena_read`]: a database error panics.
 #[cfg(feature = "std")]
-pub fn has_ledger_state(state_key: &[u8]) -> bool {
-	match ledger_state_tag_version(state_key) {
-		Some(19) => bridge_arena_call!(ledger_10, get_ledger_state_root(state_key)).is_ok(),
-		Some(16..=18) => bridge_arena_call!(ledger_9, get_ledger_state_root(state_key)).is_ok(),
-		Some(13) => bridge_arena_call!(ledger_8, get_ledger_state_root(state_key)).is_ok(),
-		_ => false,
+fn check_readable(state_key: &[u8], height: u32) -> Result<(), String> {
+	let key = state_arena_key(state_key)?;
+	if gc::state_retained(&key, height) {
+		Ok(())
+	} else {
+		Err(format!(
+			"the ledger state of block #{height} is not retained (released by \
+			 --ledger-state-pruning, or not that block's state)"
+		))
 	}
+}
+
+/// Whether node code may read the ledger state at `state_key` of the block at `height` (warp
+/// ledger-sync's recovery monitor). Root-count reads only.
+#[cfg(feature = "std")]
+pub fn ledger_state_available(state_key: &[u8], height: u32) -> bool {
+	read_guard::guard_arena_read("ledger_state_available", state_key, || {
+		check_readable(state_key, height)
+	})
+	.is_ok_and(|checked| checked.is_ok())
+}
+
+/// Serialize the ledger arena snapshot at `state_key`, the state of the block at `height`, into
+/// the canonical, `Ledger`-rooted warp transfer blob (trustless warp ledger-sync, server side).
+///
+/// Dispatches to the ledger module matching the `StateKey`'s `ledger-state[vNN]` tag (see
+/// [`ledger_state_tag_version`]), so a warp node can serve an arena governed by an older ledger
+/// version. Refused unless the state is retained as that block's ([`check_readable`]); read
+/// through the ephemeral storage, and a read that still hits a missing node (its block released
+/// while it ran) is returned as an error ([`read_guard`]).
+#[cfg(feature = "std")]
+pub fn serialize_ledger_snapshot(state_key: &[u8], height: u32) -> Result<Vec<u8>, String> {
+	read_guard::guard_arena_read("serialize_ledger_snapshot", state_key, || {
+		check_readable(state_key, height)?;
+		match ledger_state_tag_version(state_key) {
+			Some(19) => bridge_read_call!(ledger_10, serialize_ledger_snapshot(state_key))
+				.map_err(|e| format!("{e:?}")),
+			Some(16..=18) => bridge_read_call!(ledger_9, serialize_ledger_snapshot(state_key))
+				.map_err(|e| format!("{e:?}")),
+			Some(13) => bridge_read_call!(ledger_8, serialize_ledger_snapshot(state_key))
+				.map_err(|e| format!("{e:?}")),
+			other => Err(format!("unsupported ledger-state version {other:?} in StateKey")),
+		}
+	})
+	.unwrap_or_else(Err)
+}
+
+/// O(1) collection sizes held at the `LedgerState` root (`midnight_ledgerStats`) of the block at
+/// `height`, read off trie-root annotations. Checked and read as in
+/// [`serialize_ledger_snapshot`].
+#[cfg(feature = "std")]
+pub fn ledger_stats(state_key: &[u8], height: u32) -> Result<types::LedgerStats, String> {
+	read_guard::guard_arena_read("ledger_stats", state_key, || {
+		check_readable(state_key, height)?;
+		match ledger_state_tag_version(state_key) {
+			Some(19) => {
+				bridge_read_call!(ledger_10, ledger_stats(state_key)).map_err(|e| format!("{e:?}"))
+			},
+			Some(16..=18) => {
+				bridge_read_call!(ledger_9, ledger_stats(state_key)).map_err(|e| format!("{e:?}"))
+			},
+			Some(13) => {
+				bridge_read_call!(ledger_8, ledger_stats(state_key)).map_err(|e| format!("{e:?}"))
+			},
+			other => Err(format!("unsupported ledger-state version {other:?} in StateKey")),
+		}
+	})
+	.unwrap_or_else(Err)
+}
+
+/// Whether every node `state_key` points to is stored, retained or not (node code uses
+/// [`ledger_state_available`]). `false` for an undecodable key.
+#[cfg(all(feature = "std", feature = "test-utils"))]
+pub fn has_ledger_state(state_key: &[u8]) -> bool {
+	state_arena_key(state_key).is_ok_and(|key| gc::root_in_storage::<gc::Db>(&key))
 }
 
 /// Whether the `Ledger` at `state_key` has zero `block_fullness`. The version dispatch works
@@ -194,6 +259,9 @@ pub enum SnapshotImportError {
 	/// The blob deserialized cleanly but its recomputed root key does **not** equal the on-chain
 	/// `StateKey`: the peer served a different (or tampered) ledger. **Never persisted.**
 	RootMismatch,
+	/// The import panicked inside the storage crates (see [`read_guard`]). Everything up to the
+	/// root check only allocates, so a panic there leaves no part of the snapshot rooted.
+	Panicked(String),
 }
 
 #[cfg(feature = "std")]
@@ -209,6 +277,7 @@ impl core::fmt::Display for SnapshotImportError {
 			SnapshotImportError::RootMismatch => {
 				write!(f, "ledger snapshot root key does not match on-chain StateKey")
 			},
+			SnapshotImportError::Panicked(e) => write!(f, "ledger snapshot import: {e}"),
 		}
 	}
 }
@@ -222,27 +291,38 @@ impl std::error::Error for SnapshotImportError {}
 /// ledger-sync verification + import). Dispatch on the `StateKey`'s `ledger-state[vNN]` tag picks
 /// the ledger module, as in [`serialize_ledger_snapshot`].
 ///
+/// `block_number` is the number of the snapshot's block; it tags the tagged-root wrapper the
+/// imported state is persisted under.
+///
 /// The caller must hold the authoring/import gate (the arena is single-writer).
 pub fn import_verified_ledger_snapshot(
 	blob: &[u8],
 	expected_state_key: &[u8],
+	block_number: u32,
 ) -> Result<(), SnapshotImportError> {
 	// Dispatch on the `StateKey`'s ledger-state version (the underlying method returns the shared
-	// `SnapshotImportError` for every version, so no error mapping is needed).
-	match ledger_state_tag_version(expected_state_key) {
-		Some(19) => {
-			bridge_arena_call!(ledger_10, import_verified_ledger_snapshot(blob, expected_state_key))
-		},
-		Some(16..=18) => {
-			bridge_arena_call!(ledger_9, import_verified_ledger_snapshot(blob, expected_state_key))
-		},
-		Some(13) => {
-			bridge_arena_call!(ledger_8, import_verified_ledger_snapshot(blob, expected_state_key))
-		},
-		other => Err(SnapshotImportError::StateKeyDecode(format!(
-			"unsupported ledger-state version {other:?} in StateKey"
-		))),
-	}
+	// `SnapshotImportError` for every version). The blob comes from a peer: a panic in the
+	// storage crates is an import error, not a process exit.
+	read_guard::guard_arena_read("import_verified_ledger_snapshot", expected_state_key, || {
+		match ledger_state_tag_version(expected_state_key) {
+			Some(19) => bridge_arena_call!(
+				ledger_10,
+				import_verified_ledger_snapshot(blob, expected_state_key, block_number)
+			),
+			Some(16..=18) => bridge_arena_call!(
+				ledger_9,
+				import_verified_ledger_snapshot(blob, expected_state_key, block_number)
+			),
+			Some(13) => bridge_arena_call!(
+				ledger_8,
+				import_verified_ledger_snapshot(blob, expected_state_key, block_number)
+			),
+			other => Err(SnapshotImportError::StateKeyDecode(format!(
+				"unsupported ledger-state version {other:?} in StateKey"
+			))),
+		}
+	})
+	.unwrap_or_else(|panic| Err(SnapshotImportError::Panicked(panic)))
 }
 
 /// Register the ledger arena on the ledger columns of `db_instance` (starting at `COLUMN_OFFSET`)
@@ -257,28 +337,33 @@ pub fn import_verified_ledger_snapshot(
 /// arena seeded by an older one is exactly what the post-migration runtime reads.
 /// Unrecognized tags fall back to the latest version (`ledger_10`).
 #[cfg(feature = "std")]
-pub fn init_ledger_storage<
-	D: core::ops::Deref<Target = parity_db::Db> + Default + Send + Sync + 'static,
-	const COLUMN_OFFSET: u8,
->(
-	db_instance: D,
+pub fn init_ledger_storage<const COLUMN_OFFSET: u8>(
+	db_instance: midnight_storage_core::db::paritydb::OwnedDb,
 	genesis_state: &[u8],
 	cache_size: usize,
 ) -> alloc::vec::Vec<u8> {
+	use midnight_storage_core::db::paritydb::OwnedDb;
+	type Db<const C: u8> = ledger_storage_ledger_8::db::ParityDb<storage_sha2::Sha256, OwnedDb, C>;
+
+	let created =
+		ledger_storage_ledger_8::storage::try_get_default_storage::<Db<COLUMN_OFFSET>>().is_none();
+	if created && COLUMN_OFFSET == midnight_primitives_ledger::LedgerStorageExt::COLUMN_OFFSET {
+		gc::set_ledger_db(db_instance.0.clone());
+	}
 	if ledger_8::storage::genesis_matches_this_version(genesis_state) {
-		ledger_8::storage::init_storage_paritydb::<D, COLUMN_OFFSET>(
+		ledger_8::storage::init_storage_paritydb::<OwnedDb, COLUMN_OFFSET>(
 			db_instance,
 			genesis_state,
 			cache_size,
 		)
 	} else if ledger_9::storage::genesis_matches_this_version(genesis_state) {
-		ledger_9::storage::init_storage_paritydb::<D, COLUMN_OFFSET>(
+		ledger_9::storage::init_storage_paritydb::<OwnedDb, COLUMN_OFFSET>(
 			db_instance,
 			genesis_state,
 			cache_size,
 		)
 	} else {
-		ledger_10::storage::init_storage_paritydb::<D, COLUMN_OFFSET>(
+		ledger_10::storage::init_storage_paritydb::<OwnedDb, COLUMN_OFFSET>(
 			db_instance,
 			genesis_state,
 			cache_size,
@@ -311,7 +396,7 @@ pub fn init_ledger_storage_standalone<P: AsRef<std::path::Path>>(
 	set_init_options(&mut options, LedgerStorageExt::COLUMN_OFFSET, true);
 	let db = parity_db::Db::open_or_create(&options)
 		.unwrap_or_else(|e| panic!("failed to open parity-db at {}: {e}", dir.display()));
-	init_ledger_storage::<_, { LedgerStorageExt::COLUMN_OFFSET }>(
+	init_ledger_storage::<{ LedgerStorageExt::COLUMN_OFFSET }>(
 		OwnedDb(std::sync::Arc::new(db)),
 		genesis_state,
 		cache_size,

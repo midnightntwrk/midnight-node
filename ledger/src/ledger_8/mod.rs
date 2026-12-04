@@ -224,6 +224,7 @@ where
 		let maybe_storage = externalities.extension::<LedgerStorageExt>();
 		if let Some(storage) = maybe_storage {
 			let res = set_default_storage(|| {
+				crate::gc::set_ledger_db(storage.db.clone());
 				let db = ParityDb::<storage_sha2::Sha256, _, { LedgerStorageExt::COLUMN_OFFSET }>::from_existing_db(
 					OwnedDb(storage.db.clone()),
 				);
@@ -248,7 +249,11 @@ where
 			return;
 		}
 		let now = std::time::Instant::now();
-		default_storage::<D>().with_backend(|backend| backend.flush_all_changes_to_db());
+		crate::ephemeral::flush_all::<D>();
+		// The block's tip and intermediates were held through the flush above
+		// (`ephemeral::retain_tip`).
+		midnight_primitives_ledger::LedgerStatesExt::release_all(&mut *externalities);
+		crate::ephemeral::flush_if_dirty::<D>();
 		let elapsed = now.elapsed().as_secs_f64();
 
 		let maybe_metrics = externalities.extension::<LedgerMetricsExt>();
@@ -263,11 +268,12 @@ where
 	/// # Persist / keep-alive contract
 	///
 	/// During block execution the post-block tip is the one state per block that is
-	/// `persist()`ed: a GC root kept for RPC and history. Nothing unpersists it, so sibling
-	/// forks persisting the same tip each hold their own count. Then every intermediate held
-	/// in [`LedgerStatesExt`](midnight_primitives_ledger::LedgerStatesExt) is dropped, the input included, so the following storage flush
-	/// `uncache`s them instead of writing them to disk. Off-chain the tip is held like any
-	/// other off-chain state (see [`crate::ephemeral::retain`]).
+	/// persisted, under a wrapper tagged with the block's number ([`crate::tagged_root`]), kept
+	/// for RPC and history until the ledger GC releases it. The tip and every intermediate held
+	/// in [`LedgerStatesExt`](midnight_primitives_ledger::LedgerStatesExt), the input included,
+	/// stay held through the end-of-block storage flush, which writes them, and are released
+	/// after it (`flush_storage`); the sweep reclaims the intermediates. Off-chain the tip is held like any other off-chain state (see
+	/// [`crate::ephemeral::retain_tip`]).
 	pub fn post_block_update(
 		externalities: &mut dyn Externalities,
 		state_key: &[u8],
@@ -312,7 +318,7 @@ where
 			"⏱️  Persisting ledger (elapsed_ms={})",
 			start_tx_processing_time.elapsed().as_millis()
 		);
-		crate::ephemeral::retain(externalities, &state_root, ledger);
+		crate::ephemeral::retain_tip(externalities, &state_root, ledger);
 		log::trace!(
 			target: LOG_TARGET,
 			"⏱️  Ledger persisted (elapsed_ms={})",
@@ -339,7 +345,7 @@ where
 		let ledger = Self::get_ledger(&api, state_key)?;
 		let ledger = Ledger::apply_post_block_update(ledger, block_context);
 		let state_root = api.tagged_serialize(&ledger.as_typed_key())?;
-		crate::ephemeral::retain(externalities, &state_root, ledger);
+		crate::ephemeral::retain_tip(externalities, &state_root, ledger);
 		Ok(state_root)
 	}
 
@@ -969,6 +975,14 @@ where
 		api.serialize(&ledger.get_zswap_state_root())
 	}
 
+	/// The arena key `state_key` points to, for node-side checks that the state is stored or
+	/// retained ([`crate::gc::root_in_storage`], [`crate::gc::state_retained`]).
+	pub fn state_arena_key(state_key: &[u8]) -> Result<ArenaKey<D::Hasher>, LedgerApiError> {
+		let api = api::new();
+		let key: TypedArenaKey<Ledger<D>, D::Hasher> = api.tagged_deserialize(state_key)?;
+		Ok(key.key)
+	}
+
 	pub fn get_ledger_state_root(state_key: &[u8]) -> Result<Vec<u8>, LedgerApiError> {
 		let api = api::new();
 		let ledger = Self::get_ledger(&api, state_key)?;
@@ -1066,9 +1080,12 @@ where
 	/// in-process, no restart, via the same `alloc`/`persist`/`flush` path live block execution
 	/// uses. The caller (warp client driver) MUST hold the authoring/import gate so no block
 	/// executes against the arena concurrently — the arena is single-writer.
+	///
+	/// `block_number` (the snapshot's block) tags the root wrapper.
 	pub fn import_verified_ledger_snapshot(
 		blob: &[u8],
 		expected_state_key: &[u8],
+		block_number: u32,
 	) -> Result<(), crate::SnapshotImportError> {
 		use crate::SnapshotImportError;
 
@@ -1081,7 +1098,7 @@ where
 		// arena; re-allocating the loaded value yields the persistable `Sp`.
 		let ledger: Ledger<D> =
 			helpers_local::deserialize(blob).map_err(SnapshotImportError::Deserialize)?;
-		let mut sp = default_storage::<D>().arena.alloc(ledger);
+		let sp = default_storage::<D>().arena.alloc(ledger);
 
 		// Cryptographic bind to the trie anchor: the reconstructed root must equal the on-chain
 		// `StateKey`. This is the whole security argument — reject anything else.
@@ -1090,8 +1107,9 @@ where
 			return Err(SnapshotImportError::RootMismatch);
 		}
 
-		sp.persist();
-		default_storage::<D>().with_backend(|backend| backend.flush_all_changes_to_db());
+		// Re-importing the same snapshot bumps the wrapper's count: a leak, never a loss.
+		crate::tagged_root::persist_tagged(&default_storage::<D>().arena, block_number, &sp);
+		crate::ephemeral::flush_holding::<D, _>(sp);
 		log::info!(target: LOG_TARGET, "Imported verified ledger snapshot ({} bytes)", blob.len());
 		Ok(())
 	}
@@ -1242,6 +1260,10 @@ where
 	/// retained state.
 	fn get_ledger(api: &api::Api, state_key: &[u8]) -> Result<Sp<Ledger<D>, D>, LedgerApiError> {
 		let key: TypedArenaKey<Ledger<D>, D::Hasher> = api.tagged_deserialize(state_key)?;
+		if !crate::ephemeral::offchain_read_allowed(state_key) {
+			log::debug!(target: LOG_TARGET, "Ledger state not retained for this block; not read");
+			return Err(LedgerApiError::NoLedgerState);
+		}
 		let arena = &default_storage().arena;
 		// `get_lazy` reads nothing, so an absent root would only surface as a host panic on
 		// first deref. Read the root node here instead: one level, children stay unread, and
@@ -1249,10 +1271,21 @@ where
 		if let ArenaKey::Ref(root) = &key.key
 			&& arena.with_backend(|backend| backend.get(root).is_none())
 		{
+			// During block execution the runtime would act on the error (see `in_onchain_call`).
+			assert!(
+				!crate::ephemeral::in_onchain_call(),
+				"ledger state root {root:?} not in storage during block execution"
+			);
 			log::error!(target: LOG_TARGET, "Ledger state root {root:?} not in storage");
 			return Err(LedgerApiError::NoLedgerState);
 		}
-		arena.get_lazy(&key).map_err(|_| LedgerApiError::NoLedgerState)
+		arena.get_lazy(&key).map_err(|e| {
+			assert!(
+				!crate::ephemeral::in_onchain_call(),
+				"ledger state {key:?} unreadable during block execution: {e:?}"
+			);
+			LedgerApiError::NoLedgerState
+		})
 	}
 
 	fn get_transaction_details(
@@ -2128,9 +2161,12 @@ mod tests {
 	}
 
 	/// A FRAME storage rollback after a successful apply reverts `StateKey` to the apply's
-	/// input. That input must still resolve, so no apply may release it.
+	/// input. That input must still resolve, so no apply may release it. The post-block tip
+	/// is the one state persisted, through a tagged-root wrapper (never a raw root).
 	#[test]
 	fn intermediate_states_survive_rollback_until_post_block_update() {
+		// The GC tests flush the shared arena, which would persist the held intermediates.
+		let _serial = crate::gc::tests::serial();
 		use mn_ledger_local::dust::DustPublicKey;
 		use transient_crypto_local::curve::Fr;
 
@@ -2150,6 +2186,12 @@ mod tests {
 			let key: ArenaKey<_> = typed.into();
 			default_storage::<DefaultDB>()
 				.with_backend(|backend| backend.get_roots().get(key.hash()).copied())
+		};
+		let pin_count = |state_key: &[u8]| {
+			let typed: TypedArenaKey<Ledger<DefaultDB>, _> =
+				midnight_serialize_local::tagged_deserialize(&mut &state_key[..]).unwrap();
+			let key: ArenaKey<_> = typed.into();
+			crate::tagged_root::tagged_pin_count(&default_storage::<DefaultDB>().arena, key.hash())
 		};
 		let resolves = |state_key: &[u8]| TestBridge::get_ledger(&api, state_key).is_ok();
 		let tx = |nonce: u8| {
@@ -2189,10 +2231,14 @@ mod tests {
 
 		let tip = TestBridge::apply_post_block_update(&mut ext.ext(), &third, block_context())
 			.expect("post-block update applies");
-		assert_eq!(root_count(&tip), Some(1), "the post-block tip is persisted at rc=1");
-		// Only `first` is checked: on this near-empty ledger the later states get `Direct`
-		// keys, which embed their node and so always resolve.
-		assert!(!resolves(&first), "the post-block update must drop every intermediate");
+		assert_eq!(root_count(&tip), None, "the post-block tip is pinned by a wrapper, not rooted");
+		assert_eq!(pin_count(&tip), Some(1), "the post-block tip is pinned by one tagged root");
+		// The intermediates stay held through the block's first flush (`retain_tip`); the flush
+		// releases them, unrooted, for the sweep.
+		assert!(resolves(&first), "intermediates are held until the block's flush");
+		TestBridge::flush_storage(&mut ext.ext());
+		assert_eq!(root_count(&first), None, "a released intermediate is not a GC root");
+		assert_eq!(pin_count(&first), None, "a released intermediate is not pinned");
 		assert!(resolves(&tip));
 	}
 

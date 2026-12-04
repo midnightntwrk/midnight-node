@@ -32,7 +32,7 @@ use sc_network::{
 	request_responses::{IncomingRequest, OutgoingResponse},
 };
 use sp_blockchain::HeaderBackend;
-use sp_runtime::traits::{Block as BlockT, Header as HeaderT};
+use sp_runtime::traits::{Block as BlockT, Header as HeaderT, UniqueSaturatedInto};
 
 use super::{
 	LOG_TARGET,
@@ -160,7 +160,8 @@ where
 		let state_key = read_state_key::<B, Client, BE>(&self.client, target)?
 			.ok_or(HandleError::NoStateKey)?;
 
-		let blob = midnight_node_ledger::serialize_ledger_snapshot(&state_key)
+		let height: u32 = (*header.number()).unique_saturated_into();
+		let blob = midnight_node_ledger::serialize_ledger_snapshot(&state_key, height)
 			.map_err(HandleError::Serialize)?;
 		let raw_len = blob.len() as u64;
 		let compressed_blob = compress_snapshot(&blob).map_err(HandleError::Compress)?;

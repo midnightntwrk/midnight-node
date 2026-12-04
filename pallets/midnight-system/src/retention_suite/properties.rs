@@ -26,7 +26,7 @@
 //!   [`history_is_well_formed`], over [`well_formed`].
 //! - P3, the histories the test must produce (generator requirement):
 //!   [`generator_reaches_every_class`].
-//! - P4, no leaks (postcondition of flush): [`released_states_gone`],
+//! - P4, no leaks (postcondition of flush and a full sweep): [`released_states_gone`],
 //!   [`disk_reachable_from_roots`].
 //! - P5, same results as the never-forget store (model-based): [`same_results`].
 //!
@@ -89,11 +89,12 @@ pub fn live_keys_resolve(step: Step, live: &[(Vec<u8>, bool)]) -> Result<(), Tes
 }
 
 /// P1, only tips are roots, once per time each was produced (invariant): the arena's root
-/// counts equal how many times genesis and each finalized block's `StateKey` were produced.
+/// counts equal how many times genesis and each finalized block's `StateKey` were produced, each
+/// counted on the tagged-root wrapper of its block's number.
 ///
-/// The count is strict because nothing garbage-collects abandoned forks today. A double persist
-/// leaves a count of 2 where 1 is right, and a later fork GC that releases one count would leave
-/// the state alive.
+/// The count is strict because the ledger GC releases a wrapper with the count it scans. A double
+/// persist leaves a count of 2 where 1 is right, and a release of one count would leave the state
+/// alive.
 pub fn roots_are_tips(
 	step: Step,
 	roots: &HashMap<Hash, u32>,
@@ -171,11 +172,11 @@ pub fn released_states_gone(step: Step, leftover: &[Hash]) -> Result<(), TestCas
 	Ok(())
 }
 
-/// P4, the disk holds only what the roots reach (postcondition of flush).
+/// P4, the disk holds only what the roots reach (postcondition of flush and a full sweep).
 ///
-/// Nothing garbage-collects the ledger DB, so a node no root reaches stays on disk for good.
-/// This is the only property that sees a flush writing another block's held states: they have
-/// no root and nothing loads them, so no root count or result changes.
+/// A block's flush writes its intermediate states too, and the ledger GC's sweep removes what no
+/// root reaches. This is the only property that sees a flush writing another block's held states:
+/// the sweep keeps them while that block holds them, so they are still on disk with no root.
 pub fn disk_reachable_from_roots(step: Step, unreachable: &[Hash]) -> Result<(), TestCaseError> {
 	prop_assert!(
 		unreachable.is_empty(),
