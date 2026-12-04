@@ -147,7 +147,7 @@ midnight-indexer validates every block by recomputing `pallet_midnight::StateKey
 key of `Ledger { state, block_fullness }` with zero `block_fullness` at the end of a block. When the
 `ledger-state[vNN]` tag changes (a new ledger module or a ledger crate bump),
 `latest_ledger_state_version_has_its_state_key_contract_pinned` in `ledger/src/lib.rs` fails until:
-- a golden block-0 `StateKey` test exists for the new version (like `ledger_9::storage::tests`),
+- a golden block-0 `StateKey` test exists for the new version (like `ledger_10::storage::tests`),
   read from a real node and its genesis state,
 - the end-of-block fullness tests and the `is_block_start`/`block_start_state_key` dispatch arms in
   `ledger/src/lib.rs` cover it,

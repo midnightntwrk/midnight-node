@@ -21,7 +21,7 @@
 use ledger_storage_ledger_8::DefaultDB;
 use midnight_node_res::networks::{MidnightNetwork, UndeployedNetwork};
 use midnight_serialize::tagged_deserialize;
-use mn_ledger_9::structure::LedgerState;
+use mn_ledger_10::structure::LedgerState;
 
 /// Seed a throwaway arena from the undeployed-network genesis and return its
 /// `StateKey`. This is the same call the node makes on first boot.

@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Bakes the *resolved* ledger crate versions into `LEDGER_{7,8,9}_VERSION` env vars from
+//! Bakes the *resolved* ledger crate versions into `LEDGER_{8,9,10}_VERSION` env vars from
 //! `Cargo.lock`, so the toolkit `version` command reports what was actually built rather than the
 //! `Cargo.toml` version spec (LeastAuthority audit, "Prefer Cargo.lock For Build-Time Crate
 //! Versions").
@@ -26,8 +26,11 @@
 use cargo_metadata::MetadataCommand;
 
 /// Workspace dependency alias (as cargo normalises it: hyphens → underscores) → env var name.
-const LEDGER_ALIASES: [(&str, &str); 2] =
-	[("mn_ledger_8", "LEDGER_8_VERSION"), ("mn_ledger_9", "LEDGER_9_VERSION")];
+const LEDGER_ALIASES: [(&str, &str); 3] = [
+	("mn_ledger_8", "LEDGER_8_VERSION"),
+	("mn_ledger_9", "LEDGER_9_VERSION"),
+	("mn_ledger_10", "LEDGER_10_VERSION"),
+];
 
 fn main() {
 	let meta = MetadataCommand::new()

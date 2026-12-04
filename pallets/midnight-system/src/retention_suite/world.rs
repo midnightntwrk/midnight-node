@@ -15,7 +15,7 @@
 
 use midnight_node_ledger::{
 	ephemeral::EphemeralDb,
-	ledger_9::suite::arena_storage::{
+	ledger_10::suite::arena_storage::{
 		DefaultDB,
 		arena::{ArenaHash, ArenaKey},
 		db::DB,

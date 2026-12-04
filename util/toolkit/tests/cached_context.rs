@@ -153,11 +153,11 @@ async fn verify_cache_state(
 async fn test_cache_and_restore(backend: &dyn WalletStateCaching, source: &SourceTransactions) {
 	let seeds = vec![wallet_seed(0x01), wallet_seed(0x02)];
 
-	let raw = build_fork_aware_context_raw(&source, &seeds).into_ledger9().unwrap();
+	let raw = build_fork_aware_context_raw(&source, &seeds).into_ledger10().unwrap();
 
 	let cached = build_fork_aware_context_cached(&seeds, &source, Some(backend), 0)
 		.await
-		.into_ledger9()
+		.into_ledger10()
 		.unwrap();
 	verify_cache_state(backend, source.chain_id().unwrap(), source.blocks.len(), seeds.clone())
 		.await;
@@ -168,7 +168,7 @@ async fn test_cache_and_restore(backend: &dyn WalletStateCaching, source: &Sourc
 	verify_cache_state(backend, source.chain_id().unwrap(), source.blocks.len(), seeds.clone())
 		.await;
 
-	let cached = cached.into_ledger9().expect("cached: expected ledger 8");
+	let cached = cached.into_ledger10().expect("cached: expected ledger 8");
 
 	assert_contexts_equal("2 seeds restored", &cached, &raw, &seeds);
 }
@@ -185,8 +185,8 @@ async fn test_split_cached(backend: &dyn WalletStateCaching, source: &SourceTran
 
 	let raw_ctx = build_fork_aware_context_raw(&source, &seeds);
 
-	let cached = cached_ctx.into_ledger9().expect("cached: expected ledger 8");
-	let raw = raw_ctx.into_ledger9().expect("raw: expected ledger 8");
+	let cached = cached_ctx.into_ledger10().expect("cached: expected ledger 8");
+	let raw = raw_ctx.into_ledger10().expect("raw: expected ledger 8");
 
 	assert_contexts_equal("split_cached", &cached, &raw, &seeds);
 }
@@ -223,7 +223,7 @@ fn synthetic_source(l8: u64, l9: u64) -> SourceTransactions {
 	};
 	let blocks = (0..l8)
 		.map(|n| block(n, LedgerVersion::Ledger8))
-		.chain((l8..l8 + l9).map(|n| block(n, LedgerVersion::Ledger9)))
+		.chain((l8..l8 + l9).map(|n| block(n, LedgerVersion::Ledger10)))
 		.collect();
 	let mut source = SourceTransactions::new(blocks, "undeployed");
 	assign_block_numbers(&mut source);
@@ -296,7 +296,7 @@ async fn ledger8_chain_cache_and_restore() {
 
 /// A ledger-8 cache is discarded once the chain has crossed to ledger 9.
 #[tokio::test]
-async fn ledger8_cache_is_discarded_once_chain_crosses_to_ledger9() {
+async fn ledger8_cache_is_discarded_once_chain_crosses_to_ledger10() {
 	let tmp = tempfile::TempDir::new().unwrap();
 	let backend = FileBackend::new(tmp.path());
 
@@ -310,11 +310,11 @@ async fn ledger8_cache_is_discarded_once_chain_crosses_to_ledger9() {
 	let chain_id = crossed.chain_id().unwrap();
 	for seeds in [vec![wallet_seed(0x01), wallet_seed(0x02)], vec![wallet_seed(0x01)]] {
 		let raw = build_fork_aware_context_raw(&crossed, &seeds)
-			.into_ledger9()
+			.into_ledger10()
 			.expect("raw: ledger 9");
 		let cached = build_fork_aware_context_cached(&seeds, &crossed, Some(&backend), 0)
 			.await
-			.into_ledger9()
+			.into_ledger10()
 			.expect("cached: ledger 9");
 		assert_contexts_equal("crossed chain", &cached, &raw, &seeds);
 		verify_cache_state(&backend, chain_id, crossed.blocks.len(), seeds).await;
@@ -331,7 +331,7 @@ async fn ecdsa_wallet_across_the_fork_cache_and_restore() {
 	let chain_id = source.chain_id().unwrap();
 
 	let raw = build_fork_aware_context_raw_with_schemes(&source, &seeds, &schemes)
-		.into_ledger9()
+		.into_ledger10()
 		.expect("raw: ledger 9");
 
 	let tmp = tempfile::TempDir::new().unwrap();
@@ -339,7 +339,7 @@ async fn ecdsa_wallet_across_the_fork_cache_and_restore() {
 	let cold =
 		build_fork_aware_context_cached_with_schemes(&seeds, &source, Some(&backend), &schemes, 0)
 			.await
-			.into_ledger9()
+			.into_ledger10()
 			.expect("cold: ledger 9");
 	assert_contexts_equal("ecdsa cold", &cold, &raw, &seeds);
 	let cached_keys: Vec<H256> = seeds
@@ -352,7 +352,7 @@ async fn ecdsa_wallet_across_the_fork_cache_and_restore() {
 	let warm =
 		build_fork_aware_context_cached_with_schemes(&seeds, &source, Some(&backend), &schemes, 0)
 			.await
-			.into_ledger9()
+			.into_ledger10()
 			.expect("warm: ledger 9");
 	assert_contexts_equal("ecdsa warm restore", &warm, &raw, &seeds);
 
@@ -364,7 +364,7 @@ async fn ecdsa_wallet_across_the_fork_cache_and_restore() {
 	let mixed =
 		build_fork_aware_context_cached_with_schemes(&seeds, &source, Some(&backend2), &schemes, 0)
 			.await
-			.into_ledger9()
+			.into_ledger10()
 			.expect("mixed: ledger 9");
 	assert_contexts_equal("ecdsa mixed cache", &mixed, &raw, &seeds);
 
@@ -374,7 +374,7 @@ async fn ecdsa_wallet_across_the_fork_cache_and_restore() {
 	let chunked =
 		build_fork_aware_context_cached_with_schemes(&seeds, &source, Some(&backend3), &schemes, 2)
 			.await
-			.into_ledger9()
+			.into_ledger10()
 			.expect("chunked: ledger 9");
 	assert_contexts_equal("ecdsa chunked", &chunked, &raw, &seeds);
 }
