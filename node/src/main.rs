@@ -22,6 +22,17 @@ use midnight_node::command;
 #[global_allocator]
 static ALLOC: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+// Dev, test and clippy builds unify the toolkit's `test-utils` in, so this only fires
+// for builds that set `MIDNIGHT_PRODUCTION_BUILD=1` (see build.rs).
+#[cfg(production_build)]
+const _: () = assert!(
+	!midnight_node_ledger_helpers::TEST_UTILS_ENABLED,
+	"midnight-node-ledger-helpers/test-utils is on in a production build: some crate in this \
+	 build enables it (feature unification). Build the node on its own with \
+	 `cargo build -p midnight-node`, or find the culprit with \
+	 `cargo tree -e features -i midnight-node-ledger-helpers` plus this build's -p/--workspace flags.",
+);
+
 fn main() -> sc_cli::Result<()> {
 	// Both `ring` (via sqlx) and `aws-lc-rs` (via reqwest) are compiled in, so rustls can't
 	// auto-select a default provider and panics the first time one is needed (e.g. an outbound

@@ -17,4 +17,11 @@ fn main() {
 	generate_cargo_keys();
 
 	rerun_if_git_head_changed();
+
+	// Release images set this to turn on compile-time guards against test code (main.rs).
+	println!("cargo::rustc-check-cfg=cfg(production_build)");
+	println!("cargo::rerun-if-env-changed=MIDNIGHT_PRODUCTION_BUILD");
+	if std::env::var("MIDNIGHT_PRODUCTION_BUILD").as_deref() == Ok("1") {
+		println!("cargo::rustc-cfg=production_build");
+	}
 }

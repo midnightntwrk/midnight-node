@@ -18,21 +18,21 @@ midnight-serialize = { workspace = true }
 transient-crypto = { workspace = true }
 zkir = { workspace = true }
 anyhow = { workspace = true }
-reqwest = { workspace = true }
+reqwest = { workspace = true, optional = true }
 
 mn-ledger-8 = { workspace = true, features = ["proving"] }
 onchain-runtime-ledger-8 = { workspace = true }
 ledger-storage-ledger-8 = { workspace = true }
 zswap-ledger-8 = { workspace = true }
 
-mn-ledger-9 = { workspace = true, features = ["proving", "test-utilities"] }
+mn-ledger-9 = { workspace = true, features = ["proving"] }
 onchain-runtime-ledger-9 = { workspace = true }
 ledger-storage-ledger-9 = { workspace = true }
 zswap-ledger-9 = { workspace = true }
 coin-structure-ledger-9 = { workspace = true }
 transient-crypto-ledger-9 = { workspace = true }
 
-mn-ledger-10 = { workspace = true, features = ["proving", "test-utilities"] }
+mn-ledger-10 = { workspace = true, features = ["proving"] }
 onchain-runtime-ledger-10 = { workspace = true }
 ledger-storage-ledger-10 = { workspace = true }
 zswap-ledger-10 = { workspace = true }
@@ -62,7 +62,10 @@ serde_json.workspace = true
 
 [features]
 default = []
-fixed-point-custom-serde = ["mn-ledger-8/fixed-point-custom-serde", "mn-ledger-9/fixed-point-custom-serde", "mn-ledger-10/fixed-point-custom-serde"]
+# Ledger test utilities (test vectors, proof-server client, static key resolver).
+# Test and tooling crates only: never enable from a node or runtime dependency.
+test-utils = ["dep:reqwest", "mn-ledger-9/test-utilities", "mn-ledger-10/test-utilities"]
+fixed-point-custom-serde =["mn-ledger-8/fixed-point-custom-serde", "mn-ledger-9/fixed-point-custom-serde", "mn-ledger-10/fixed-point-custom-serde"]
 
 [lints]
 workspace = true

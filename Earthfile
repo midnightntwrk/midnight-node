@@ -207,7 +207,8 @@ build-node-only:
     # The runtime's fork-transition feature must never be released; feature
     # unification could turn it on from any crate in the build.
     RUN ./scripts/assert-no-fork-transition.sh features -p midnight-node
-    RUN --secret NODE_GIT_TOKEN with-git-creds cargo auditable build -p midnight-node --locked --release
+    # MIDNIGHT_PRODUCTION_BUILD=1 arms the compile-time no-test-utils assert (node/build.rs).
+    RUN --secret NODE_GIT_TOKEN MIDNIGHT_PRODUCTION_BUILD=1 with-git-creds cargo auditable build -p midnight-node --locked --release
 
     # cp (not mv) so the linked binary stays in the persistent /target cache (see +build).
     RUN mkdir -p /artifacts-$NATIVEARCH \
@@ -1438,22 +1439,30 @@ build:
 
     # The runtime's fork-transition feature must never be released; feature
     # unification could turn it on from any crate in the build.
-    RUN ./scripts/assert-no-fork-transition.sh features --workspace
+    RUN ./scripts/assert-no-fork-transition.sh features -p midnight-node
 
-    # Default build (no hardfork)
+    # The node builds on its own: a --workspace build unifies the toolkit's features
+    # (ledger test-utilities) into it. MIDNIGHT_PRODUCTION_BUILD=1 arms the
+    # compile-time assert in node/src/main.rs. Default build (no hardfork).
     RUN --secret NODE_GIT_TOKEN \
-        with-git-creds cargo auditable build --workspace --locked --release
+        MIDNIGHT_PRODUCTION_BUILD=1 with-git-creds cargo auditable build -p midnight-node --locked --release
 
     RUN ./scripts/assert-no-fork-transition.sh wasm /target/release/wbuild/midnight-node-runtime/*.wasm
 
     # cp (not mv) so the linked binaries stay in the /target cache when it is mounted
     # (local, CI=false); otherwise cargo would re-link every binary on the next run even
-    # when its inputs are unchanged.
+    # when its inputs are unchanged. Node and wasm are copied before the tools build so
+    # nothing from it can overwrite them.
     RUN mkdir -p /artifacts-$NATIVEARCH/midnight-node-runtime/ \
         && cp /target/release/midnight-node /artifacts-$NATIVEARCH \
-        && cp /target/release/midnight-node-toolkit /artifacts-$NATIVEARCH \
-        && cp /target/release/aiken-deployer /artifacts-$NATIVEARCH \
         && cp /target/release/wbuild/midnight-node-runtime/*.wasm /artifacts-$NATIVEARCH/midnight-node-runtime/
+
+    # Tools are a separate build, free to enable test-utils.
+    RUN --secret NODE_GIT_TOKEN \
+        with-git-creds cargo auditable build -p midnight-node-toolkit -p aiken-deployer --locked --release
+
+    RUN cp /target/release/midnight-node-toolkit /artifacts-$NATIVEARCH \
+        && cp /target/release/aiken-deployer /artifacts-$NATIVEARCH
 
     # Private clones strip so a patched release cannot be bindiffed to locate an embargoed fix.
     # Post-build rather than profile.release.strip, so wasm-builder cannot inherit it.

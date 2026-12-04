@@ -9,7 +9,8 @@ license-file.workspace = true
 hex.workspace = true
 sha2.workspace = true
 
-midnight-node-ledger-helpers = { workspace = true }
+# Its intent/proving modules use the helpers' test-utils items (PUBLIC_PARAMS), so it always enables them.
+midnight-node-ledger-helpers = { workspace = true, features = ["test-utils"] }
 
 base-crypto = { workspace = true }
 midnight-serialize = { workspace = true }

@@ -15,6 +15,10 @@ mod utils;
 
 pub use utils::find_dependency_version;
 
+/// Whether the `test-utils` feature is on. Feature unification means any crate in the
+/// build can turn it on, so production builds assert on this (see `node/src/main.rs`).
+pub const TEST_UTILS_ENABLED: bool = cfg!(feature = "test-utils");
+
 pub mod ledger_10;
 pub mod ledger_8;
 pub mod ledger_9;
