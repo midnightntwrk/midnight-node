@@ -333,10 +333,10 @@ jobs:
       attestations: write
     name: SBOM/Scan Node
     needs: [run]
-    # Scans the image pushed to GHCR, which fork PRs don't have.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/sbom-scan-image.yml
     with:
+      # Fork PRs cannot push to GHCR, so they scan the image the build job saved.
+      images-artifact: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'fork-images-amd64' || '' }}
       image: ${{ needs.run.outputs.node_image }}:${{ needs.run.outputs.node_image_tag }}
       sbom-artifact-name: sbom-midnight-node-ci
       skip-attestation: true
@@ -353,10 +353,10 @@ jobs:
       attestations: write
     name: SBOM/Scan Toolkit
     needs: [run]
-    # Scans the image pushed to GHCR, which fork PRs don't have.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     uses: ./.github/workflows/sbom-scan-image.yml
     with:
+      # Fork PRs cannot push to GHCR, so they scan the image the build job saved.
+      images-artifact: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'fork-images-amd64' || '' }}
       image: ${{ needs.run.outputs.toolkit_image }}:${{ needs.run.outputs.toolkit_image_tag }}
       sbom-artifact-name: sbom-midnight-node-toolkit-ci
       skip-attestation: true
