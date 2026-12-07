@@ -151,7 +151,7 @@ pub fn check_threads(
 
 					let cold = TxValidationCache::new(TX_VALIDATION_CACHE_CAPACITY);
 					let cold_result = run::<DefaultDB>(tree, step, &mut exts, &cold);
-					prop_assert_eq!(&warm_result, &cold_result, "{:?}", step);
+					properties::same_result(step, &warm_result, &cold_result)?;
 					(tx, key)
 				},
 				Action::Evict { tx, runtime_version } => {
@@ -173,7 +173,9 @@ pub fn check_threads(
 				},
 				Action::Again { .. } => unreachable!("only `history` repeats calls"),
 			};
-			properties::receipt_is_true(tree, tx, peek(&warm, &key), &synthetic)?;
+			if let Some(receipt) = peek(&warm, &key) {
+				properties::receipt_is_true(tree, tx, &receipt, &synthetic)?;
+			}
 		}
 		Ok(seen)
 	};
@@ -184,8 +186,8 @@ pub fn check_threads(
 		loop {
 			let last = done.load(SeqCst);
 			for (key, receipt) in warm.0.iter() {
-				let receipt = Some((receipt.state_key, receipt.tblock));
-				properties::receipt_is_true(tree, tx_of[&key.tx_hash], receipt, &synthetic)?;
+				let receipt = (receipt.state_key, receipt.tblock);
+				properties::receipt_is_true(tree, tx_of[&key.tx_hash], &receipt, &synthetic)?;
 			}
 			passes += 1;
 			if last {

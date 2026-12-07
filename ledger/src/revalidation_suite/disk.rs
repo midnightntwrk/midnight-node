@@ -287,9 +287,10 @@ pub fn check_disk_parity(
 			let (tx, ..) = target(tree, step);
 			let call = model::ModelCall::new(tree, step);
 			let before = peek(&warm, &cache_key(tree, tx, step.runtime_version));
-			let (row, outcome) = model::outcome(before.as_ref(), true, &call);
+			let (row, outcome) =
+				properties::outcome_table(before.as_ref(), true, &call.state_key, call.tblock);
 			let hit = call.reaches_cache && outcome != TxValidationCacheOutcome::CacheMiss;
-			(hit, hit && row == model::OutcomeRow::OtherStateLoadable)
+			(hit, hit && row == properties::OutcomeRow::OtherStateLoadable)
 		});
 
 		let warm_result = run::<WarmDb>(tree, step, &mut exts, &warm);
