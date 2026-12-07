@@ -40,6 +40,7 @@ echo "Reserve: $RESERVE_ADDR   ICS: $ICS_ADDR"
 echo "Release: c * $FACTOR_N / $FACTOR_D every $INTERVAL_MS ms from $ANCHOR_MS; initial $INITIAL_STAR"
 
 STATE_IN= STATE_LOVELACE= STATE_DATUM= NIGHT_IN= NIGHT_LOVELACE= NIGHT_STAR= MAIN_REF=
+NIGHT_IN_DATUM=()
 # Reads the two-stage main UTxO, the Reserve state UTxO and the Reserve NIGHT UTxO.
 read_reserve() {
   local two_stage reserve
@@ -67,6 +68,13 @@ read_reserve() {
   NIGHT_LOVELACE=$(jq -r --arg r "$NIGHT_IN" '.[$r].value.lovelace' <<< "$reserve")
   NIGHT_STAR=$(jq -r --arg r "$NIGHT_IN" --arg p "$CNIGHT_POLICY" --arg n "$CNIGHT_NAME_HEX" \
     '.[$r].value[$p][$n]' <<< "$reserve")
+  # The minted NIGHT UTxO has an inline datum; the NIGHT output of a release has none (Reserve
+  # MIP, rule 5), and a Plutus V3 script spends it without one.
+  if [ "$(jq -r --arg r "$NIGHT_IN" '.[$r].inlineDatum != null' <<< "$reserve")" = true ]; then
+    NIGHT_IN_DATUM=(--tx-in-inline-datum-present)
+  else
+    NIGHT_IN_DATUM=()
+  fi
 }
 
 # A ReserveRewardState datum: curve_remaining_star, cumulative_released_star,
@@ -154,7 +162,7 @@ release() {
     --tx-in "$STATE_IN" \
     --tx-in-script-file "$FOREVER_PLUTUS" --tx-in-inline-datum-present --tx-in-redeemer-file "$UNIT" \
     --tx-in "$NIGHT_IN" \
-    --tx-in-script-file "$FOREVER_PLUTUS" --tx-in-inline-datum-present --tx-in-redeemer-file "$UNIT" \
+    --tx-in-script-file "$FOREVER_PLUTUS" "${NIGHT_IN_DATUM[@]}" --tx-in-redeemer-file "$UNIT" \
     --tx-in "$TX_IN" \
     --tx-in-collateral "$COLLATERAL" \
     --read-only-tx-in-reference "$MAIN_REF" \
@@ -163,7 +171,6 @@ release() {
     --tx-out "$ICS_ADDR+2000000 + $delta $CNIGHT_UNIT" \
     --tx-out-inline-datum-file "$UNIT" \
     --tx-out "$night_value" \
-    --tx-out-inline-datum-file "$UNIT" \
     --tx-out "$RESERVE_ADDR+$(at_least_2_ada "$STATE_LOVELACE") + 1 $FOREVER_HASH" \
     --tx-out-inline-datum-file "$WORK/state-next.json" \
     --invalid-before "$lower" \
@@ -174,7 +181,33 @@ release() {
   && wait_spent "$STATE_IN"
 }
 
+# Each release pays its fee from the wallet's largest ADA-only UTxO and returns the change to it,
+# so that UTxO shrinks by a fee a minute. The wallet's ADA sits mostly in the UTxO holding the
+# faucet's cNIGHT, which pure_ada_utxos leaves alone: split some off when it runs low.
+KEEPER_FUNDS_LOVELACE=5000000000 # 5,000 ADA, days of releases
+KEEPER_LOW_LOVELACE=100000000
+ensure_funds() {
+  local wallet largest richest
+  wallet=$(utxos_at "$WALLET_ADDR")
+  largest=$(jq '[.[] | select((.value | length) == 1 and .inlineDatum == null and .datumhash == null)
+    | .value.lovelace] | max // 0' <<< "$wallet")
+  [ "$largest" -ge "$KEEPER_LOW_LOVELACE" ] && return 0
+  richest=$(jq -r '[to_entries[] | select(.value.inlineDatum == null and .value.datumhash == null)]
+    | max_by(.value.value.lovelace) | .key' <<< "$wallet")
+  echo "--- Splitting $KEEPER_FUNDS_LOVELACE lovelace for release fees off $richest ---"
+  cardano-cli latest transaction build \
+    --testnet-magic "$NETWORK_MAGIC" \
+    --tx-in "$richest" \
+    --tx-out "$WALLET_ADDR+$KEEPER_FUNDS_LOVELACE" \
+    --tx-out "$WALLET_ADDR+20000000" \
+    --change-address "$WALLET_ADDR" \
+    --out-file "$WORK/funds.raw" \
+  && sign_and_submit "$WORK/funds.raw" \
+  && wait_spent "$richest"
+}
+
 while true; do
+  ensure_funds || { echo "  Splitting funds failed; retrying..."; sleep 6; continue; }
   read_reserve
   if [ "$(jq -r '.fields | length' <<< "$STATE_DATUM")" != 4 ]; then
     init || { echo "  Init failed; retrying..."; sleep 6; }
