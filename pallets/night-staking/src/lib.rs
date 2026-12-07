@@ -18,8 +18,17 @@
 //! Implemented against the NIGHT Staking on Cardano MIP at
 //! <https://github.com/midnightntwrk/midnight-improvement-proposals/blob/774a0503298c2c89be1a1accdf061f50d090abe7/mips/mip-xxxx-night-staking-on-cardano.md>.
 //! Rule numbers refer to that revision. Rule 11 places lock reading in
-//! `pallet_cnight_observation`; it is a pallet of its own until the two are merged, and
-//! until then locked cNIGHT is not yet excluded from DUST generation (rule 15).
+//! `pallet_cnight_observation`; it is a pallet of its own until the two are merged.
+//!
+//! ## Locked cNIGHT generates no DUST
+//!
+//! Rule 15 excludes from DUST generation every cNIGHT UTXO whose payment credential is the
+//! `night_staking` script, whatever its stake credential. Nothing on Midnight filters on that
+//! script: the exclusion rests on the Cardano contract. `night_staking` refuses a lock output
+//! with a stake credential (rule 2, Output), so every lock sits at the script's enterprise
+//! address, and the cNIGHT observation, which reads cNIGHT only at base addresses (it maps a
+//! holder by its stake credential), never sees a lock. A version of the contract that allowed
+//! a stake credential on a lock would need that filter in the observation's data source.
 //!
 //! ## Storage: one entry per lock, no copies
 //!
