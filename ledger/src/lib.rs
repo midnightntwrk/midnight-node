@@ -50,6 +50,10 @@ pub use ledger_10 as latest;
 /// example after Tokio/node shutdown completes) to ensure DB-backed storage is
 /// released deterministically.
 pub fn drop_all_default_storage() {
+	// Cached transactions hold storage nodes, and dropping those needs the default storage.
+	ledger_8::clear_tx_validation_caches();
+	ledger_9::clear_tx_validation_caches();
+	ledger_10::clear_tx_validation_caches();
 	ledger_8::storage::drop_default_storage_if_exists();
 	ledger_9::storage::drop_default_storage_if_exists();
 	ledger_10::storage::drop_default_storage_if_exists();

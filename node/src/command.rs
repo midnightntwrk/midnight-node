@@ -368,16 +368,7 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 		log::info!("BEEFY pubkey: {}", keypair.public())
 	}
 
-	// Hold the database backend handle outside the tokio runtime so we can
-	// explicitly drop it after all async tasks have finished.  Without this,
-	// the backend's Arc may be leaked inside aborted tokio tasks during
-	// shutdown, preventing parity-db's Drop impl (which drains the WAL
-	// pipeline) from ever running.  The result is silent chain-state
-	// truncation on the next startup — see the PR description for details.
-	let backend_handle: std::sync::Arc<
-		std::sync::Mutex<Option<std::sync::Arc<service::FullBackend>>>,
-	> = std::sync::Arc::new(std::sync::Mutex::new(None));
-	let backend_handle_inner = backend_handle.clone();
+	let db_path = runner.config().database.path().map(std::path::Path::to_path_buf);
 
 	let run_result = runner.run_node_until_exit(|config| async move {
 		let epoch_config: MainchainEpochConfig = cfg.midnight_cfg.clone().into();
@@ -415,7 +406,7 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 			});
 
 		//For litep2p use `sc_network::Litep2pNetworkBackend<_, _>``
-		let (task_manager, backend) = service::new_full::<sc_network::NetworkWorker<_, _>>(
+		let task_manager = service::new_full::<sc_network::NetworkWorker<_, _>>(
 			config,
 			epoch_config,
 			midnight_cfg,
@@ -441,21 +432,66 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 			}
 		}
 
-		// Stash the backend handle so it outlives the tokio runtime.
-		*backend_handle_inner.lock().expect("backend mutex poisoned") = Some(backend);
-
 		Ok(task_manager)
 	});
-
-	// Explicitly flush and release the chain-state database.
-	// This ensures parity-db's Drop impl runs (joining its background I/O
-	// threads and draining the WAL) even if async tasks leaked Arc clones.
-	drop(backend_handle.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
 
 	// Explicitly release global ledger storage on shutdown.
 	midnight_node_ledger::drop_all_default_storage();
 
+	if let Some(db_path) = db_path {
+		wait_for_db_close(&db_path, std::time::Instant::now() + DB_CLOSE_TIMEOUT);
+	}
+
 	run_result
+}
+
+const DB_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const DB_CLOSE_REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Blocks until parity-db at `db_path` has finished closing, or `deadline` passes.
+///
+/// The last reference to the database can be dropped on another thread after
+/// `run_node_until_exit` returns: the RPC server shuts its dedicated runtime down with
+/// `shutdown_background`, and its tasks hold the client. If the process exits while that
+/// `Drop` is still flushing queued commits, they are lost. parity-db releases its `flock` on
+/// the lock file only once the flush is done, and a second `flock` on the same file conflicts
+/// even within one process, so acquiring it means the database is closed. On filesystems that
+/// emulate `flock` with POSIX locks (e.g. NFS) the lock is granted at once and this does not wait.
+fn wait_for_db_close(db_path: &std::path::Path, deadline: std::time::Instant) {
+	let lock_file = match std::fs::File::open(db_path.join("lock")) {
+		Ok(file) => file,
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+		Err(e) => {
+			log::warn!("Cannot check whether database at {} is closed: {e}", db_path.display());
+			return;
+		},
+	};
+	let started = std::time::Instant::now();
+	let mut reported = false;
+	loop {
+		match lock_file.try_lock() {
+			Ok(()) => return,
+			Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+				if !reported && started.elapsed() >= DB_CLOSE_REPORT_AFTER {
+					log::info!("Waiting for database at {} to close", db_path.display());
+					reported = true;
+				}
+				std::thread::sleep(std::time::Duration::from_millis(10));
+			},
+			Err(std::fs::TryLockError::WouldBlock) => {
+				log::warn!(
+					"Database at {} still open after {:?}; exiting without waiting for it to close",
+					db_path.display(),
+					started.elapsed()
+				);
+				return;
+			},
+			Err(std::fs::TryLockError::Error(e)) => {
+				log::warn!("Cannot check whether database at {} is closed: {e}", db_path.display());
+				return;
+			},
+		}
+	}
 }
 
 /// Returns the CFG_PRESET from environment, defaulting to "dev"
@@ -1741,5 +1777,60 @@ mod tests {
 		let err = verify_genesis_consistency(&a, &b).unwrap_err();
 		let msg = err.to_string();
 		assert!(msg.contains("mismatch"), "expected 'mismatch' in error: {msg}",);
+	}
+
+	fn open_test_db(path: &std::path::Path) -> parity_db::Db {
+		parity_db::Db::open_or_create(&parity_db::Options::with_columns(path, 1)).unwrap()
+	}
+
+	#[test]
+	fn wait_for_db_close_waits_for_a_drop_on_another_thread() {
+		let dir = tempfile::tempdir().unwrap();
+		let db = open_test_db(dir.path());
+		let dropping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+		let start = std::time::Instant::now();
+		let dropper = std::thread::spawn({
+			let dropping = dropping.clone();
+			move || {
+				std::thread::sleep(std::time::Duration::from_millis(200));
+				dropping.store(true, std::sync::atomic::Ordering::SeqCst);
+				drop(db);
+			}
+		});
+
+		wait_for_db_close(dir.path(), start + std::time::Duration::from_secs(10));
+
+		assert!(start.elapsed() >= std::time::Duration::from_millis(200));
+		assert!(
+			dropping.load(std::sync::atomic::Ordering::SeqCst),
+			"returned before the drop began"
+		);
+		dropper.join().unwrap();
+		// Reopening succeeds only if the lock was released.
+		drop(open_test_db(dir.path()));
+	}
+
+	#[test]
+	fn wait_for_db_close_gives_up_at_the_deadline() {
+		let dir = tempfile::tempdir().unwrap();
+		let db = open_test_db(dir.path());
+		let start = std::time::Instant::now();
+
+		wait_for_db_close(dir.path(), start + std::time::Duration::from_millis(200));
+
+		let elapsed = start.elapsed();
+		assert!(elapsed >= std::time::Duration::from_millis(200));
+		assert!(elapsed < std::time::Duration::from_secs(5));
+		drop(db);
+	}
+
+	#[test]
+	fn wait_for_db_close_returns_at_once_without_a_database() {
+		let dir = tempfile::tempdir().unwrap();
+		let start = std::time::Instant::now();
+
+		wait_for_db_close(dir.path(), start + std::time::Duration::from_secs(10));
+
+		assert!(start.elapsed() < std::time::Duration::from_secs(1));
 	}
 }

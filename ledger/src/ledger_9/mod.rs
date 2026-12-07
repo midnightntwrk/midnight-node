@@ -210,6 +210,23 @@ lazy_static! {
 			.build();
 }
 
+/// Empties the transaction validation caches, and drops what they held.
+///
+/// A cached `VerifiedTransaction` holds the ledger storage arena, so the ledger database cannot
+/// close while it is cached.
+#[cfg(feature = "std")]
+pub fn clear_tx_validation_caches() {
+	use moka::sync::ConcurrentCacheExt;
+	for (key, _) in STRICT_TX_VALIDATION_CACHE.iter() {
+		STRICT_TX_VALIDATION_CACHE.invalidate(&key);
+	}
+	for (key, _) in SOFT_TX_VALIDATION_CACHE.iter() {
+		SOFT_TX_VALIDATION_CACHE.invalidate(&key);
+	}
+	STRICT_TX_VALIDATION_CACHE.sync();
+	SOFT_TX_VALIDATION_CACHE.sync();
+}
+
 #[cfg(feature = "std")]
 pub struct Bridge<S: SignatureKind<D>, D: DB> {
 	_phantom: core::marker::PhantomData<(S, D)>,
@@ -1814,21 +1831,10 @@ fn scale_normalized_cost(normalized: &LedgerNormalizedCost, max_weight: u64) -> 
 pub mod suite {
 	use super::*;
 	use crate::suite_storage::SuiteDb;
-	use moka::sync::ConcurrentCacheExt;
 
 	pub use ledger_storage_ledger_9 as arena_storage;
 
-	/// Empties the transaction validation caches, and drops what they held.
-	pub fn clear_tx_validation_caches() {
-		for (key, _) in STRICT_TX_VALIDATION_CACHE.iter() {
-			STRICT_TX_VALIDATION_CACHE.invalidate(&key);
-		}
-		for (key, _) in SOFT_TX_VALIDATION_CACHE.iter() {
-			SOFT_TX_VALIDATION_CACHE.invalidate(&key);
-		}
-		STRICT_TX_VALIDATION_CACHE.sync();
-		SOFT_TX_VALIDATION_CACHE.sync();
-	}
+	pub use super::clear_tx_validation_caches;
 
 	type Suite = Sp<Ledger<SuiteDb>, SuiteDb>;
 	type Hasher = <SuiteDb as DB>::Hasher;
