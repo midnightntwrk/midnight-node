@@ -1658,7 +1658,10 @@ impl_runtime_apis! {
 			C2MBridge::unassigned_released()
 		}
 
-		fn reserve_releases(from: u32, max: u32) -> Vec<pallet_c2m_bridge::ReserveReleaseObservation> {
+		fn reserve_releases(
+			from: u32,
+			max: u32,
+		) -> Vec<pallet_c2m_bridge::VersionedReserveReleaseObservation> {
 			C2MBridge::reserve_releases(from, max)
 		}
 

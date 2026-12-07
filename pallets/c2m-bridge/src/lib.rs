@@ -40,40 +40,49 @@ pub const MAX_APPROVALS_PER_BATCH: u32 = 32;
 /// Hash of a Midnight ledger transaction, returned by the system transaction executor.
 pub type MidnightTxHash = [u8; 32];
 
-/// One Cardano Reserve release, as the bridge mirrored it on Midnight with `DistributeReserve`.
+/// One Cardano Reserve release, as the bridge mirrored it on Midnight with `DistributeReserve`:
+/// the Reserve MIP's `ReserveReleaseObservationV1`, whose fields, order and SCALE encoding it
+/// matches. It is stored and returned as [`VersionedReserveReleaseObservation`], which adds the
+/// leading version tag.
 ///
-/// The Reserve MIP's `ReserveReleaseObservationV1`, as the transaction stated it. The fields read
-/// from the Reserve state are `None` when the transaction had no such state.
 /// The bridge mirrors a release only if it continues the previous one and its amount is what the
 /// Reserve's schedule draws from the state before it ([`ReleaseSchedule`]).
 /// TODO: classify the transaction positively: the Reserve validator, the NIGHT asset and the
 /// destination.
-///
-/// Amounts are `u128` as the MIP's record has them; `u64` would hold any sum, since all NIGHT
-/// is 2.4 × 10^16 STAR.
 #[cfg(feature = "decentralization")]
 #[derive(
 	Clone, Debug, Decode, Encode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen, PartialEq, Eq,
 )]
-pub struct ReserveReleaseObservation {
+pub struct ReserveReleaseObservationV1 {
 	/// The Cardano transaction that released it.
 	pub cardano_transaction_id: sidechain_domain::McTxHash,
-	/// The Reserve state UTXO it spent.
-	pub reserve_input_reference: Option<sidechain_domain::UtxoId>,
-	/// POSIX time in milliseconds at which the released interval starts.
-	pub interval_start_ms: Option<u64>,
+	/// POSIX time in milliseconds at which the released interval starts: the
+	/// `next_interval_start_ms` of the Reserve state before the release.
+	pub interval_start_ms: u64,
 	/// NIGHT released, in STAR.
 	pub release_delta_star: u128,
-	/// NIGHT released by this and every earlier release, in STAR: `L` after it.
+	/// NIGHT the Reserve has released by this release, in STAR, as its state after it says.
 	pub cumulative_released_star: u128,
-	/// NIGHT the release curve has not released after it, in STAR.
-	pub curve_remaining_star: Option<u128>,
+	/// NIGHT the release curve has left after it, in STAR, as its state after it says.
+	pub curve_remaining_star: u128,
 	/// The Cardano block that holds the transaction.
 	pub cardano_block_hash: sidechain_domain::McBlockHash,
 	/// Number of that Cardano block.
 	pub cardano_block_number: u64,
 	/// The Midnight block that applied it.
 	pub observed_at_midnight_block: u64,
+}
+
+/// A Reserve release observation with its version tag, the leading byte of its encoding. A record
+/// of an unknown version does not decode.
+#[cfg(feature = "decentralization")]
+#[derive(
+	Clone, Debug, Decode, Encode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen, PartialEq, Eq,
+)]
+pub enum VersionedReserveReleaseObservation {
+	/// Version 1.
+	#[codec(index = 1)]
+	V1(ReserveReleaseObservationV1),
 }
 
 /// The Cardano Reserve's release schedule, the constants of its `reserve_logic_v2`
@@ -292,7 +301,7 @@ pub mod pallet {
 	#[cfg(feature = "decentralization")]
 	#[pallet::storage]
 	pub type ReserveReleases<T: Config> =
-		StorageMap<_, Twox64Concat, u32, ReserveReleaseObservation, OptionQuery>;
+		StorageMap<_, Twox64Concat, u32, VersionedReserveReleaseObservation, OptionQuery>;
 
 	/// Number of [`ReserveReleases`].
 	#[cfg(feature = "decentralization")]
@@ -437,6 +446,10 @@ pub mod pallet {
 			T::GovernanceOrigin::ensure_origin(origin)?;
 			let unmirrored = Self::oldest_unmirrored().ok_or(Error::<T>::NoUnmirroredRelease)?;
 			let UnmirroredRelease { cardano_transaction_id, amount, release, .. } = unmirrored;
+			ensure!(
+				release.state_before.is_some() && release.state_after.is_some(),
+				Error::<T>::ReleaseWithoutState
+			);
 			Self::mirror(cardano_transaction_id, amount, release)
 				.map_err(|_| Error::<T>::LedgerRejectedRelease)?;
 			Self::pop_unmirrored();
@@ -470,6 +483,9 @@ pub mod pallet {
 		NoUnmirroredRelease,
 		/// The ledger refused the release's `DistributeReserve`.
 		LedgerRejectedRelease,
+		/// The release has no Reserve state before and after it to record: it can only be
+		/// dropped.
+		ReleaseWithoutState,
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -503,7 +519,7 @@ pub mod pallet {
 
 		/// Up to `max` releases, in the order they were applied, from the `from`th.
 		#[cfg(feature = "decentralization")]
-		pub fn reserve_releases(from: u32, max: u32) -> Vec<ReserveReleaseObservation> {
+		pub fn reserve_releases(from: u32, max: u32) -> Vec<VersionedReserveReleaseObservation> {
 			(from..ReserveReleaseCount::<T>::get())
 				.take(max as usize)
 				.filter_map(ReserveReleases::<T>::get)
@@ -718,16 +734,39 @@ pub mod pallet {
 
 		/// Applies a release's `DistributeReserve` and records it.
 		#[cfg(feature = "decentralization")]
+		/// Only for a release with the Reserve state before and after it, which every caller
+		/// has checked: a release without them is never mirrored.
 		fn mirror(
 			mc_tx_hash: McTxHash,
 			amount: u64,
 			release: ReserveRelease,
 		) -> Result<(), TransferHandlerError> {
+			let (Some(before), Some(after)) = (&release.state_before, &release.state_after) else {
+				return Err(TransferHandlerError::Retriable);
+			};
 			Self::distribute_reserve(mc_tx_hash, amount)?;
-			if let Some(after) = &release.state_after {
-				LastReleaseState::<T>::put(after.clone());
-			}
-			Self::record_reserve_release(mc_tx_hash, amount, release);
+			CumulativeReleased::<T>::mutate(|released| {
+				*released = released.saturating_add(amount.into())
+			});
+			let index = ReserveReleaseCount::<T>::mutate(|count| {
+				let index = *count;
+				*count = count.saturating_add(1);
+				index
+			});
+			ReserveReleases::<T>::insert(
+				index,
+				VersionedReserveReleaseObservation::V1(ReserveReleaseObservationV1 {
+					cardano_transaction_id: mc_tx_hash,
+					interval_start_ms: before.next_interval_start_ms,
+					release_delta_star: amount.into(),
+					cumulative_released_star: after.cumulative_released_star,
+					curve_remaining_star: after.curve_remaining_star,
+					cardano_block_hash: release.cardano_block_hash,
+					cardano_block_number: release.cardano_block_number.into(),
+					observed_at_midnight_block: Self::block_number(),
+				}),
+			);
+			LastReleaseState::<T>::put(after.clone());
 			Ok(())
 		}
 
@@ -768,34 +807,6 @@ pub mod pallet {
 		fn block_number() -> u64 {
 			use frame_support::sp_runtime::traits::UniqueSaturatedInto;
 			frame_system::Pallet::<T>::block_number().unique_saturated_into()
-		}
-
-		/// Records a release `DistributeReserve` has applied.
-		#[cfg(feature = "decentralization")]
-		fn record_reserve_release(mc_tx_hash: McTxHash, amount: u64, release: ReserveRelease) {
-			let cumulative = CumulativeReleased::<T>::mutate(|released| {
-				*released = released.saturating_add(amount.into());
-				*released
-			});
-			let index = ReserveReleaseCount::<T>::mutate(|count| {
-				let index = *count;
-				*count = count.saturating_add(1);
-				index
-			});
-			ReserveReleases::<T>::insert(
-				index,
-				ReserveReleaseObservation {
-					cardano_transaction_id: mc_tx_hash,
-					reserve_input_reference: release.reserve_input,
-					interval_start_ms: release.state_before.map(|s| s.next_interval_start_ms),
-					release_delta_star: amount.into(),
-					cumulative_released_star: cumulative,
-					curve_remaining_star: release.state_after.map(|s| s.curve_remaining_star),
-					cardano_block_hash: release.cardano_block_hash,
-					cardano_block_number: release.cardano_block_number.into(),
-					observed_at_midnight_block: Self::block_number(),
-				},
-			);
 		}
 
 		fn handle_user_transfer(

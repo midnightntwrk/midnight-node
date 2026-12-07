@@ -701,9 +701,11 @@ fn genesis_config_approved_txs_are_hex_encoded() {
 mod reserve_releases {
 	use super::*;
 	use crate::{
-		LastReleaseState, ReserveReleaseObservation, SettlementExceedsReleased, UnmirroredRelease,
+		LastReleaseState, ReserveReleaseObservationV1, SettlementExceedsReleased,
+		UnmirroredRelease, VersionedReserveReleaseObservation,
 	};
 	use pallet_rewards::HaltReason;
+	use parity_scale_codec::{Decode, Encode};
 
 	/// A release by Cardano transaction `[byte; 32]` of `amount` between two Reserve states.
 	fn release(
@@ -746,28 +748,26 @@ mod reserve_releases {
 			assert_eq!(
 				C2MBridge::reserve_releases(0, 10),
 				vec![
-					ReserveReleaseObservation {
+					VersionedReserveReleaseObservation::V1(ReserveReleaseObservationV1 {
 						cardano_transaction_id: McTxHash([2; 32]),
-						reserve_input_reference: Some(UtxoId::new([6; 32], 0)),
-						interval_start_ms: Some(21_600_000),
+						interval_start_ms: 21_600_000,
 						release_delta_star: 200,
 						cumulative_released_star: 200,
-						curve_remaining_star: Some(800),
+						curve_remaining_star: 800,
 						cardano_block_hash: McBlockHash([7; 32]),
 						cardano_block_number: 70,
 						observed_at_midnight_block: 1,
-					},
-					ReserveReleaseObservation {
+					}),
+					VersionedReserveReleaseObservation::V1(ReserveReleaseObservationV1 {
 						cardano_transaction_id: McTxHash([10; 32]),
-						reserve_input_reference: Some(UtxoId::new([10; 32], 0)),
-						interval_start_ms: Some(43_200_000),
+						interval_start_ms: 43_200_000,
 						release_delta_star: 160,
 						cumulative_released_star: 360,
-						curve_remaining_star: Some(640),
+						curve_remaining_star: 640,
 						cardano_block_hash: McBlockHash([10; 32]),
 						cardano_block_number: 10,
 						observed_at_midnight_block: 2,
-					},
+					}),
 				]
 			);
 			assert_eq!(C2MBridge::reserve_releases(1, 10).len(), 1);
@@ -960,6 +960,59 @@ mod reserve_releases {
 			assert_ok!(C2MBridge::handle_incoming_transfer(second_release()));
 			assert_eq!(C2MBridge::unassigned_released(), 360);
 			assert_eq!(halts().len(), halted);
+		});
+	}
+
+	#[test]
+	fn the_record_has_the_mips_fields_in_order_behind_version_tag_1() {
+		new_test_ext().execute_with(|| {
+			assert_ok!(C2MBridge::handle_incoming_transfer(reserve_transfer()));
+			let record = C2MBridge::reserve_releases(0, 1).remove(0);
+			let mut expected = vec![1u8];
+			expected.extend([2u8; 32]);
+			expected.extend(21_600_000u64.to_le_bytes());
+			expected.extend(200u128.to_le_bytes());
+			expected.extend(200u128.to_le_bytes());
+			expected.extend(800u128.to_le_bytes());
+			expected.extend([7u8; 32]);
+			expected.extend(70u64.to_le_bytes());
+			expected.extend(1u64.to_le_bytes());
+			assert_eq!(record.encode(), expected);
+
+			let mut unknown = expected.clone();
+			unknown[0] = 2;
+			assert!(VersionedReserveReleaseObservation::decode(&mut &unknown[..]).is_err());
+		});
+	}
+
+	#[test]
+	fn the_record_takes_the_cumulative_release_from_the_reserve_state() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(release(3, 50, None, None), HaltReason::ReleaseWithoutState);
+			not_mirrored(reserve_transfer(), HaltReason::ReleaseAfterUnmirrored);
+			not_mirrored(second_release(), HaltReason::ReleaseAfterUnmirrored);
+			assert_ok!(C2MBridge::drop_unmirrored_release(RuntimeOrigin::root()));
+			assert_ok!(C2MBridge::drop_unmirrored_release(RuntimeOrigin::root()));
+			assert_ok!(C2MBridge::mirror_unmirrored_release(RuntimeOrigin::root()));
+
+			// Midnight mirrored 160 of the Reserve's 360.
+			assert_eq!(C2MBridge::unassigned_released(), 160);
+			let VersionedReserveReleaseObservation::V1(record) =
+				C2MBridge::reserve_releases(0, 1).remove(0);
+			assert_eq!(record.cumulative_released_star, 360);
+			assert_eq!(record.curve_remaining_star, 640);
+		});
+	}
+
+	#[test]
+	fn a_release_without_states_can_only_be_dropped() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(release(3, 50, None, None), HaltReason::ReleaseWithoutState);
+			assert_noop!(
+				C2MBridge::mirror_unmirrored_release(RuntimeOrigin::root()),
+				Error::<Test>::ReleaseWithoutState
+			);
+			assert_ok!(C2MBridge::drop_unmirrored_release(RuntimeOrigin::root()));
 		});
 	}
 

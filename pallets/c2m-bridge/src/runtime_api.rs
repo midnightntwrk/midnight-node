@@ -32,7 +32,10 @@ sp_api::decl_runtime_apis! {
 		/// Released NIGHT available to settle, in STAR: `L - S`.
 		fn unassigned_released() -> u128;
 		/// Up to `max` releases, in the order they were applied, from the `from`th.
-		fn reserve_releases(from: u32, max: u32) -> Vec<crate::ReserveReleaseObservation>;
+		fn reserve_releases(
+			from: u32,
+			max: u32,
+		) -> Vec<crate::VersionedReserveReleaseObservation>;
 		/// Releases the bridge did not mirror, oldest first: what the incident reconciliation
 		/// must mirror or drop before settlement resumes.
 		fn unmirrored_releases() -> Vec<crate::UnmirroredRelease>;
