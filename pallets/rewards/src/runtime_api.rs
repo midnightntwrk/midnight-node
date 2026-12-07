@@ -13,7 +13,7 @@
 
 //! Runtime API: block rewards, their split and their settlement.
 
-use crate::{PoolSplit, RewardParametersV1};
+use crate::{HaltRecord, PoolSplit, RewardParametersV1};
 use alloc::vec::Vec;
 use parity_scale_codec::{Decode, Encode};
 use scale_info::TypeInfo;
@@ -57,5 +57,7 @@ sp_api::decl_runtime_apis! {
 		/// The version that applies at the block's slot: the newest whose `activation_slot`
 		/// is not after it.
 		fn active_reward_parameters() -> Option<RewardParametersV1>;
+		/// The halt in force, if settlement is halted.
+		fn halt() -> Option<HaltRecord>;
 	}
 }

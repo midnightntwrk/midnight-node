@@ -24,8 +24,8 @@ use midnight_node_runtime::{
 	AccountId, Block, BridgeConfig, C2MBridgeConfig, CNightObservationCall,
 	CNightObservationConfig, CouncilConfig, CouncilMembershipConfig, CrossChainPublic,
 	FederatedAuthorityObservationConfig, MidnightCall, MidnightConfig, MidnightSystemCall,
-	RuntimeCall, RuntimeGenesisConfig, SessionCommitteeManagementConfig, SidechainConfig,
-	Signature, SystemCall, SystemParametersConfig, TechnicalCommitteeConfig,
+	ReserveReleaseSchedule, RuntimeCall, RuntimeGenesisConfig, SessionCommitteeManagementConfig,
+	SidechainConfig, Signature, SystemCall, SystemParametersConfig, TechnicalCommitteeConfig,
 	TechnicalCommitteeMembershipConfig, TimestampCall, UncheckedExtrinsic, WASM_BINARY,
 	opaque::SessionKeys,
 };
@@ -509,6 +509,13 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 							"failed to decode c2m approved_txs entry".to_string(),
 						)
 					})?,
+				reserve_release_schedule: bridge_config.reserve_release_schedule.map(|s| {
+					ReserveReleaseSchedule {
+						release_factor_n: s.release_factor_n.into(),
+						release_factor_d: s.release_factor_d.into(),
+						release_interval_ms: s.release_interval_ms,
+					}
+				}),
 				_marker: Default::default(),
 			}
 		},

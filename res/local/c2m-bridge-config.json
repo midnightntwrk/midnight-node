@@ -3,5 +3,10 @@
   "initial_data_checkpoint": "5c6d5fce0f49533bc502cf148d6f75924ec7c18a6b74714df650175704c10971",
   "approved_txs": [
     "f66e5f49d72dec617500f2ef0bba394110ee2530a7721f198d74e419cb704b7b"
-  ]
+  ],
+  "reserve_release_schedule": {
+    "release_factor_n": 159817352,
+    "release_factor_d": 1000000000000000,
+    "release_interval_ms": 60000
+  }
 }

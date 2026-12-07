@@ -177,6 +177,15 @@ impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
 	}
 }
 
+/// The Reserve releases the bridge left unmirrored: a halt is not resumed while one waits.
+pub struct UnmirroredReleases;
+
+impl pallet_rewards::OutstandingFaults for UnmirroredReleases {
+	fn outstanding() -> Option<pallet_rewards::HaltReason> {
+		crate::C2MBridge::oldest_unmirrored().map(|release| release.fault)
+	}
+}
+
 /// Released NIGHT available to settle, as `pallet-c2m-bridge` counts it.
 pub struct BridgeSettlementGate;
 

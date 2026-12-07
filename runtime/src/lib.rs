@@ -53,6 +53,7 @@ use midnight_primitives::BridgeRecipient;
 use midnight_primitives_beefy::BeefyStakes;
 use midnight_primitives_cnight_observation::CardanoCursor;
 use opaque::{CrossChainKey, SessionKeys};
+pub use pallet_c2m_bridge::ReleaseSchedule as ReserveReleaseSchedule;
 pub use pallet_cnight_observation::Call as CNightObservationCall;
 use pallet_grandpa::AuthorityId as GrandpaId;
 pub use pallet_midnight::{TransactionTypeV2, pallet::Call as MidnightCall};
@@ -1086,6 +1087,7 @@ impl pallet_rewards::Config for Runtime {
 	type InitialParameters = InitialRewardParameters;
 	type CurrentSlot = CurrentSlot;
 	type GovernanceOrigin = EnsureRoot<AccountId>;
+	type Faults = rewards::UnmirroredReleases;
 }
 
 impl pallet_system_parameters::Config for Runtime {
@@ -1203,6 +1205,8 @@ impl pallet_c2m_bridge::Config for Runtime {
 	type MinBridgeAmountProvider = MidnightMinBridgeAmount;
 	type GovernanceOrigin = EnsureRoot<Self::AccountId>;
 	type WeightInfo = weights::pallet_c2m_bridge::WeightInfo<Runtime>;
+	#[cfg(feature = "decentralization")]
+	type SettlementHalt = Rewards;
 }
 
 // Create the runtime by composing the FRAME pallets that were previously configured.
@@ -1642,6 +1646,10 @@ impl_runtime_apis! {
 		fn active_reward_parameters() -> Option<pallet_rewards::RewardParametersV1> {
 			Rewards::active_parameters()
 		}
+
+		fn halt() -> Option<pallet_rewards::HaltRecord> {
+			Rewards::halt_state()
+		}
 	}
 
 	#[cfg(feature = "decentralization")]
@@ -1652,6 +1660,10 @@ impl_runtime_apis! {
 
 		fn reserve_releases(from: u32, max: u32) -> Vec<pallet_c2m_bridge::ReserveReleaseObservation> {
 			C2MBridge::reserve_releases(from, max)
+		}
+
+		fn unmirrored_releases() -> Vec<pallet_c2m_bridge::UnmirroredRelease> {
+			C2MBridge::unmirrored_releases()
 		}
 	}
 

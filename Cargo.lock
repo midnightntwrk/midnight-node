@@ -11295,6 +11295,7 @@ dependencies = [
  "midnight-node-ledger",
  "midnight-primitives",
  "pallet-partner-chains-bridge",
+ "pallet-rewards",
  "parity-scale-codec",
  "scale-info",
  "serde_json",

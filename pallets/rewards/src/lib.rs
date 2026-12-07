@@ -61,6 +61,15 @@
 //! more than [`Config::MaxSettlementStepsPerBlock`] entries, whatever the parameters say: its
 //! weight is reserved for that many.
 //!
+//! ## Halt
+//!
+//! Settlement halts, closed, on a condition of the MIP's Halt and reconciliation, which other
+//! pallets report through [`SettlementHalt`]: while [`Halt`] holds, no block pays anything, and
+//! no new value becomes claimable. Draws, splits and snapshots go on. Only governance resumes
+//! it, with [`Pallet::resume`], naming the published reconciliation, and not while a condition
+//! is still outstanding ([`Config::Faults`]). A halt is runtime state like any other, so it
+//! rolls back with the block that set it.
+//!
 //! Settlement runs at the end of the block (see [`Pallet::settle_block`]), the draw at its start.
 //! A block's payments form one atomic chunk, identified by the epoch and the chunk's index in
 //! it. The ledger applies its credits and its treasury amount together, and if it refuses
@@ -95,9 +104,11 @@ use sp_runtime::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
 /// Most payees a block walks or pays, by default: each costs a few storage reads and writes.
 pub const DEFAULT_MAX_SETTLEMENT_STEPS_PER_BLOCK: u32 = 500;
 
+mod halt;
 pub mod migrations;
 mod parameters;
 mod runtime_api;
+pub use halt::{HaltReason, HaltRecord, OutstandingFaults, SettlementHalt};
 pub use parameters::{InvalidParameters, RewardParametersV1};
 pub use runtime_api::*;
 
@@ -562,8 +573,10 @@ pub mod pallet {
 		type InitialParameters: Get<RewardParametersV1>;
 		/// The slot of the block being executed.
 		type CurrentSlot: Get<u64>;
-		/// Who may append a parameter version: governance.
+		/// Who may append a parameter version or resume a halt: governance.
 		type GovernanceOrigin: EnsureOrigin<Self::RuntimeOrigin>;
+		/// Conditions that keep a halt in force until the reconciliation clears them.
+		type Faults: OutstandingFaults;
 	}
 
 	#[pallet::genesis_config]
@@ -608,6 +621,10 @@ pub mod pallet {
 		UpdatesPerBlockOutOfRange,
 		/// No parameter version exists yet.
 		NoParameters,
+		/// Settlement is not halted.
+		NotHalted,
+		/// A halt condition is still outstanding.
+		FaultOutstanding,
 	}
 
 	impl<T> From<InvalidParameters> for Error<T> {
@@ -658,6 +675,20 @@ pub mod pallet {
 				Error::<T>::UpdatesPerBlockOutOfRange
 			);
 			Self::store_parameters(parameters);
+			Ok(())
+		}
+
+		/// Resumes halted settlement once the incident reconciliation is published, naming it
+		/// by `reconciliation_hash`. Refused while a halt condition is still outstanding: the
+		/// state repairs the reconciliation calls for are actions of their own, taken before.
+		#[pallet::call_index(1)]
+		#[pallet::weight(T::DbWeight::get().reads_writes(3, 2))]
+		pub fn resume(origin: OriginFor<T>, reconciliation_hash: [u8; 32]) -> DispatchResult {
+			T::GovernanceOrigin::ensure_origin(origin)?;
+			ensure!(Halt::<T>::exists(), Error::<T>::NotHalted);
+			ensure!(T::Faults::outstanding().is_none(), Error::<T>::FaultOutstanding);
+			Halt::<T>::kill();
+			Self::deposit_event(Event::<T>::SettlementResumed { reconciliation_hash });
 			Ok(())
 		}
 	}
@@ -729,6 +760,25 @@ pub mod pallet {
 			/// The Cardano epoch.
 			epoch: McEpochNumber,
 		},
+		/// Settlement halted.
+		SettlementHalted {
+			/// The condition found.
+			reason: HaltReason,
+			/// The Cardano transaction it was found in, if any.
+			cardano_tx: Option<sidechain_domain::McTxHash>,
+		},
+		/// Another halt condition, found while settlement was halted already.
+		HaltConditionFound {
+			/// The condition found.
+			reason: HaltReason,
+			/// The Cardano transaction it was found in, if any.
+			cardano_tx: Option<sidechain_domain::McTxHash>,
+		},
+		/// Governance resumed settlement.
+		SettlementResumed {
+			/// The published incident reconciliation it relies on.
+			reconciliation_hash: [u8; 32],
+		},
 		/// A version of the reward parameters is stored.
 		RewardParametersSet {
 			/// Its version.
@@ -742,6 +792,10 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type RewardParameters<T: Config> =
 		StorageMap<_, Twox64Concat, u32, RewardParametersV1, OptionQuery>;
+
+	/// The halt in force, if settlement is halted.
+	#[pallet::storage]
+	pub type Halt<T: Config> = StorageValue<_, HaltRecord, OptionQuery>;
 
 	/// The newest version in [`RewardParameters`].
 	#[pallet::storage]
@@ -831,7 +885,7 @@ pub mod pallet {
 			// most `settle_block` may pay at the end of the block.
 			let steps = u64::from(T::MaxSettlementStepsPerBlock::get());
 			T::DbWeight::get().reads_writes(
-				steps.saturating_mul(4).saturating_add(16),
+				steps.saturating_mul(4).saturating_add(17),
 				steps.saturating_mul(3).saturating_add(6),
 			)
 		}
@@ -843,6 +897,11 @@ pub mod pallet {
 		/// the chunk with the block's own `tblock`. Its weight is reserved by `on_initialize`.
 		pub fn settle_block() {
 			Self::settle();
+		}
+
+		/// The halt in force, if settlement is halted.
+		pub fn halt_state() -> Option<HaltRecord> {
+			Halt::<T>::get()
 		}
 
 		/// Stores `parameters` as the newest version.
@@ -1031,6 +1090,9 @@ pub mod pallet {
 		/// Settles up to the block's budget, within one epoch; returns the steps taken and the
 		/// chunk the ledger must apply, if an epoch was being settled.
 		fn settle_pass() -> (u32, Option<RewardChunk>) {
+			if Halt::<T>::exists() {
+				return (0, None);
+			}
 			let max = Self::active_parameters()
 				.map_or(0, |p| p.max_updates_per_block.min(T::MaxSettlementStepsPerBlock::get()));
 			let mut budget = max;
@@ -1423,5 +1485,22 @@ pub mod pallet {
 			cursor.phase = Phase::Escrow { after };
 			Flow::Continue
 		}
+	}
+}
+
+impl<T: Config> SettlementHalt for Pallet<T> {
+	fn halt(reason: HaltReason, cardano_tx: Option<sidechain_domain::McTxHash>) {
+		use sp_runtime::traits::UniqueSaturatedInto;
+		if Halt::<T>::exists() {
+			Self::deposit_event(Event::<T>::HaltConditionFound { reason, cardano_tx });
+			return;
+		}
+		log::error!(target: "rewards", "Settlement halts: {reason:?} (Cardano tx {cardano_tx:?}).");
+		Halt::<T>::put(HaltRecord {
+			reason,
+			cardano_tx,
+			block: frame_system::Pallet::<T>::block_number().unique_saturated_into(),
+		});
+		Self::deposit_event(Event::<T>::SettlementHalted { reason, cardano_tx });
 	}
 }

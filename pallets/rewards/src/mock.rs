@@ -103,6 +103,8 @@ pub struct State {
 	pub author: Option<Authorship>,
 	/// The slot of the block being executed.
 	pub slot: u64,
+	/// A halt condition still outstanding.
+	pub outstanding_fault: Option<crate::HaltReason>,
 }
 
 // `L`, `S` and escrow live in storage, as the runtime's do, so a refused chunk rolls them back.
@@ -259,6 +261,15 @@ impl pallet_rewards::Config for Test {
 	type InitialParameters = InitialParameters;
 	type CurrentSlot = MockSlot;
 	type GovernanceOrigin = frame_system::EnsureRoot<u64>;
+	type Faults = MockFaults;
+}
+
+/// An outstanding halt condition, as the bridge would hold one.
+pub struct MockFaults;
+impl crate::OutstandingFaults for MockFaults {
+	fn outstanding() -> Option<crate::HaltReason> {
+		with_state(|s| s.outstanding_fault)
+	}
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {

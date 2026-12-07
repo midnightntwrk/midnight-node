@@ -160,6 +160,19 @@ pub struct C2MBridgeConfig {
 	/// faucet seeding transfer).
 	#[serde(default)]
 	pub approved_txs: Vec<String>,
+	/// The Cardano Reserve's release schedule, the constants of its `reserve_logic_v2` for this
+	/// network (`midnight-reserve-contracts/aiken.toml`). Absent, the bridge takes mainnet's,
+	/// which every network but `local` shares.
+	#[serde(default)]
+	pub reserve_release_schedule: Option<ReserveReleaseScheduleConfig>,
+}
+
+/// The Cardano Reserve's release schedule, in `c2m-bridge-config.json`.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct ReserveReleaseScheduleConfig {
+	pub release_factor_n: u64,
+	pub release_factor_d: u64,
+	pub release_interval_ms: u64,
 }
 
 impl From<MainChainScripts> for sp_session_validator_management::MainChainScripts {

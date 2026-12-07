@@ -21,6 +21,7 @@ pallet-partner-chains-bridge.workspace = true
 midnight-primitives.workspace = true
 midnight-node-ledger.workspace = true
 frame-benchmarking = { workspace = true, optional = true }
+pallet-rewards = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }
@@ -43,9 +44,11 @@ std = [
     "midnight-primitives/std",
     "midnight-node-ledger/std",
     "frame-benchmarking?/std",
+    "pallet-rewards?/std",
 ]
-# Records each Cardano Reserve release for native block rewards.
-decentralization = []
+# Records each Cardano Reserve release for native block rewards, and halts their settlement
+# on a release that does not continue the last one.
+decentralization = ["dep:pallet-rewards"]
 runtime-benchmarks = [
     "frame-benchmarking/runtime-benchmarks",
     "frame-system/runtime-benchmarks",

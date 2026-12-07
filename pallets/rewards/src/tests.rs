@@ -714,3 +714,108 @@ mod parameters {
 		});
 	}
 }
+
+mod halt {
+	use super::*;
+	use crate::{Halt, HaltReason, HaltRecord, SettlementHalt};
+	use frame_support::{assert_noop, assert_ok};
+
+	const TX: sidechain_domain::McTxHash = sidechain_domain::McTxHash([9; 32]);
+
+	#[test]
+	fn a_halt_stops_settlement_but_not_the_draws() {
+		new_test_ext().execute_with(|| {
+			snapshot();
+			release(u128::MAX / 2);
+			System::set_block_number(3);
+			Rewards::halt(HaltReason::ReleaseNotContinuous, Some(TX));
+			assert_eq!(
+				Rewards::halt_state(),
+				Some(HaltRecord {
+					reason: HaltReason::ReleaseNotContinuous,
+					cardano_tx: Some(TX),
+					block: 3
+				})
+			);
+			System::assert_last_event(
+				Event::SettlementHalted {
+					reason: HaltReason::ReleaseNotContinuous,
+					cardano_tx: Some(TX),
+				}
+				.into(),
+			);
+
+			with_state(|s| s.author = Some(Authorship { mc_epoch: e(5), pool: Some(A) }));
+			rewards_of_epoch_5();
+			for _ in 0..10 {
+				assert_eq!(block(), 0, "nothing is settled");
+			}
+			assert!(paid().is_empty());
+			assert_eq!(settled(), 0);
+			assert!(Rewards::rewards_state().cumulative_base_draw > 0, "the draws go on");
+			assert_eq!(Rewards::rewards_state().closed_epochs, vec![e(5)]);
+		});
+	}
+
+	#[test]
+	fn a_later_condition_is_recorded_without_replacing_the_first() {
+		new_test_ext().execute_with(|| {
+			System::set_block_number(1);
+			Rewards::halt(HaltReason::ReleaseWithoutState, None);
+			Rewards::halt(HaltReason::ReleaseAfterUnmirrored, Some(TX));
+			assert_eq!(
+				Halt::<Test>::get().map(|h| h.reason),
+				Some(HaltReason::ReleaseWithoutState)
+			);
+			System::assert_last_event(
+				Event::HaltConditionFound {
+					reason: HaltReason::ReleaseAfterUnmirrored,
+					cardano_tx: Some(TX),
+				}
+				.into(),
+			);
+		});
+	}
+
+	#[test]
+	fn only_governance_resumes_and_only_once_nothing_is_outstanding() {
+		new_test_ext().execute_with(|| {
+			System::set_block_number(1);
+			assert_noop!(Rewards::resume(RuntimeOrigin::root(), [1; 32]), Error::<Test>::NotHalted);
+
+			Rewards::halt(HaltReason::ReleaseNotContinuous, Some(TX));
+			with_state(|s| s.outstanding_fault = Some(HaltReason::ReleaseNotContinuous));
+			assert_noop!(
+				Rewards::resume(RuntimeOrigin::root(), [1; 32]),
+				Error::<Test>::FaultOutstanding
+			);
+			assert_noop!(
+				Rewards::resume(RuntimeOrigin::signed(1), [1; 32]),
+				sp_runtime::DispatchError::BadOrigin
+			);
+
+			with_state(|s| s.outstanding_fault = None);
+			assert_ok!(Rewards::resume(RuntimeOrigin::root(), [1; 32]));
+			assert_eq!(Rewards::halt_state(), None);
+			System::assert_last_event(
+				Event::SettlementResumed { reconciliation_hash: [1; 32] }.into(),
+			);
+		});
+	}
+
+	#[test]
+	fn after_a_resume_what_waited_is_settled() {
+		new_test_ext().execute_with(|| {
+			snapshot();
+			release(u128::MAX / 2);
+			Rewards::halt(HaltReason::ReleaseNotContinuous, None);
+			rewards_of_epoch_5();
+			block();
+			assert!(paid().is_empty());
+
+			assert_ok!(Rewards::resume(RuntimeOrigin::root(), [1; 32]));
+			run_until_settled();
+			assert_eq!(settled(), P_A + P_B + TREASURY);
+		});
+	}
+}
