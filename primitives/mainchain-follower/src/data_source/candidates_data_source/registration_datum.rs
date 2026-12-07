@@ -36,7 +36,8 @@
 //!
 //! What the validator does *not* check — `keys`, `signatures`, `crch` and
 //! `crch_signature`, which it bounds only by the size of the whole datum
-//! (MIP rule 9, `NODE_DATUM_MAX`) — is the registrant's to get right. A node whose such fields Midnight cannot read is decoded as
+//! (MIP rule 9, `NODE_DATUM_MAX`) — is the registrant's to get right. A node
+//! with such fields Midnight cannot read is decoded as
 //! [`ActiveNode::registration`] `= None`, which registers the pool as invalid.
 //! Stopping on it instead would let any one registrant stall registration
 //! processing for everyone.
@@ -282,9 +283,9 @@ fn registrant_fields(
 /// `keys` yields one entry per value: both are the runtime's to refuse, with a
 /// reason the operator can read back, rather than this decoder's.
 ///
-/// A repeated id in `signatures` makes the node malformed (MIP rule 20,
-/// Registration validity), whether or not `keys` names that id: a key with two
-/// signatures has no one proof to carry.
+/// A repeated id in `signatures` makes the node malformed (MIP rule 20),
+/// whether or not `keys` names that id: a key with two signatures has no one
+/// proof to carry.
 fn candidate_keys(keys: &PlutusMap, signatures: &PlutusMap) -> Option<CandidateKeys> {
 	let signature_ids = plutus_list(&signatures.keys());
 	if signature_ids
@@ -613,7 +614,7 @@ mod tests {
 	#[test]
 	fn what_the_contract_guarantees_of_the_pool_terms_is_an_error() {
 		// The validator checks the reward address's length and a non-negative
-		// fixed cost (rule 9, Nodes).
+		// fixed cost (MIP rule 9).
 		for (length, found) in [(31, 31), (33, 33)] {
 			assert_eq!(
 				decode_node(&with_field(9, byte_string(&vec![0; length]))),

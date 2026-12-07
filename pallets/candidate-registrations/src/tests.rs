@@ -473,7 +473,7 @@ fn a_proof_that_does_not_cover_the_key_is_rejected() {
 
 #[test]
 fn a_proof_lifted_from_another_registration_is_rejected() {
-	// R2: each key's message names the node's crch, so a proof is only good
+	// Each key's message names the node's crch, so a proof is only good
 	// in the node that carries it.
 	new_test_ext().execute_with(|| {
 		let victim = Operator::from_seed(7);
@@ -743,7 +743,7 @@ fn a_pool_may_repair_an_invalid_registration_in_place() {
 
 #[test]
 fn a_second_inactive_deposit_halts_processing() {
-	// A7: an Inactive output cannot be spent, so the transaction that would
+	// An Inactive output cannot be spent, so the transaction that would
 	// deposit a second inactive datum cannot be built.
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(24);
@@ -1305,8 +1305,7 @@ fn a_cursor_must_clear_the_batch_it_comes_with() {
 
 #[test]
 fn replaying_an_applied_deposit_cannot_reactivate_a_pool_that_stood_down() {
-	// `apply_one` matches `(_, Active)` whatever the record currently says, so
-	// a replayed Active deposit used to overwrite an Inactive record and make
+	// A replayed Active deposit would overwrite an Inactive record and make
 	// the pool a candidate again. The guard is at the inherent boundary: the
 	// observation never becomes a call.
 	new_test_ext().execute_with(|| {

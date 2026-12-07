@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Deregisters one local stake pool from the NIGHT registration set: a `Deactivate`
-# (midnight-reserve-contracts, docs/transactions/registration.typ, 9).
+# (midnight-reserve-contracts, docs/transactions/registration.typ).
 #
 #   deregister-registration.sh [POOL_DIR]   (default /pool)
 #
@@ -25,8 +25,8 @@
 # pool anchor (an active Registration or the Tail), whose prev_pool is the pool's id. Its
 # outputs, in the order the validator checks: the node, deactivated for good, keeping only
 # its crch and prev_crch; then the pool anchor, linking past it to the node's old
-# prev_pool. The deactivated node holds the
-# ledger's minimum for its short datum, and the rest of its ADA comes back as change.
+# prev_pool. The deactivated node holds the ledger's minimum for its short datum, and the
+# rest of its ADA comes back as change.
 #
 # On Midnight the deactivated node names its registration by crch alone, and the pallet
 # finds the pool from it: the pool's record becomes Inactive.
@@ -50,8 +50,7 @@ ANCHOR=$(jq -c '.[0]' <<< "$ANCHOR")
 echo "Node:   $(jq -r '.ref + ", crch " + .crch' <<< "$NODE")"
 echo "Anchor: $(jq -r '.kind + " " + .ref' <<< "$ANCHOR")"
 
-# The deactivated node: active False, crch and prev_crch kept, everything else cleared
-# (rule 10, Changes).
+# The deactivated node: active False, crch and prev_crch kept, everything else cleared.
 jq -c '.datum | {constructor: 2, fields: [
     {constructor: 0, fields: []},          # active: False
     .fields[1], .fields[2],                # crch, prev_crch

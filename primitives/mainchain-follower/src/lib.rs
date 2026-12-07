@@ -83,12 +83,6 @@ pub mod inherent_provider {
 		) -> Result<ObservedUtxos, Box<dyn std::error::Error + Send + Sync>>;
 	}
 
-	/// What the node reads from Cardano to keep the registration set current.
-	///
-	/// Both halves of a registered candidate come from here, but on different
-	/// clocks. The registration itself is observed once, as an event, and from
-	/// then on lives in runtime state. Its stake is Cardano's and changes every
-	/// epoch, so it is the only part still read per selection.
 	/// Reads what Cardano states for a NIGHT stake snapshot.
 	#[async_trait::async_trait]
 	pub trait SnapshotDataSource {
@@ -144,6 +138,8 @@ pub mod inherent_provider {
 		>;
 	}
 
+	/// Reads registration events from Cardano. A registration is observed once,
+	/// as an event, and from then on lives in runtime state.
 	#[async_trait::async_trait]
 	pub trait CandidateRegistrationsDataSource {
 		/// Registration events of the NIGHT registration set at

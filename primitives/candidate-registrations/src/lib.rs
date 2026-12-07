@@ -54,9 +54,8 @@ pub use types::*;
 /// [`CandidateRegistrationsApi`] rather than holding its own copy, so every
 /// node bounds its observation the way the runtime will enforce it.
 ///
-/// It changes only when the runtime blob does. Registrations are rare — one
-/// Cardano transaction each, from a population capped by Cardano's pool count
-/// — so it would be hard for attackers to make the pallet lag in observability.
+/// Registrations are rare — one Cardano transaction each, from a population
+/// capped by Cardano's pool count — so attackers can hardly make observation lag.
 pub const MAX_REGISTRATION_EVENTS_PER_BLOCK: u32 = 64;
 
 /// Default ceiling on how many pools the registration map may hold.

@@ -36,11 +36,10 @@ PLUTUS_INFO="/runtime-values/plutus-local.json"
 CNIGHT_MINTING_POLICY_ID=$(jq -r '.validators[] | select(.title == "test_cnight_no_audit.tcnight_mint_infinite.else") | .hash' "$PLUTUS_INFO")
 ICS_FOREVER_ADDRESS=$(jq -r '.[] | select(.name == "ICS Forever") | .address' $CONTRACT_INFO)
 RESERVE_FOREVER_ADDRESS=$(jq -r '.[] | select(.name == "Reserve Forever") | .address' $CONTRACT_INFO)
-# The Partner Chains committee candidate validator (registered_candidate.ak) is gone from
-# midnight-reserve-contracts: permissionless candidates register in the NIGHT registration
-# set instead, which the chain spec reads from night_registrations_addresses.json. The old
-# field still has to hold an address, so it gets a synthetic one: the enterprise script
-# address of an all-zero script hash, with a valid checksum.
+# midnight-reserve-contracts has no Partner Chains committee candidate validator:
+# permissionless candidates register in the NIGHT registration set, which the chain spec
+# reads from night_registrations_addresses.json. This field still has to hold an address:
+# the enterprise script address of an all-zero script hash, with a valid checksum.
 REGISTERED_CANDIDATES_ADDRESS="addr_test1wqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqydhgrt"
 PERMISSIONED_CANDIDATES_POLICY_ID=$(jq -r '.[] | select(.name == "Federated Ops Forever") | .scriptHash' $CONTRACT_INFO)
 
@@ -101,11 +100,9 @@ cat /res/local/registered-candidates-addresses.json
 
 
 section "night_registrations_addresses.json"
-# The validator address of the NIGHT registration set that init-night-registration
-# deployed. The chain spec derives the Registration Token's policy from it, so this is
-# all the node needs to observe registrations.
-# init-night-staking deployed the delegation locks' script, which the node observes the
-# same way.
+# The chain spec derives the Registration Token's policy from the registration
+# validator address, so this is all the node needs to observe registrations; the
+# delegation locks' script is observed the same way.
 NIGHT_REGISTRATION_ADDRESS=$(cat /runtime-values/night-registration-address)
 NIGHT_STAKING_ADDRESS=$(cat /runtime-values/night-staking-address)
 echo "Patching night_registrations_addresses.json with:"

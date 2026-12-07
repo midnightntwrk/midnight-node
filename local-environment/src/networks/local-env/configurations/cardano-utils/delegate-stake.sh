@@ -70,7 +70,6 @@ registered() {
     --address "$STAKE_ADDR" | "$BUSYBOX" grep -q '"address"'
 }
 
-# A registered key is only re-delegated; a new one is registered and delegated at once.
 if registered; then
   cardano-cli latest stake-address stake-delegation-certificate \
     --stake-verification-key-file "$DIR/stake.vkey" --stake-pool-id "$POOL_ID" \

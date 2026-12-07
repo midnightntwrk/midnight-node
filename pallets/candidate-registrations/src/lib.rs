@@ -51,8 +51,9 @@
 //!    pool `P` replaces `P`'s entry, even an invalid one over a valid one.
 //! 2. **Validity is decided once**, from the facts at the position where the
 //!    registration was observed, and never revisited.
-//! 3. **Superseded is final.** A replaced record is gone. The latest event
-//!    decides about the state.
+//! 3. **Superseded is final.** A replaced record never becomes current again;
+//!    the latest event decides the state. Past states are kept only for
+//!    snapshots to read.
 //!
 //! An invalid registration is still stored. Only a pool's cold key can
 //! register it, so the map holds at most one record per pool whether or not
@@ -119,7 +120,6 @@
 //! This is accepted behavior: registering a key needs its private key, so only
 //! the key's holder can cause it, and the permissioned list is governance's to
 //! keep free of keys already in use.
-//!
 #![cfg_attr(not(feature = "std"), no_std)]
 
 extern crate alloc;
@@ -374,7 +374,7 @@ pub mod pallet {
 	#[pallet::genesis_config]
 	#[derive(frame_support::DefaultNoBound)]
 	pub struct GenesisConfig<T: Config> {
-		/// Where on Cardano to observe, and how much per block.
+		/// Where on Cardano to observe, and from which position.
 		pub config: CandidateRegistrationsGenesis,
 		#[serde(skip)]
 		/// Unused; present so the config can be generic over `T`.
@@ -384,10 +384,9 @@ pub mod pallet {
 	#[pallet::genesis_build]
 	impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
 		fn build(&self) {
-			// Substrate genesis fail-fast convention: `build` returns `()`, so
-			// invalid chain-spec input panics rather than producing state that
-			// is quietly wrong. The panic names the camelCase JSON path the
-			// operator edits.
+			// `build` returns `()`, so invalid chain-spec input panics rather
+			// than leave quietly wrong state. The message names the JSON path
+			// the operator edits.
 			//
 			// An empty address means unset, so that the default config still
 			// builds. Anything else must be an address the node can derive the
@@ -511,9 +510,8 @@ pub mod pallet {
 
 			ensure!(!InherentExecutedThisBlock::<T>::get(), Error::<T>::InherentAlreadyExecuted);
 
-			// Unreachable through the inherent:
-			// `proposable_batch` refuses a batch that does not start at the
-			// cursor and ascend from there. Kept as the assertion that says so.
+			// Unreachable through the inherent: `proposable_batch` refuses a
+			// batch that does not start at the cursor and ascend from there.
 			let prev_position = NextCardanoPosition::<T>::get();
 			ensure!(next_position >= prev_position, Error::<T>::CursorRegression);
 
@@ -556,7 +554,7 @@ pub mod pallet {
 	/// Whether the batch may carry on past a deposit.
 	#[derive(PartialEq, Eq)]
 	enum Applied {
-		/// Everthing works as expected, continue.
+		/// Everything works as expected, continue.
 		Continue,
 		/// A deposit contradicted something Cardano was supposed to guarantee.
 		/// Stop, and leave the cursor pointing at it.
@@ -786,7 +784,6 @@ pub mod pallet {
 						current @ Some(RegistrationRecord::Inactive { .. }) => {
 							Self::halt_on_illegal_transition(pool_id, observed, current)
 						},
-						// Deactivating whatever the pool last registered.
 						Some(_) => Self::inactivate(pool_id, *crch_hash, observed),
 						// The index never names a pool without a record.
 						None => Self::halt_on_illegal_transition(pool_id, observed, None),
@@ -985,8 +982,8 @@ pub mod pallet {
 			});
 		}
 
-		/// The checks, in order. The order is a security property, each step is more expensive
-		/// than the last, and only the last one writes.
+		/// Admission checks. The order is a security property: each step is more expensive
+		/// than the last, and none writes.
 		fn check(datum: &RegistrationDatum) -> Result<KeysOf<T>, RegistrationInvalidReason> {
 			// Phase A — free. No crypto, no state read, no state change.
 			validation::check_canonical_keys(&datum.keys)?;
@@ -996,11 +993,9 @@ pub mod pallet {
 			// carry a key a later runtime will require. It is carried, not
 			// verified: each key's proof stands on its own.
 			//
-			// A registration is admitted once, when it is applied, and never
-			// re-read. One admitted by a runtime that does not yet define a key
-			// type has ignored that key for good: once a runtime that requires
-			// it is in force, the pool must post an Update to be admitted with
-			// it.
+			// A registration is admitted once and never re-read: a key type a
+			// later runtime requires stays unchecked for it until the pool posts
+			// an Update.
 			validation::check_session_keys_present(&datum.keys, KeysOf::<T>::key_ids())?;
 
 			// Phase B — one proof of possession per key, plus one ECDSA

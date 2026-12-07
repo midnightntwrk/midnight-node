@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Unlocks an unbonding cNIGHT lock: an `Unlock` (MIP rule 4). Its validity interval starts
+# Unlocks an unbonding cNIGHT lock: an `Unlock`. Its validity interval starts
 # no earlier than `unbond_at` plus the unbonding delay (unbonding_delay_ms, four Cardano
 # epochs), and its first output returns the cNIGHT to the lock's return address with the
 # lock's ADA. Waits for the delay to pass unless NO_WAIT is set.

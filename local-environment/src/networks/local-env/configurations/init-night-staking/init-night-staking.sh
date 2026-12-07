@@ -13,13 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Deploy NIGHT staking: midnight-reserve-contracts' night_staking, one script that is the
+# Deploys NIGHT staking: midnight-reserve-contracts' night_staking, one script that is the
 # locks' address, the lock token's policy and a stake credential. contract-compiler builds
-# it with this network's night_registration hash and cNIGHT policy; the contracts CLI's
+# it with this network's night_registration hash and cNIGHT policy. The contracts CLI's
 # `deploy` does not cover it, and it needs no initialization, so deploying it is one
 # transaction: registering the script's stake credential. Every lock transaction withdraws
-# 0 from that credential, and the withdrawal is where the validator checks it (MIP rules 6
-# and 7).
+# 0 from that credential, and the withdrawal is where the validator checks it.
 #
 # The validator address goes to /runtime-values/night-staking-address, which
 # patch-configs.sh writes into res/local/night_registrations_addresses.json

@@ -32,8 +32,7 @@ pub trait WeightInfo {
 /// Weights for `pallet_snapshot` using the Substrate node and recommended hardware.
 pub struct SubstrateWeight<T>(PhantomData<T>);
 impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
-	/// One write per pool, and the candidates read to check them. Placeholder until
-	/// benchmarks are run.
+	/// One write per pool, and the candidates read to check them.
 	fn set_pool_stake(n: u32) -> Weight {
 		Weight::from_parts(10_000_000, 1500)
 			.saturating_add(Weight::from_parts(3_000_000, 400).saturating_mul(n.into()))
@@ -44,7 +43,7 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	}
 
 	/// One header read per row, and per pool the page touches (at most one per row) a chunk
-	/// write and a read and write of its ADA stake. Placeholder until benchmarks are run.
+	/// write and a read and write of its ADA stake.
 	fn set_stake_rows(n: u32) -> Weight {
 		Weight::from_parts(10_000_000, 1500)
 			.saturating_add(Weight::from_parts(1_000_000, 100).saturating_mul(n.into()))

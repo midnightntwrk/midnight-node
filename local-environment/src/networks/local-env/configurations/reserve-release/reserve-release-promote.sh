@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Reserve release, step 2 (reserve.typ diagrams 16 and 17): stages reserve_logic_v2 as the
+# Reserve release, step 2: stages reserve_logic_v2 as the
 # Reserve's logic and promotes it to main through the contracts CLI, signed by the local
 # technical authority and council keys in .env. From then on every spend of the Reserve
 # forever withdraws from reserve_logic_v2, so the old reserve_logic stops.

@@ -29,6 +29,9 @@
 //!   bounded number of the locks the NIGHT staking pallet holds, as of the snapshot point,
 //!   and fixes each candidate's counting locks and cNIGHT into the snapshot.
 //!
+//! A block may carry both: Phase 1 of a newer snapshot while the rows of an older one are
+//! still coming in.
+//!
 //! A candidate Cardano did not hold as a registered pool at the snapshot point
 //! ([`PoolStatus::PoolRetiredOnCardano`]) keeps its checked header but is not a candidate
 //! of the snapshot: it gets no rows and no locks. Locks count only for a candidate the
@@ -64,7 +67,9 @@
 //! ([`OwnerAddresses`]); the latter decides where a credential's escrow is released to. The rows
 //! of a pool's certificate owners are its pledge, not delegators.
 //!
-//! [`Escrow`] holds the balances; settlement, which credits and releases them, does not exist yet.
+//! [`Escrow`] holds the balances. The rewards pallet credits them through
+//! [`Pallet::credit_escrow`] and releases them through [`Pallet::release_escrow`] as it settles
+//! an epoch.
 //!
 //! ## Ready for selection
 //!
@@ -85,9 +90,6 @@
 //!
 //! Once a snapshot is removed, the NIGHT staking pallet's spent locks that no later snapshot
 //! reads are removed too, a bounded number per block ([`SnapshotLocksSource::prune_spent`]).
-//!
-//! A block may carry both: Phase 1 of a newer snapshot while the rows of an older one are
-//! still coming in.
 //!
 //! ## Order
 //!

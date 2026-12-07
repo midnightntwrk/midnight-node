@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Creates one delegation lock at night_staking: a `Lock` (MIP rules 1, 2, 5 and 7).
+# Creates one delegation lock at night_staking: a `Lock`.
 #
 #   create-lock.sh POOL_DIR REWARD_ADDRESS [CNIGHT_STARS]   (default 0: a reward-address lock)
 #
@@ -36,8 +36,7 @@
 #     -v "$PWD/configurations/init-night-staking:/scripts:ro" \
 #     "$CARDANO_IMAGE" -c "bash /scripts/create-lock.sh /pool <reward hex> [stars]"
 #
-# The pool must hold an active registration: the Lock reads its node as a reference input
-# (rule 2, Output).
+# The pool must hold an active registration: the Lock reads its node as a reference input.
 
 set -euo pipefail
 source /scripts/night-staking-common.sh
@@ -50,7 +49,6 @@ LOCK_DEPOSIT=2000000 # config.lock_deposit_lovelace, local
 [ ${#REWARD_ADDRESS} -eq 64 ] || { echo "ERROR: REWARD_ADDRESS must be 32 bytes of hex"; exit 1; }
 
 ns_init
-# The registration set, for the pool's node.
 nr_query_set
 POOL_ID=$(cardano-cli latest stake-pool id --cold-verification-key-file "$POOL_DIR/cold.vkey" --output-format hex)
 REGISTRATION_REF=$(jq -r --arg pool "$POOL_ID" \
@@ -58,7 +56,7 @@ REGISTRATION_REF=$(jq -r --arg pool "$POOL_ID" \
 [ -n "$REGISTRATION_REF" ] || { echo "ERROR: pool $POOL_ID holds no active registration"; exit 1; }
 
 # DelegationLock { owner, pool_id, reward_address, return_address, unbond_at: None,
-# attributes }: the wallet owns it and gets the cNIGHT back.
+# attributes }: the return address is the owner's key, so the owner gets the cNIGHT back.
 jq -n --arg owner "$OWNER_HASH" --arg pool "$POOL_ID" --arg reward "$REWARD_ADDRESS" '
   def b: {bytes: .};
   {constructor: 0, fields: [

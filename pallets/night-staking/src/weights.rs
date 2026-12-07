@@ -33,7 +33,7 @@ pub trait WeightInfo {
 pub struct SubstrateWeight<T>(PhantomData<T>);
 impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	/// Per event: the spent entry (1R + 1W), its spent index (1W), the created entry
-	/// (1R + 1W). Placeholder until benchmarks are run.
+	/// (1R + 1W).
 	fn apply_lock_events(n: u32) -> Weight {
 		// Fixed cost: InherentExecutedThisBlock, NextCardanoPosition, ReadThroughEpoch.
 		Weight::from_parts(10_000_000, 1500)

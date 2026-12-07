@@ -42,7 +42,6 @@ pub trait CrossChainAccount<AccountId> {
 /// that could fail for a reason the first did not already name, and adding a
 /// key type to `SessionKeys` without handling it here is a missing-field
 /// compile error rather than a runtime surprise.
-///
 pub trait SessionKeyAuthority<AccountId> {
 	/// The runtime's `SessionKeys`.
 	///
@@ -50,8 +49,7 @@ pub trait SessionKeyAuthority<AccountId> {
 	/// are kept on its record rather than rebuilt later from the datum's
 	/// bytes. `impl_opaque_keys!` supplies everything here but `MaxEncodedLen`,
 	/// which a runtime adds with `#[derive(MaxEncodedLen)]` on the macro
-	/// invocation — this one already does, because
-	/// `pallet_session_validator_management` stores `SessionKeys` too.
+	/// invocation.
 	type Keys: OpaqueKeys
 		+ Clone
 		+ Eq

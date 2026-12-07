@@ -42,11 +42,8 @@ mod tests;
 /// How many consecutive Cardano blocks to resolve the number of at a time.
 ///
 /// Resolving one hash and resolving a run of them cost the same query, and a
-/// node asks about Cardano forwards: a replay walks the references its blocks
-/// carry, a caught-up node follows the tip. Ten thousand is a couple of days
-/// of Cardano for well under a megabyte, so the lookup that cannot be read
-/// ahead — each block naming a reference of its own — is paid once per window
-/// instead of once per block.
+/// node asks about Cardano forwards. Ten thousand is a couple of days of
+/// Cardano for well under a megabyte.
 const BLOCK_NUMBER_WINDOW: u32 = 10_000;
 
 /// When the resolved block numbers outgrow this, they are dropped and re-read.
@@ -108,23 +105,8 @@ impl AuthoritySelectionDataSource for CandidatesDataSourceImpl {
 		Ok(AriadneParameters { d_parameter, permissioned_candidates })
 	}
 
-	// Always empty: registered candidates no longer reach Ariadne this way.
-	//
-	// This used to re-read every unspent output at the candidates address on every
-	// epoch's selection and re-derive the candidate set from it. That path is gone.
-	// Registrations are observed once, as deposits since a cursor
-	// (`CandidateRegistrationsDataSource::get_registrations`), and the registration
-	// set lives in runtime state, which selection reads directly. Nothing was
-	// migrated because nothing was registered: no registration output exists on any
-	// network, and `num_registered_candidates` is zero everywhere, so an empty
-	// answer here is the answer the old query gave.
-	// async fn get_candidates(
-	// 		&self,
-	// 		_epoch: McEpochNumber,
-	// 		_committee_candidate_address: MainchainAddress
-	// )-> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
-	// 	Ok(Vec::new())
-	// }
+	// No `get_candidates`: registered candidates reach selection from the stake snapshot in
+	// runtime state (`RegisteredCandidatesForSelection`), not from a Cardano query.
 
 	async fn get_epoch_nonce(&self, epoch: McEpochNumber) -> Result<Option<EpochNonce>, Box<dyn std::error::Error + Send + Sync>> {
 		let epoch = self.get_epoch_of_data_storage(epoch)?;
@@ -151,14 +133,9 @@ impl CandidateRegistrationsDataSource for CandidatesDataSourceImpl {
 		let registration_policy_id = registration_policy_id(validator_address)?;
 		let tip_block_no = self.tip_block_number(up_to_block).await?.0;
 
-		// Steady state: Cardano blocks are slower than Midnight's, so a run of
-		// Midnight blocks observes the same tip, and the first of them leaves
-		// the cursor past it. The deposits query would then be asking about an
-		// empty range, so it is not asked — and because the tip resolves from
-		// cache, the whole observation is served without touching db-sync.
-		//
-		// This is the common case, not an optimisation of a rare one: a node
-		// that is caught up spends almost every block here.
+		// Steady state: a run of Midnight blocks names the same Cardano tip and the
+		// first of them leaves the cursor past it, so the range is empty and db-sync
+		// is not asked. A caught-up node spends almost every block here.
 		let rows = if start_position.block_no > tip_block_no {
 			Vec::new()
 		} else {
@@ -306,7 +283,7 @@ fn registration_event(
 
 /// The node a Create or an Update left, as the runtime admits it.
 ///
-/// `crch` may be any length that fits a node (MIP rule 9, Nodes); the runtime
+/// `crch` may be any length that fits a node (MIP rule 9); the runtime
 /// keeps its hash, so a key Midnight cannot read is recorded against its pool
 /// like any other malformed node.
 ///
@@ -426,17 +403,13 @@ impl CandidatesDataSourceImpl {
 	/// The block number of a Cardano block hash, resolved together with the run
 	/// of blocks that follows it.
 	///
-	/// Caching this alone would not help a node replaying history, because
-	/// every block it replays names a reference it has not seen before, and a
-	/// cache only pays on a repeat. Reading the window forward is what turns
-	/// those first-time lookups into one query — the same argument the
-	/// deposits buffer makes one layer up.
+	/// A plain cache would not help a node replaying history, whose every block
+	/// names a reference it has not seen before; reading the window forward
+	/// turns those lookups into one query.
 	///
-	/// Entries never go stale: a block's number is part of the block, so a
-	/// hash resolves to the same number forever. The mapping can only
-	/// *disappear*, by db-sync dropping the block — but a caller bounds its
-	/// observation by a stable tip, and a block that is stable is one that
-	/// cannot be rolled back.
+	/// Entries never go stale: a hash resolves to the same number forever. Only
+	/// db-sync dropping the block removes it, and callers bound observation by
+	/// a stable tip.
 	async fn tip_block_number(
 		&self,
 		hash: &McBlockHash,

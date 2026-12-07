@@ -86,8 +86,8 @@ pub mod pallet {
 
 	/// Ledger work a runtime runs at the end of each block, after every extrinsic and before
 	/// the ledger's post-block update. Unlike `on_initialize`, it sees the block's own timestamp,
-	/// the `tblock` the toolkit replays system transactions with: a system transaction applied
-	/// before the timestamp inherent records the parent's time, in replay protection for one.
+	/// the `tblock` the toolkit replays system transactions with; one applied before the
+	/// timestamp inherent would record the parent's time in its replay protection.
 	pub trait BeforePostBlockUpdate {
 		fn before_post_block_update();
 	}

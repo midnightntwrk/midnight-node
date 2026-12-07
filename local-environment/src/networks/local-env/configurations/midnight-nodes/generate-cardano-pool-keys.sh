@@ -13,22 +13,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Regenerates the Cardano stake pool identity of midnight-node-3, -4 and -5.
+# Regenerates the Cardano stake pool identity of midnight-node-3, -4 and -5, which stand
+# for SPOs registering as permissionless Midnight candidates: a cold key to be named by, a
+# VRF key because a genesis pool must declare one, and a stake key holding the delegation
+# that gives the pool its weight. These pools mint no Cardano blocks, so no KES key or
+# operational certificate.
 #
-# These nodes stand for Cardano SPOs that register as permissionless Midnight
-# candidates, so each needs a pool of its own: a cold key to be named by, a VRF
-# key because a genesis pool must declare one, and a stake key to hold the
-# delegation that gives the pool its weight. None of them mints Cardano blocks
-# — the one cardano-node in this repo does that, from a pool holding almost all
-# of the stake — so no KES key or operational certificate is generated here.
+# The stake key pairs with the node's existing payment key, so the delegated funds are
+# spendable with the payment.skey already in the node's directory.
 #
-# The stake key is paired with the node's existing payment key, so the address
-# carrying the delegated funds is spendable with the payment.skey already in
-# the node's directory.
-#
-# Running this invalidates the Shelley genesis in ../genesis/shelley: its
-# staking section names these pools by the hashes of the keys below. Rerun
-# update-genesis-pools.py afterwards.
+# Running this invalidates the Shelley genesis in ../genesis/shelley: its staking section
+# names these pools by the hashes of these keys, so update it afterwards.
 
 set -euo pipefail
 

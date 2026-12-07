@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Unlocks a reward-address lock, one that holds no cNIGHT and only names where an ADA
-# delegator's share is paid: an `Unlock` (MIP rule 4). It needs no unbond and no wait, and
+# delegator's share is paid: an `Unlock`. It needs no unbond and no wait, and
 # its ADA returns to the funded wallet, which paid it. Midnight stops paying the owner's
 # delegation to the lock's reward address once the snapshots no longer see the lock; until
 # a new lock names an address, the share goes to escrow.

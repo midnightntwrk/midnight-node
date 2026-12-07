@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Unbonds one delegation lock: an `Unbond` (MIP rules 3, 5 and 7). The lock stays at
+# Unbonds one delegation lock: an `Unbond`. The lock stays at
 # night_staking with `unbond_at` set to the end of the transaction's validity interval and
 # from then on counts for no stake snapshot; unlock-cnight-lock.sh returns its cNIGHT once
 # the unbonding delay (four Cardano epochs) has passed.

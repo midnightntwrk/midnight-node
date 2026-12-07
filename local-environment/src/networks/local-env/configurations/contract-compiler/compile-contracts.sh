@@ -65,9 +65,8 @@ fi
 # Navigate to contracts directory
 cd "${CONTRACTS_DIR}"
 
-# The contracts CLI runs on Node with pnpm and Vite+ (`just cli` is `vpx cli/main.ts`).
-# A node_modules copied in from the host may be another package manager's layout, so
-# install from the lockfile afresh. `vp`/`vpx` are dev dependencies of the repository.
+# A node_modules copied in from the host may be another package manager's layout.
+# `just cli` runs `vpx cli/main.ts`; `vp`/`vpx` are dev dependencies, hence the PATH.
 echo "Installing node dependencies"
 rm -rf node_modules
 pnpm install --frozen-lockfile
@@ -115,7 +114,7 @@ sed -i '/^\[config\.local\]$/,/^\[/ s/^night_registration_one_shot_index = .*/ni
 [ "$(toml get aiken.toml config.local.night_registration_one_shot_index)" = 16 ] \
   || { echo "ERROR: night_registration_one_shot_index not set to 16"; exit 1; }
 echo "${one_shot_hash}#16" > "${OUTPUT_DIR}/night-registration-one-shot"
-# reserve_logic_v2's init tokens are minted against simple-tx output 17 (diagram 10).
+# reserve_logic_v2's init tokens are minted against simple-tx output 17.
 toml set aiken.toml config.local.reserve_logic_v2_init_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
 sed -i '/^\[config\.local\]$/,/^\[/ s/^reserve_logic_v2_init_one_shot_index = .*/reserve_logic_v2_init_one_shot_index = 17/' aiken.toml
 [ "$(toml get aiken.toml config.local.reserve_logic_v2_init_one_shot_index)" = 17 ] \

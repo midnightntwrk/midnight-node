@@ -13,10 +13,9 @@
 
 //! Test runtime.
 //!
-//! The mock [`SessionKeyAuthority`] is deliberately backed by runtime storage
-//! rather than by a thread-local: the pallet rolls a rejected registration's
-//! key bindings back through a storage layer, and a mock that writes outside
-//! storage would silently pass tests the real wiring fails.
+//! The mock [`SessionKeyAuthority`] keeps its stand-in for `pallet_session`'s
+//! key owners in runtime storage rather than a thread-local, so it lives and
+//! dies with each test's externalities.
 
 use frame_support::{construct_runtime, derive_impl, parameter_types, storage::unhashed};
 use midnight_primitives_candidate_registrations::{

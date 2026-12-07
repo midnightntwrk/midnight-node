@@ -28,10 +28,10 @@
 //! the producing pool and the rest to the treasury. A permissioned author is not eligible: its
 //! block draws nothing. [`Pallet::note_block_reward`] adds the parts to the totals of the
 //! Cardano epoch the producing committee was selected for (its `mc_epoch`), whichever Cardano
-//! epoch the block's own slot is in. Committees produce in the order they were selected, so the first report of a
-//! later Cardano epoch closes the epoch before it, and queues it for settlement. Every block
-//! reports, an ineligible author's with zero rewards: an epoch closes, is settled, and has its
-//! snapshots pruned only once a later one has a report.
+//! epoch the block's own slot is in. Committees produce in the order they were selected, so
+//! the first report of a later Cardano epoch closes the epoch before it, and queues it for
+//! settlement. Every block reports, an ineligible author's with zero rewards: an epoch closes,
+//! is settled, and has its snapshots pruned only once a later one has a report.
 //!
 //! ## Split
 //!
@@ -45,8 +45,9 @@
 //!
 //! Entries are then paid in the MIP's order: the treasury, then per pool, ascending, its
 //! operator, its delegators by credential and its locks by UTXO, then escrow releases. Each
-//! block pays at most `max_updates_per_block` entries (see Parameters), and stops before the first one
-//! larger than the released NIGHT not yet paid out, which waits until more is released.
+//! block pays at most `max_updates_per_block` entries (see Parameters), and stops before the
+//! first one larger than the released NIGHT not yet paid out, which waits until more is
+//! released.
 //! A delegator without a single lock address for the pool is paid into escrow; an escrow
 //! release pays a credential's whole escrow to the one address its locks name.
 //!
@@ -70,14 +71,14 @@
 //! is still outstanding ([`Config::Faults`]). A halt is runtime state like any other, so it
 //! rolls back with the block that set it.
 //!
-//! Settlement runs at the end of the block (see [`Pallet::settle_block`]), the draw at its start.
-//! A block's payments form one atomic chunk, identified by the epoch and the chunk's index in
-//! it. The ledger applies its credits and its treasury amount together, and if it refuses
-//! them, everything the block changed for settlement is rolled back and retried in a later
-//! block. The runtime's [`RewardLedger`] applies them with the ledger's `DistributeNight` of
-//! kind `Reward`, which moves STAR from `block_reward_pool` into each address's unclaimed rewards
-//! (what the MIP's Open Question 3 asks for), and `PayBlockRewardsToTreasury`. Holders withdraw
-//! with the ledger's `ClaimRewards` transaction.
+//! Settlement runs at the end of the block (see [`Pallet::settle_block`]), the draw at its
+//! start. A block's payments form one atomic chunk, identified by the epoch and the chunk's
+//! index in it. The ledger applies its credits and its treasury amount together, and if it
+//! refuses them, everything the block changed for settlement is rolled back and retried in a
+//! later block. The runtime's [`RewardLedger`] applies them with the ledger's `DistributeNight`
+//! of kind `Reward`, which moves STAR from `block_reward_pool` into each address's unclaimed
+//! rewards, and `PayBlockRewardsToTreasury`. Holders withdraw with the ledger's `ClaimRewards`
+//! transaction.
 //!
 //! ## Finality
 //!
@@ -647,7 +648,8 @@ pub mod pallet {
 		/// current slot, pass the MIP's checks, and keep `pi`, `B`, `T` and the subsidy ratio:
 		/// what it may change is `gamma` with `R` rescaled, `max_updates_per_block` and the
 		/// hashes.
-		// One read of the latest version and two writes; no benchmark yet.
+		// Reads the latest version and the current slot, writes the new version and the
+		// latest; no benchmark yet.
 		#[pallet::call_index(0)]
 		#[pallet::weight(T::DbWeight::get().reads_writes(3, 2).saturating_add(Weight::from_parts(20_000_000, 0)))]
 		pub fn set_reward_parameters(
@@ -858,8 +860,8 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type CumulativeBaseDraw<T: Config> = StorageValue<_, u128, ValueQuery>;
 
-	/// STAR credited to each reward address by applied settlement chunks: what each address
-	/// has been paid, while the ledger operation that credits it is not there to show it.
+	/// STAR credited to each reward address by applied settlement chunks, cumulative: unlike
+	/// the ledger's unclaimed rewards, claims do not reduce it.
 	#[pallet::storage]
 	pub type CreditedRewards<T: Config> = StorageMap<_, Identity, [u8; 32], u128, ValueQuery>;
 
@@ -959,7 +961,7 @@ pub mod pallet {
 			let base = if r_d == 0 { 0 } else { mul_div(outstanding, r_n, r_d).min(outstanding) };
 			let (s_n, s_d) = parameters.fixed_subsidy();
 			let fixed = if s_d == 0 { base } else { mul_div(base, s_n.min(s_d), s_d) };
-			// TODO: utilization (the MIP's Open Question 4) is taken as 0, so the producer gets
+			// TODO: utilization, an open question in the MIP, is taken as 0, so the producer gets
 			// the fixed subsidy alone and the treasury the rest.
 			let producer = fixed;
 			RewardReserveOutstanding::<T>::put(outstanding - base);
@@ -1329,7 +1331,6 @@ pub mod pallet {
 			}
 		}
 
-		/// Pays `amount` of `entry` to `to` if released NIGHT covers it.
 		/// Adds `amount` of `entry` to the chunk if released NIGHT, less what the chunk already
 		/// settles, covers it.
 		fn pay(

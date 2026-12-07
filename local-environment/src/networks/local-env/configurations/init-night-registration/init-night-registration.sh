@@ -13,23 +13,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Deploy the NIGHT registration set: midnight-reserve-contracts' night_registration, one
+# Deploys the NIGHT registration set: midnight-reserve-contracts' night_registration, one
 # script that is the nodes' address, the token's policy and a stake credential. The
-# contracts CLI's `deploy` does not cover it, so this step does, in two transactions:
+# contracts CLI's `deploy` does not cover it. Two transactions:
 #
 #   1. register the script's stake credential: every transaction at the set withdraws 0
 #      from it, and that withdrawal is where the validator checks the transaction;
 #   2. Init: spend the initialization UTxO the script is compiled with (simple-tx output
 #      16, see compile-contracts.sh), mint one token per node, and create one Reserved
-#      node per permissioned candidate, then the Tail (MIP rule 9, Nodes).
+#      node per permissioned candidate, then the Tail.
 #
 # The permissioned candidates are the nodes NIGHT_RESERVED_NODES names under /pools
 # (configurations/midnight-nodes); each one's crch is its sidechain.vkey, the 33-byte
-# cross-chain key, which no registration can take after this. The Reserved nodes come
-# first, in rising crch order, each linking to the one before it; the Tail comes last,
-# linking to the last of them, with the pool list empty. The validator address goes to
-# /runtime-values/night-registration-address, which patch-configs.sh writes into
-# res/local/night_registrations_addresses.json for the chain spec.
+# cross-chain key, which no registration can take after this. The validator address goes
+# to /runtime-values/night-registration-address, for patch-configs.sh.
 #
 # Runs after contract-compiler and before mint-cnight-supply, which spends the largest
 # pure-ADA UTxOs of the same wallet.

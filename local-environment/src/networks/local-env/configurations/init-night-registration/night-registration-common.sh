@@ -13,11 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# What the NIGHT registration set scripts share: the script, its address and policy, the
-# set as it stands, and building, signing and submitting a transaction against it. Sourced
-# by create-registration.sh and deregister-registration.sh, which run in the Cardano image
-# with the node socket, /runtime-values, /shared (busybox) and the funded wallet's keys in
-# /keys.
+# Sourced by create-registration.sh and deregister-registration.sh, which run in the
+# Cardano image with the node socket, /runtime-values, /shared (busybox) and the funded
+# wallet's keys in /keys.
 #
 # The set (midnight-reserve-contracts, lib/registration/types.ak) is two sorted linked lists
 # over nodes at one address, each holding one token of the script's policy:
@@ -55,7 +53,6 @@ nr_init() {
   echo '{"constructor": 0, "fields": []}' > /tmp/unit.json
 }
 
-# jq definitions the queries share.
 NR_JQ='
   def crch_less(a; b):
     if (a | length) == (b | length) then a < b else (a | length) < (b | length) end;
@@ -109,7 +106,7 @@ nr_min_lovelace() { # <datum file>
 }
 
 # A node output's lovelace: its datum's minimum, and never less than $2, what the node
-# held before (an anchor's ADA may rise but not fall, rule 10, Changes).
+# held before (an anchor's ADA may rise but not fall).
 nr_node_lovelace() { # <datum file> <floor>
   local min
   min=$(nr_min_lovelace "$1")

@@ -285,10 +285,8 @@ pub mod pallet {
 	pub type ApprovedMcTxHashes<T: Config> =
 		StorageMap<_, Blake2_128Concat, McTxHash, (), OptionQuery>;
 
-	// NOTE: `block_reward_pool` and `reserve_pool` are the ledger's, and `L - S` is what their
-	// balances already say (native rewards MIP, `unassigned_released`). Getters for them in the
-	// ledger API would keep that data in one place, and let the runtime check this copy
-	// against it instead of trusting it.
+	// NOTE: `L - S` duplicates what the ledger's `block_reward_pool` and `reserve_pool` balances
+	// say. The ledger API has no getters for them, so this copy is trusted, not checked.
 
 	/// Reserve releases, in the order they were applied, from 0.
 	#[cfg(feature = "decentralization")]
@@ -494,7 +492,6 @@ pub mod pallet {
 
 		/// Records `amount` paid out of `block_reward_pool` by native settlement. Refused,
 		/// changing nothing, when it is more than [`Self::unassigned_released`].
-		// TODO: called by the settlement executor, which does not exist yet.
 		#[cfg(feature = "decentralization")]
 		pub fn note_settled(amount: u128) -> Result<(), SettlementExceedsReleased> {
 			if amount > Self::unassigned_released() {
@@ -628,10 +625,9 @@ pub mod pallet {
 			Self::distribute_reserve(mc_tx_hash, amount)
 		}
 
-		/// Mirrors a release that continues the last one. One that does not is accepted all
-		/// the same, so that the bridge's other transfers go on, but left unmirrored, and
-		/// settlement halts; so is every release after it, until governance mirrors or drops
-		/// it.
+		/// Mirrors a release that continues the last one. One that does not, and every release
+		/// after it until governance mirrors or drops it, is left unmirrored and halts
+		/// settlement, but is still accepted so the bridge's other transfers go on.
 		#[cfg(feature = "decentralization")]
 		fn handle_reserve_transfer(
 			mc_tx_hash: McTxHash,

@@ -201,9 +201,7 @@ async fn an_undecodable_deposit_stalls_the_cursor_on_itself() {
 	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
 	// Block 104's deposit carries a datum this node has no decoder for. The
 	// three before it are still handed over, and the cursor stops *at* the bad
-	// one rather than stepping over it — so block 105's deposit waits, and
-	// every later query re-reads the same transaction until a node that
-	// understands it ships.
+	// one rather than stepping over it, so block 105's deposit waits.
 	let observed = registrations(pool.clone(), position(0, 0), TIP, NO_LIMIT).await;
 
 	assert_eq!(
@@ -322,16 +320,12 @@ async fn the_read_ahead_buffer_reports_the_epoch_read_through_like_the_query() {
 #[tokio::test]
 async fn a_replay_reads_past_the_blocks_it_is_replaying() {
 	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
-	// A node replaying history asks about Cardano references that are far
-	// behind where Cardano is. Each block advances the cursor over a sliver of
-	// it, so reading only as far as the block's own reference would mean a
-	// query per block. Reading to where Cardano *is* answers the whole replay
-	// from one.
+	// A replaying node names Cardano references far behind where Cardano is,
+	// and reading to where Cardano *is* answers the whole replay from one query.
 	//
 	// Every table is dropped after the first block's question, to prove the
-	// rest of the replay never goes back to db-sync at all — not for the
-	// deposits, and not to resolve the Cardano reference each replayed block
-	// names, which is a reference the node has never seen before.
+	// rest of the replay never goes back to db-sync, neither for the deposits
+	// nor to resolve each replayed block's Cardano reference.
 	let source = cached_source(pool.clone()).await;
 
 	let first = source
@@ -421,9 +415,8 @@ async fn buffering_does_not_change_any_answer() {
 async fn moving_the_validator_empties_the_buffer() {
 	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
 	// A runtime upgrade can move the validator address, and with it the
-	// Registration policy. Deposits read under the old one are not a stale
-	// answer to the new question, they are deposits from somewhere else, so
-	// the buffer must go rather than be consulted and declined.
+	// Registration policy; the buffer must then go rather than be consulted
+	// and declined.
 	let source = cached_source(pool.clone()).await;
 
 	let under_old_policy = source

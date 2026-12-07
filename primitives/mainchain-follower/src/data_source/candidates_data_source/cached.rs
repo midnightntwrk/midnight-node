@@ -69,9 +69,8 @@ impl DepositRequest<'_> {
 /// Registration deposits read ahead of any one caller's tip.
 ///
 /// Rows are kept as they came out of db-sync rather than decoded, so that a
-/// datum this node cannot decode is a stall the caller is told about at the
-/// position it occurs — exactly as an unbuffered query would have reported it
-/// — instead of a hole in the buffer that has to be described separately.
+/// datum this node cannot decode stalls the caller at its position, as an
+/// unbuffered query would, instead of leaving a hole in the buffer.
 struct DepositBuffer {
 	/// Also determines the policy id the deposits were filtered by.
 	validator_address: String,
@@ -109,12 +108,9 @@ impl DepositBuffer {
 
 	/// Answers `request` from the buffer, or `None` if the buffer cannot.
 	///
-	/// Two things make an answer possible. Either the buffer reaches past the
-	/// caller's tip, in which case it holds every deposit the caller could be
-	/// told about; or it holds a full batch before running out, in which case
-	/// the caller's limit truncates the answer before the buffer's own edge
-	/// could affect it. Anything else, and the deposits beyond the edge might
-	/// have changed what the caller is owed.
+	/// It can when the buffer reaches past the caller's tip, or holds a full
+	/// batch before its edge so the limit truncates the answer first. Otherwise
+	/// deposits beyond the edge might change the answer.
 	fn serve(&self, request: &DepositRequest<'_>) -> Option<RegistrationsObservation> {
 		if !self.answers_for(request) || request.start_position < self.from {
 			return None;
@@ -199,17 +195,11 @@ impl AuthoritySelectionDataSource for CandidateDataSourceCached {
 /// Registrations are served from a buffer read ahead of the caller's tip.
 ///
 /// An LRU on the arguments would almost never hit, because the cursor moves
-/// with every block a registration is applied in. What repeats is not the
-/// question but the *answer*: a block asks for at most a handful of deposits,
-/// and the deposits that exist were all on Cardano long before any of them was
-/// asked for.
-///
-/// So a miss reads to the newest Cardano block that cannot be rolled back,
-/// rather than to the tip the caller named, and keeps what it finds. A node
-/// replaying months of history names Cardano references that are months old
-/// and advances over a few blocks of Cardano at a time; reading ahead to its
-/// own reference would read ahead by nothing. Reading ahead to where Cardano
-/// *is* turns that replay into one query.
+/// with every block a registration is applied in. So a miss reads to the
+/// newest Cardano block that cannot be rolled back, rather than to the tip the
+/// caller named, and keeps what it finds. A node replaying history names old
+/// Cardano references a few blocks apart; reading ahead to where Cardano *is*
+/// turns that replay into one query.
 #[async_trait]
 impl CandidateRegistrationsDataSource for CandidateDataSourceCached {
 	async fn get_registrations(
@@ -323,12 +313,9 @@ impl CandidateDataSourceCached {
 	/// Empties the buffer when the validator address or the Registration policy
 	/// has moved.
 	///
-	/// A runtime upgrade can change either, and deposits read under the old one
-	/// are not a stale answer to the new question — they are deposits from
-	/// somewhere else entirely. Dropping them here, rather than leaving
-	/// [`DepositBuffer::serve`] to keep declining them, means nothing can read
-	/// them and the memory goes back even if the read that replaces them
-	/// fails.
+	/// A runtime upgrade can change either. Dropping the deposits here, rather
+	/// than leaving [`DepositBuffer::serve`] to keep declining them, frees the
+	/// memory even if the read that replaces them fails.
 	fn discard_deposits_from_elsewhere(&self, request: &DepositRequest<'_>) {
 		if let Ok(mut buffer) = self.deposit_buffer.lock()
 			&& buffer.as_ref().is_some_and(|buffered| !buffered.answers_for(request))

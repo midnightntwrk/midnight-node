@@ -13,11 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# What the delegation lock scripts share: night_staking's script, address, policy and
-# withdrawal credential, the lock's owner and its keys, reading a lock, and slots as the
-# POSIX times a script sees. Sourced by create-lock.sh, unbond-lock.sh, unlock-*.sh and
-# list-locks.sh, which run in the Cardano image with the node socket, /runtime-values,
-# /shared (busybox), /res and the funded wallet's keys in /keys.
+# Sourced by create-lock.sh, unbond-lock.sh, unlock-*.sh and list-locks.sh, which run in
+# the Cardano image with the node socket, /runtime-values, /shared (busybox), /res and the
+# funded wallet's keys in /keys.
 #
 # A lock (midnight-reserve-contracts, validators/night_staking.ak) is one UTxO at the
 # script's address holding its token, ADA and maybe cNIGHT, with an inline datum
@@ -178,8 +176,8 @@ ns_return_address() {
   return 1
 }
 
-# Builds the Unlock of the loaded lock into /tmp/tx.raw (MIP rules 4, 5 and 7): spends it,
-# burns its token and leaves nothing at the address. The arguments come first in the
+# Builds the Unlock of the loaded lock into /tmp/tx.raw: spends it, burns its token and
+# leaves nothing at the address. The arguments come first in the
 # transaction's outputs and options: an Unlock of a lock with cNIGHT passes the payout to
 # the return address and the validity lower bound.
 ns_build_unlock() { # [cardano-cli transaction build options...]

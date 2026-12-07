@@ -13,8 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The stake behind the two registered pools that the rewards demo pays, one payee of each kind
-# (rewards MIP, Epoch reward split):
+# The stake behind the two registered pools that the rewards demo pays, one payee of each kind:
 #   - alice delegates 900 ADA to node-5 and owns a lock naming node-5: her delegation is paid at
 #     the lock's reward address;
 #   - bob delegates 500 ADA to node-4 and owns no lock: his delegation is paid into escrow;

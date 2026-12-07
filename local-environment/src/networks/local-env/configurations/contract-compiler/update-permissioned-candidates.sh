@@ -13,16 +13,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Replaces the permissioned candidates on the running local Cardano with the ones in
-# /permissioned-candidates-config.json (res/local/permissioned-candidates-config.json), the
-# first CARDANO_PERMISSIONED_CANDIDATES of them as compile-contracts.sh deploys them:
+# Replaces the permissioned candidates on the running local Cardano with the first
+# CARDANO_PERMISSIONED_CANDIDATES (all when unset) of /permissioned-candidates-config.json
+# (res/local/permissioned-candidates-config.json), as compile-contracts.sh deploys them.
 # `change-federated-ops` rewrites the Federated Ops Forever datum, which Midnight reads as
-# its permissioned candidates, signed by both governance authorities, and
-# `sign-and-submit` submits it. Committees use the new list about two Cardano epochs later.
+# its permissioned candidates; both governance authorities sign it. Committees use the new
+# list about two Cardano epochs later.
 #
-# Runs in the contract-compiler image, on the build the deploy left in /runtime-values
-# (there is no deployed-scripts record for local, so the CLI acts on the build). From
-# local-environment/src/networks/local-env, with the environment of a local-env run:
+# Runs in the contract-compiler image on the build in /runtime-values (local has no
+# deployed-scripts record). From local-environment/src/networks/local-env, with the
+# environment of a local-env run:
 #
 #   docker compose --env-file ../../../.env.default -f docker-compose.yml run --rm --no-deps \
 #     -v ./configurations/contract-compiler/update-permissioned-candidates.sh:/update.sh:ro \
@@ -36,7 +36,6 @@ RUNTIME_VALUES=/runtime-values
 [ -f "${RUNTIME_VALUES}/plutus-local.json" ] \
   || { echo "ERROR: no contracts build in ${RUNTIME_VALUES}; start local-env first"; exit 1; }
 
-# A writable copy of the contracts with the deployed build in place.
 rm -rf "${CONTRACTS_DIR}"
 cp -r /contracts /tmp
 cp /.env "${CONTRACTS_DIR}"

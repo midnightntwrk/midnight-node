@@ -13,10 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Reserve release, step 3: the release keeper. Submits Init once (reserve.typ diagram 12a),
-# which writes the Reserve's initial ReserveRewardState, then one Release per ended interval
-# (diagram 13), each moving release_delta NIGHT from the Reserve to the ICS. Midnight's bridge
-# mirrors every Release with DistributeReserve. Runs until stopped.
+# Reserve release, step 3: the release keeper. Submits Init once, which writes the
+# Reserve's initial ReserveRewardState, then one Release per ended interval, each moving
+# release_delta NIGHT from the Reserve to the ICS. Midnight's bridge mirrors every Release
+# with DistributeReserve. Runs until stopped.
 
 set -euo pipefail
 source /reserve-release/reserve-release-common.sh

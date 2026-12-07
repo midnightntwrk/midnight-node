@@ -14,17 +14,19 @@
 # limitations under the License.
 
 # Registers one local stake pool in the NIGHT registration set: a `Create`
-# (midnight-reserve-contracts, docs/transactions/registration.typ, 7a and 7b).
+# (midnight-reserve-contracts, docs/transactions/registration.typ).
 #
-#   create-registration.sh [POOL_DIR [SIGNATURES]]   (default /pool, no signatures)
+#   create-registration.sh [POOL_DIR [SIGNATURES [REWARD_ADDRESS]]]
+#     (default /pool, no signatures, a synthetic reward address)
 #
 # POOL_DIR holds the pool's cold, stake and payment keys and its node's session keys, as
 # configurations/midnight-nodes/midnight-node-N/keys does. SIGNATURES is the JSON
 # `midnight-node night-registration-signatures` prints for the pool, as
 # sign-night-registrations.sh writes it; it gives the node's crch_signature, session keys
-# and their proofs of possession. The funded wallet
-# (/keys/funded_address.*) pays the fee and the node's ADA. register-night-candidates.sh
-# runs it for the local pools; by hand, from local-environment/src/networks/local-env:
+# and their proofs of possession. REWARD_ADDRESS is the pool's Midnight reward address, in
+# hex. The funded wallet (/keys/funded_address.*) pays the fee and the node's ADA.
+# register-night-candidates.sh runs it for the local pools; by hand, from
+# local-environment/src/networks/local-env:
 #
 #   docker run --rm --entrypoint /bin/bash -e LANG=C.UTF-8 \
 #     -e CARDANO_NODE_SOCKET_PATH=/data/node.socket \
@@ -37,13 +39,11 @@
 #
 # The new node goes before its anchors in both lists: the crch anchor (the node with the
 # smallest crch above the new one, or the Tail) and the pool anchor (the active
-# Registration with the smallest pool_id above the new one, or the Tail). The new node
-# takes over each anchor's old link, and each anchor links to the new node. When one node
-# is both, the Create spends it once (CreateOneAnchor); otherwise it spends both
-# (CreateTwoAnchors). The outputs come in the order the validator checks: the new node, the
-# crch anchor, the pool anchor. The pool's cold key signs (its hash is pool_id), and the
-# transaction delegates the pool's stake credential to the pool, registering it first if
-# it is not.
+# Registration with the smallest pool_id above the new one, or the Tail). Each anchor links
+# to the new node. When one node is both, the Create spends it once (CreateOneAnchor);
+# otherwise it spends both (CreateTwoAnchors). The outputs come in the order the validator
+# checks: the new node, the crch anchor, the pool anchor. The pool's cold key signs (its
+# hash is pool_id).
 #
 # A pool that already has an active node is skipped, so the script can run again.
 #

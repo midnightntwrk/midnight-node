@@ -241,7 +241,7 @@ impl RegistrationDepositRow {
 /// granularity assumes: a transaction at the set may leave several nodes there
 /// (the anchors of a `Create` or `Deactivate`, the nodes of `Init`). Ordering by
 /// `tx_out.index` picks its first output there, which the validator fixes as
-/// the node the transaction is about (rule 10, Changes).
+/// the node the transaction is about (MIP rule 10).
 ///
 /// Transactions that failed phase-2 validation are left out: they created no
 /// outputs.
@@ -327,11 +327,9 @@ pub(crate) async fn get_block_epoch(
 /// Returns the number of the newest Cardano block that cannot be rolled back,
 /// which is `security_parameter` blocks behind the one db-sync has last.
 ///
-/// This is deliberately not derived from any Midnight block's Cardano
-/// reference. A node replaying history asks about references that are months
-/// old, and reading ahead to them would read ahead by nothing; the point of
-/// this bound is to reach the part of Cardano that exists *now*, so one query
-/// can answer the whole replay.
+/// Deliberately not derived from any Midnight block's Cardano reference: a
+/// replaying node's references are months old, and the read-ahead must reach
+/// the part of Cardano that exists *now*.
 pub(crate) async fn get_latest_stable_block(
 	pool: &Pool<Postgres>,
 	security_parameter: u32,

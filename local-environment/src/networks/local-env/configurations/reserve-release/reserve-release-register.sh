@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Reserve release, step 1 (reserve.typ diagram 10): registers reserve_logic_v2's stake
+# Reserve release, step 1: registers reserve_logic_v2's stake
 # credential, which every Reserve spend withdraws from once it is the Reserve's logic, and
 # mints its "main" and "staging" init tokens into the wallet by spending the seed UTxO
 # contract-compiler compiled in (simple-tx output 17).
