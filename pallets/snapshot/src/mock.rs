@@ -17,7 +17,7 @@ use crate as pallet_snapshot;
 use crate::{SnapshotCandidates, SnapshotLocksSource};
 use frame_support::{construct_runtime, derive_impl, parameter_types};
 use midnight_primitives_snapshot::{
-	CandidateTerms, SnapshotCandidate, SnapshotLock, StakeCredential,
+	CandidateTerms, SnapshotCandidate, SnapshotLock, StakeCredential, StakeWeights,
 };
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
 use sp_runtime::BuildStorage;
@@ -57,24 +57,33 @@ thread_local! {
 	/// The calls to `prune_inactive`, and how many registrations each call still finds.
 	static PRUNED_REGISTRATIONS: RefCell<(Vec<(u32, u32)>, Vec<u32>)> =
 		const { RefCell::new((Vec::new(), Vec::new())) };
-	/// The current `cnight_weight`, and the epoch Cardano is read through.
-	static CNIGHT_WEIGHT: RefCell<((u64, u64), Option<u32>)> = const { RefCell::new(((1, 1), None)) };
+	/// The current stake weights, and the epoch Cardano is read through.
+	static STAKE_WEIGHTS: RefCell<(StakeWeights, Option<u32>)> =
+		const { RefCell::new((UNIT_WEIGHTS, None)) };
 }
+
+/// `ada_weight` and `cnight_weight` both 1.
+pub const UNIT_WEIGHTS: StakeWeights = StakeWeights { ada: (1, 1), cnight: (1, 1) };
 
 /// Sets the current `cnight_weight`, as governance would.
 pub fn set_cnight_weight(weight: (u64, u64)) {
-	CNIGHT_WEIGHT.with(|w| w.borrow_mut().0 = weight);
+	STAKE_WEIGHTS.with(|w| w.borrow_mut().0.cnight = weight);
+}
+
+/// Sets the current `ada_weight`, as governance would.
+pub fn set_ada_weight(weight: (u64, u64)) {
+	STAKE_WEIGHTS.with(|w| w.borrow_mut().0.ada = weight);
 }
 
 /// Sets the epoch Cardano is read through, as registrations reading would.
 pub fn set_read_through(epoch: u32) {
-	CNIGHT_WEIGHT.with(|w| w.borrow_mut().1 = Some(epoch));
+	STAKE_WEIGHTS.with(|w| w.borrow_mut().1 = Some(epoch));
 }
 
-pub struct MockCnightWeight;
-impl frame_support::traits::Get<(u64, u64)> for MockCnightWeight {
-	fn get() -> (u64, u64) {
-		CNIGHT_WEIGHT.with(|w| w.borrow().0)
+pub struct MockStakeWeights;
+impl frame_support::traits::Get<StakeWeights> for MockStakeWeights {
+	fn get() -> StakeWeights {
+		STAKE_WEIGHTS.with(|w| w.borrow().0)
 	}
 }
 
@@ -189,7 +198,7 @@ impl SnapshotCandidates for MockCandidates {
 	}
 
 	fn read_through() -> Option<McEpochNumber> {
-		CNIGHT_WEIGHT.with(|w| w.borrow().1.map(McEpochNumber))
+		STAKE_WEIGHTS.with(|w| w.borrow().1.map(McEpochNumber))
 	}
 
 	fn prune_inactive(settled: McEpochNumber, max: u32) -> u32 {
@@ -248,7 +257,7 @@ impl pallet_snapshot::Config for Test {
 	type Locks = MockLocks;
 	type MaxLocksVisitedPerBlock = MaxLocksVisitedPerBlock;
 	type MaxPrunedPerBlock = MaxPrunedPerBlock;
-	type CnightWeight = MockCnightWeight;
+	type StakeWeights = MockStakeWeights;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
 	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
@@ -258,7 +267,7 @@ impl pallet_snapshot::Config for Test {
 pub fn new_test_ext() -> sp_io::TestExternalities {
 	set_registrations(None, &[]);
 	set_locks(0, &[]);
-	CNIGHT_WEIGHT.with(|w| *w.borrow_mut() = ((1, 1), None));
+	STAKE_WEIGHTS.with(|w| *w.borrow_mut() = (UNIT_WEIGHTS, None));
 	PRUNED_LOCKS.with(|p| *p.borrow_mut() = (Vec::new(), Vec::new()));
 	PRUNED_REGISTRATIONS.with(|p| *p.borrow_mut() = (Vec::new(), Vec::new()));
 	let storage = RuntimeGenesisConfig::default().build_storage().unwrap();

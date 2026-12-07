@@ -73,6 +73,35 @@ pub const DEFAULT_MAX_PRUNED_PER_BLOCK: u32 = 2_000;
 /// what pools declare.
 pub const DEFAULT_MAX_OWNERS_PER_POOL: u32 = 64;
 
+/// The stake weights a snapshot takes (MIP rule 25), each as (numerator, denominator) with
+/// the denominator above 0.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct StakeWeights {
+	/// `ada_weight`: the virtual stake of one lovelace of ADA stake.
+	pub ada: (u64, u64),
+	/// `cnight_weight`: the virtual stake of one STAR of staked cNIGHT.
+	pub cnight: (u64, u64),
+}
+
+impl StakeWeights {
+	/// `floor(lovelace × ada_weight)`: one delegator's term of virtual stake (MIP rule 19).
+	pub fn ada_term(&self, lovelace: u64) -> u128 {
+		let (numerator, denominator) = self.ada;
+		u128::from(lovelace) * u128::from(numerator) / u128::from(denominator.max(1))
+	}
+}
+
 /// A registered candidate of a snapshot, as Cardano states it (MIP rules 18, 19 and 23).
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct PoolStakeHeader {
@@ -185,8 +214,9 @@ pub struct SnapshotPool {
 	/// has walked it; 0 for a pool not registered on Cardano or without an active node at
 	/// the snapshot point.
 	pub cnight: Option<u128>,
-	/// `virtual_stake(O)` (MIP rule 19): `ada(O)` plus, for each lock that counts and names
-	/// the pool, `floor(cNIGHT(L) × cnight_weight)` with the snapshot's `cnight_weight`.
+	/// The pool's virtual stake as committee selection weighs it: `floor(ada(O) ×
+	/// ada_weight)` plus, for each lock that counts and names the pool, `floor(cNIGHT(L) ×
+	/// cnight_weight)`, with the snapshot's weights (MIP rule 19).
 	/// Once the lock pass has walked the pool; 0 for a pool Cardano did not hold as
 	/// registered, which is not a candidate of the snapshot.
 	pub virtual_stake: Option<u128>,
@@ -262,7 +292,7 @@ pub struct PoolPayees {
 pub struct SelectionCandidate {
 	/// The pool.
 	pub pool_id: MainchainKeyHash,
-	/// Its virtual stake in lovelace, saturated to `u64`, the stake type selection weighs by.
+	/// Its virtual stake, saturated to `u64`, the stake type selection weighs by.
 	pub virtual_stake: u64,
 	/// Its cross-chain key at the snapshot's registration point.
 	pub cross_chain_pub_key: Vec<u8>,
@@ -425,6 +455,10 @@ decl_runtime_apis! {
 		/// The `cnight_weight` of `snapshot` as (numerator, denominator), or `None` while
 		/// its headers are not in.
 		fn cnight_weight(snapshot: McEpochNumber) -> Option<(u64, u64)>;
+
+		/// The `ada_weight` of `snapshot` as (numerator, denominator), or `None` while its
+		/// headers are not in.
+		fn ada_weight(snapshot: McEpochNumber) -> Option<(u64, u64)>;
 
 		/// Where Phase 2 stands, or `None` while no snapshot's rows are due.
 		fn next_stake_rows() -> Option<StakeRowsRequest>;

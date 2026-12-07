@@ -43,15 +43,15 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(1_u64.saturating_mul(n.into())))
 	}
 
-	/// One header read per row, and one chunk write per pool the page touches (at most
-	/// one per row). Placeholder until benchmarks are run.
+	/// One header read per row, and per pool the page touches (at most one per row) a chunk
+	/// write and a read and write of its ADA stake. Placeholder until benchmarks are run.
 	fn set_stake_rows(n: u32) -> Weight {
 		Weight::from_parts(10_000_000, 1500)
 			.saturating_add(Weight::from_parts(1_000_000, 100).saturating_mul(n.into()))
-			.saturating_add(T::DbWeight::get().reads(3_u64))
-			.saturating_add(T::DbWeight::get().reads(1_u64.saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().reads(4_u64))
+			.saturating_add(T::DbWeight::get().reads(2_u64.saturating_mul(n.into())))
 			.saturating_add(T::DbWeight::get().writes(2_u64))
-			.saturating_add(T::DbWeight::get().writes(2_u64.saturating_mul(n.into())))
+			.saturating_add(T::DbWeight::get().writes(3_u64.saturating_mul(n.into())))
 	}
 }
 

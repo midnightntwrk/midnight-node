@@ -53,6 +53,7 @@ fn snapshot() {
 					margin: (1, 10),
 					owners: vec![[10; 28]],
 					virtual_stake: 1_000,
+					ada_weight: (1, 1),
 					cnight_weight: (1, 1),
 				},
 				rows: vec![vec![(OWNER, 200), (D1, 300)], vec![(D2, 100)]],
@@ -73,6 +74,7 @@ fn snapshot() {
 					margin: (0, 1),
 					owners: vec![],
 					virtual_stake: 0,
+					ada_weight: (1, 1),
 					cnight_weight: (1, 1),
 				},
 				rows: vec![],
@@ -229,6 +231,46 @@ fn an_epoch_is_split_then_settled_in_the_mips_order() {
 		assert_eq!(ChunkCount::<Test>::get(e(5)), chunks.len() as u32);
 		System::assert_has_event(Event::<Test>::EpochSettled { epoch: e(5) }.into());
 		assert_eq!(SettlementCursor::<Test>::get(), None);
+	});
+}
+
+#[test]
+fn ada_weight_weighs_the_pledge_and_each_delegator() {
+	assert_eq!(ada_stake(300, (1, 2)), 150);
+	assert_eq!(ada_stake(301, (1, 2)), 150, "each row is floored");
+	assert_eq!(ada_stake(300, (0, 1)), 0);
+	assert_eq!(ada_stake(300, (1, 0)), 0, "a zero denominator weighs nothing");
+	new_test_ext().execute_with(|| {
+		snapshot();
+		// At ada_weight 1/2 pool A's rows weigh 100 + 150 + 50, and the lock still 400.
+		with_state(|s| {
+			let terms = &mut s.pools.get_mut(&A).unwrap().terms;
+			terms.ada_weight = (1, 2);
+			terms.virtual_stake = 700;
+		});
+		release(u128::MAX / 2);
+		rewards_of_epoch_5();
+		run_until_settled();
+
+		// shared = 810,001 over 700: the pledge 115,714, D1 173,571, D2 57,857, the lock
+		// 462,857, and the floors leave 2 to the operator.
+		let split = PoolSplits::<Test>::get(e(5), A).unwrap();
+		assert_eq!(split.stake, 700);
+		assert_eq!(split.pledge, 100);
+		assert_eq!(split.delegators, 173_571 + 57_857);
+		assert_eq!(split.locks, 462_857);
+		assert_eq!(split.remainder, 2);
+		assert_eq!(split.operator, 190_000 + 115_714 + 2);
+		let to = |credential| {
+			paid()
+				.into_iter()
+				.find(|(entry, ..)| {
+					*entry == pool(A, RewardPayee::Delegator { stake_credential: credential })
+				})
+				.map(|(_, _, amount)| amount)
+		};
+		assert_eq!(to(D1), Some(173_571));
+		assert_eq!(to(D2), Some(57_857));
 	});
 }
 
@@ -421,6 +463,7 @@ mod block_rewards {
 					base_draw,
 					producer_reward,
 					treasury_reward,
+					..
 				}) => Some((
 					cardano_epoch.0,
 					operator_id,
@@ -494,6 +537,180 @@ mod block_rewards {
 			assert_eq!(epoch.treasury, TREASURY);
 			assert_eq!(epoch.pools.len(), 2);
 			assert!(epoch.pools.iter().all(|(_, _, split)| split.is_some()));
+		});
+	}
+}
+
+mod parameters {
+	use super::*;
+	use crate::{
+		LatestParametersVersion, RewardParameters, migrations::InitializeRewardParameters,
+	};
+	use frame_support::{assert_noop, assert_ok, traits::OnRuntimeUpgrade};
+
+	/// Version 2 of the mock's parameters: twice the blocks a year, `R` halved.
+	fn version_2(activation_slot: u64) -> RewardParametersV1 {
+		RewardParametersV1 {
+			version: 2,
+			activation_slot,
+			expected_blocks_per_year: 2_000,
+			distribution_rate_n: 1,
+			distribution_rate_d: 2_000,
+			max_updates_per_block: 2,
+			..InitialParameters::get()
+		}
+	}
+
+	fn set(parameters: RewardParametersV1) -> DispatchResult {
+		Rewards::set_reward_parameters(RuntimeOrigin::root(), parameters)
+	}
+
+	fn at_slot(slot: u64) {
+		with_state(|s| s.slot = slot);
+	}
+
+	#[test]
+	fn genesis_writes_version_1_active_from_slot_0() {
+		new_test_ext().execute_with(|| {
+			assert_eq!(LatestParametersVersion::<Test>::get(), Some(1));
+			assert_eq!(Rewards::active_parameters(), Some(InitialParameters::get()));
+			assert_eq!(Rewards::parameter_history(), vec![InitialParameters::get()]);
+		});
+	}
+
+	#[test]
+	fn a_version_applies_from_its_activation_slot() {
+		new_test_ext().execute_with(|| {
+			at_slot(10);
+			assert_ok!(set(version_2(20)));
+			System::assert_last_event(
+				Event::RewardParametersSet { version: 2, activation_slot: 20 }.into(),
+			);
+			assert_eq!(Rewards::active_parameters().map(|p| p.version), Some(1));
+			at_slot(20);
+			assert_eq!(Rewards::active_parameters().map(|p| p.version), Some(2));
+			assert_eq!(Rewards::parameter_history().len(), 2);
+		});
+	}
+
+	#[test]
+	fn a_block_draws_and_settles_with_the_active_version() {
+		new_test_ext().execute_with(|| {
+			at_slot(1);
+			assert_ok!(set(version_2(5)));
+			with_state(|s| s.author = Some(Authorship { mc_epoch: e(5), pool: Some(A) }));
+			at_slot(5);
+			block();
+			// R = 1/2,000 of 10^12.
+			assert_eq!(Rewards::rewards_state().cumulative_base_draw, 500_000_000);
+			System::assert_has_event(
+				Event::BlockRewardRecorded {
+					parameters_version: Some(2),
+					cardano_epoch: e(5),
+					operator_id: Some(A),
+					base_draw: 500_000_000,
+					producer_reward: 475_000_000,
+					treasury_reward: 25_000_000,
+				}
+				.into(),
+			);
+		});
+	}
+
+	#[test]
+	fn settlement_pays_at_most_max_updates_per_block() {
+		new_test_ext().execute_with(|| {
+			snapshot();
+			release(u128::MAX / 2);
+			rewards_of_epoch_5();
+			// The mock's bound is 4; version 2 lowers it to 2.
+			assert_ok!(set(version_2(1)));
+			at_slot(1);
+			assert_eq!(block(), 2);
+		});
+	}
+
+	#[test]
+	fn versions_are_gapless_and_activate_later() {
+		new_test_ext().execute_with(|| {
+			at_slot(10);
+			let mut skip = version_2(20);
+			skip.version = 3;
+			assert_noop!(set(skip), Error::<Test>::VersionNotNext);
+			assert_noop!(set(version_2(10)), Error::<Test>::ActivationNotLater);
+			assert_ok!(set(version_2(20)));
+			let mut version_3 = version_2(20);
+			version_3.version = 3;
+			assert_noop!(set(version_3), Error::<Test>::ActivationNotLater);
+		});
+	}
+
+	#[test]
+	fn the_mips_checks_and_the_monetary_parameters_hold() {
+		new_test_ext().execute_with(|| {
+			let mut not_derived = version_2(1);
+			not_derived.distribution_rate_d = 1_000;
+			assert_noop!(set(not_derived), Error::<Test>::DistributionRateNotDerived);
+
+			let mut zero = version_2(1);
+			zero.fixed_subsidy_d = 0;
+			assert_noop!(set(zero), Error::<Test>::ZeroParameter);
+
+			let mut subsidy = version_2(1);
+			(subsidy.fixed_subsidy_n, subsidy.fixed_subsidy_d) = (90, 100);
+			assert_noop!(set(subsidy), Error::<Test>::MonetaryParameterChanged);
+
+			// `pi` doubled with `R` derived from it is still a monetary change.
+			let mut pi = version_2(1);
+			(pi.initial_expansion_n, pi.distribution_rate_n, pi.distribution_rate_d) =
+				(2, 1, 1_000);
+			assert_noop!(set(pi), Error::<Test>::MonetaryParameterChanged);
+
+			let mut bound = version_2(1);
+			bound.max_updates_per_block = 5;
+			assert_noop!(set(bound.clone()), Error::<Test>::UpdatesPerBlockOutOfRange);
+			bound.max_updates_per_block = 0;
+			assert_noop!(set(bound), Error::<Test>::UpdatesPerBlockOutOfRange);
+
+			assert_noop!(
+				Rewards::set_reward_parameters(RuntimeOrigin::signed(1), version_2(1)),
+				sp_runtime::DispatchError::BadOrigin
+			);
+		});
+	}
+
+	#[test]
+	fn the_migration_writes_version_1_from_the_upgrade_slot_once() {
+		new_test_ext().execute_with(|| {
+			// A chain from before the parameters.
+			RewardParameters::<Test>::remove(1);
+			LatestParametersVersion::<Test>::kill();
+			assert_eq!(Rewards::active_parameters(), None);
+			System::set_block_number(1);
+			at_slot(42);
+
+			InitializeRewardParameters::<Test>::on_runtime_upgrade();
+			let expected = RewardParametersV1 { activation_slot: 42, ..InitialParameters::get() };
+			assert_eq!(Rewards::active_parameters(), Some(expected.clone()));
+			System::assert_last_event(
+				Event::RewardParametersSet { version: 1, activation_slot: 42 }.into(),
+			);
+
+			let events = System::events().len();
+			InitializeRewardParameters::<Test>::on_runtime_upgrade();
+			assert_eq!(Rewards::parameter_history(), vec![expected]);
+			assert_eq!(System::events().len(), events);
+		});
+	}
+
+	#[test]
+	fn without_parameters_nothing_is_drawn_or_settled() {
+		new_test_ext().execute_with(|| {
+			RewardParameters::<Test>::remove(1);
+			LatestParametersVersion::<Test>::kill();
+			with_state(|s| s.author = Some(Authorship { mc_epoch: e(5), pool: Some(A) }));
+			assert_eq!(block(), 0);
+			assert_eq!(Rewards::rewards_state().cumulative_base_draw, 0);
 		});
 	}
 }

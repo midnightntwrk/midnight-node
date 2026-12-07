@@ -13,7 +13,7 @@
 
 //! Runtime API: block rewards, their split and their settlement.
 
-use crate::PoolSplit;
+use crate::{PoolSplit, RewardParametersV1};
 use alloc::vec::Vec;
 use parity_scale_codec::{Decode, Encode};
 use scale_info::TypeInfo;
@@ -52,5 +52,10 @@ sp_api::decl_runtime_apis! {
 		fn epoch_rewards(epoch: McEpochNumber) -> EpochRewards;
 		/// STAR credited to each reward address by settlement.
 		fn credited_rewards() -> Vec<([u8; 32], u128)>;
+		/// Every version of the reward parameters, oldest first.
+		fn reward_parameters() -> Vec<RewardParametersV1>;
+		/// The version that applies at the block's slot: the newest whose `activation_slot`
+		/// is not after it.
+		fn active_reward_parameters() -> Option<RewardParametersV1>;
 	}
 }

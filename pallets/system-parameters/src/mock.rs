@@ -98,6 +98,7 @@ pub fn new_test_ext_with_genesis(
 			num_permissioned_candidates: num_permissioned,
 			num_registered_candidates: num_registered,
 		},
+		ada_weight: None,
 		_marker: Default::default(),
 	}
 	.assimilate_storage(&mut t)

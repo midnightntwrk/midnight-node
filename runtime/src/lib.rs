@@ -1020,12 +1020,45 @@ parameter_types! {
 	pub const MaxLocksVisitedPerBlock: u32 =
 		midnight_primitives_snapshot::DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK;
 	pub const MaxSettlementStepsPerBlock: u32 = pallet_rewards::DEFAULT_MAX_SETTLEMENT_STEPS_PER_BLOCK;
-	// The native rewards MIP's provisional values, to be ratified: the reward Reserve at
-	// activation (the Cardano Reserve's NIGHT), `R = R_a / gamma` with `R_a = 21/250` and
-	// six-second blocks, and the 95/100 fixed subsidy.
+	// The reward Reserve at activation, the Cardano Reserve's NIGHT: a constant of the chain,
+	// not a parameter (native rewards MIP, Terminology and units).
 	pub const InitialRewardReserve: u128 = 6_000_000_000_873_988;
-	pub const DistributionRate: (u128, u128) = (7, 438_000_000);
-	pub const FixedSubsidy: (u128, u128) = (95, 100);
+	// Version 1 of the reward parameters, the native rewards MIP's provisional values, to be
+	// ratified: `pi = 3/100`, `B = 1/4`, `T = 1/20` and six-second blocks give
+	// `R_a = 21/250` and `R = 7/438,000,000`; the subsidy is 95/100. The split form's
+	// identifier and hash and the publication hash are zero until the MIP fixes them.
+	pub InitialRewardParameters: pallet_rewards::RewardParametersV1 =
+		pallet_rewards::RewardParametersV1 {
+			version: 1,
+			activation_slot: 0,
+			initial_expansion_n: 3,
+			initial_expansion_d: 100,
+			reserve_allocation_n: 1,
+			reserve_allocation_d: 4,
+			treasury_allocation_n: 1,
+			treasury_allocation_d: 20,
+			expected_blocks_per_year: 31_536_000_000 / SLOT_DURATION,
+			distribution_rate_n: 7,
+			distribution_rate_d: 438_000_000,
+			fixed_subsidy_n: 95,
+			fixed_subsidy_d: 100,
+			recipient_split_policy: [0; 32],
+			recipient_policy_hash: [0; 32],
+			max_updates_per_block: MaxSettlementStepsPerBlock::get(),
+			publication_hash: [0; 32],
+			governance_action_hash: [0; 32],
+		};
+}
+
+/// The slot of the block being executed, for `pallet_rewards`.
+#[cfg(feature = "decentralization")]
+pub struct CurrentSlot;
+
+#[cfg(feature = "decentralization")]
+impl frame_support::traits::Get<u64> for CurrentSlot {
+	fn get() -> u64 {
+		*ConsensusEngine::current_slot()
+	}
 }
 
 #[cfg(feature = "decentralization")]
@@ -1034,7 +1067,7 @@ impl pallet_snapshot::Config for Runtime {
 	type Locks = candidate_registrations::NightStakingSnapshotLocks;
 	type MaxLocksVisitedPerBlock = MaxLocksVisitedPerBlock;
 	type MaxPrunedPerBlock = MaxPrunedPerBlock;
-	type CnightWeight = candidate_registrations::SystemParametersCnightWeight;
+	type StakeWeights = candidate_registrations::SystemParametersStakeWeights;
 	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
 	type MaxOwnersPerPool = MaxOwnersPerPool;
 	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
@@ -1050,8 +1083,9 @@ impl pallet_rewards::Config for Runtime {
 	type MaxSettlementStepsPerBlock = MaxSettlementStepsPerBlock;
 	type BlockAuthor = rewards::CommitteeBlockAuthor;
 	type InitialRewardReserve = InitialRewardReserve;
-	type DistributionRate = DistributionRate;
-	type FixedSubsidy = FixedSubsidy;
+	type InitialParameters = InitialRewardParameters;
+	type CurrentSlot = CurrentSlot;
+	type GovernanceOrigin = EnsureRoot<AccountId>;
 }
 
 impl pallet_system_parameters::Config for Runtime {
@@ -1599,6 +1633,14 @@ impl_runtime_apis! {
 
 		fn credited_rewards() -> Vec<([u8; 32], u128)> {
 			Rewards::credited_rewards()
+		}
+
+		fn reward_parameters() -> Vec<pallet_rewards::RewardParametersV1> {
+			Rewards::parameter_history()
+		}
+
+		fn active_reward_parameters() -> Option<pallet_rewards::RewardParametersV1> {
+			Rewards::active_parameters()
 		}
 	}
 
@@ -2218,6 +2260,10 @@ impl_runtime_apis! {
 
 		fn cnight_weight(snapshot: sidechain_domain::McEpochNumber) -> Option<(u64, u64)> {
 			Snapshot::cnight_weight(snapshot)
+		}
+
+		fn ada_weight(snapshot: sidechain_domain::McEpochNumber) -> Option<(u64, u64)> {
+			Snapshot::ada_weight(snapshot)
 		}
 
 		fn pool_payees(

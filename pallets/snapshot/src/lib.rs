@@ -37,16 +37,22 @@
 //! Each candidate's reward address and fixed cost are copied from the registrations pallet
 //! when its headers arrive, since that pallet keeps only a few epochs of history.
 //!
-//! ## `cnight_weight`
+//! ## `ada_weight` and `cnight_weight`
 //!
-//! Snapshot `S` takes the `cnight_weight` that was in storage at the start of the first block
+//! Snapshot `S` takes the stake weights that were in storage at the start of the first block
 //! whose Cardano reference had reached the end of epoch `S - 4` (MIP rule 25), so a change
-//! counts from the next snapshot. Each block notes the weight at its start; when a block finds
-//! Cardano read through a newer epoch, the weight noted at the start of the block that got
-//! there is recorded under that epoch. Snapshot `S` takes the first record at or after epoch
+//! counts from the next snapshot. Each block notes the weights at its start; when a block finds
+//! Cardano read through a newer epoch, the weights noted at the start of the block that got
+//! there are recorded under that epoch. Snapshot `S` takes the first record at or after epoch
 //! `S - 4`. A record serves the epochs a catch-up skipped, and a snapshot older than every
-//! record takes the oldest. The value is fixed into the snapshot with its headers, and the lock
-//! pass weighs each lock with it into the pool's virtual stake (rule 19).
+//! record takes the oldest. The weights are fixed into the snapshot with its headers.
+//!
+//! The lock pass weighs each lock with `cnight_weight` into the pool's virtual stake, and
+//! Phase 2 each delegator's row with `ada_weight` ([`PoolAdaStake`]), each term rounded down
+//! on its own (rule 19); the reward split reads those terms. Committee selection does not
+//! wait for Phase 2, so it weighs the pool's ADA as a whole, `floor(ada(O) × ada_weight)`:
+//! the same sum whenever `ada_weight` is a whole number, 1 at activation included, and above
+//! it by less than the pool's delegator count otherwise.
 //!
 //! ## Where ADA delegators' shares go
 //!
@@ -173,7 +179,7 @@ pub mod pallet {
 	use midnight_primitives_snapshot::{
 		CandidateTerms, DelegatorPayee, DelegatorPayout, LockAddresses, PoolPayees,
 		PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET, SnapshotLock,
-		SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest,
+		SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest, StakeWeights,
 	};
 	use sidechain_domain::UtxoId;
 
@@ -209,9 +215,8 @@ pub mod pallet {
 		#[pallet::constant]
 		type MaxPrunedPerBlock: Get<u32>;
 
-		/// The current `cnight_weight` as (numerator, denominator), denominator above 0:
-		/// the lovelace of virtual stake per STAR of staked cNIGHT (MIP rule 25).
-		type CnightWeight: Get<(u64, u64)>;
+		/// The current `ada_weight` and `cnight_weight` (MIP rule 25).
+		type StakeWeights: Get<StakeWeights>;
 
 		/// How many candidates one snapshot may hold: Phase 1 carries them all in one
 		/// inherent.
@@ -401,6 +406,19 @@ pub mod pallet {
 		ValueQuery,
 	>;
 
+	/// Each pool's ADA terms of virtual stake in each snapshot: the sum of
+	/// `floor(lovelace(D) × ada_weight)` over its rows, complete once Phase 2 is.
+	#[pallet::storage]
+	pub type PoolAdaStake<T: Config> = StorageDoubleMap<
+		_,
+		Twox64Concat,
+		McEpochNumber,
+		Blake2_128Concat,
+		MainchainKeyHash,
+		u128,
+		ValueQuery,
+	>;
+
 	/// The address the counting locks of each owner name per pool, in each snapshot: where an
 	/// ADA delegator's share goes when its stake credential is that owner.
 	#[pallet::storage]
@@ -434,20 +452,20 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type Escrow<T: Config> = StorageMap<_, Identity, StakeCredential, u128, ValueQuery>;
 
-	/// The `cnight_weight` each snapshot took, fixed with its headers.
+	/// The stake weights each snapshot took, fixed with its headers.
 	#[pallet::storage]
-	pub type SnapshotCnightWeight<T: Config> =
-		StorageMap<_, Twox64Concat, McEpochNumber, (u64, u64), OptionQuery>;
+	pub type SnapshotStakeWeights<T: Config> =
+		StorageMap<_, Twox64Concat, McEpochNumber, StakeWeights, OptionQuery>;
 
-	/// `cnight_weight` as it was at the start of the first block that found Cardano read
+	/// The stake weights as they were at the start of the first block that found Cardano read
 	/// through each epoch. Epochs a catch-up skipped have no record of their own.
 	#[pallet::storage]
-	pub type CnightWeightHistory<T: Config> =
-		StorageMap<_, Twox64Concat, McEpochNumber, (u64, u64), OptionQuery>;
+	pub type StakeWeightsHistory<T: Config> =
+		StorageMap<_, Twox64Concat, McEpochNumber, StakeWeights, OptionQuery>;
 
-	/// The oldest and the newest epoch of [`CnightWeightHistory`].
+	/// The oldest and the newest epoch of [`StakeWeightsHistory`].
 	#[pallet::storage]
-	pub type CnightWeightRecorded<T: Config> =
+	pub type StakeWeightsRecorded<T: Config> =
 		StorageValue<_, (McEpochNumber, McEpochNumber), OptionQuery>;
 
 	/// Every snapshot up to this one is to be removed: their rewards are settled.
@@ -478,9 +496,9 @@ pub mod pallet {
 	pub type ReadySnapshots<T: Config> =
 		StorageValue<_, (McEpochNumber, McEpochNumber), OptionQuery>;
 
-	/// `cnight_weight` at the start of the current block, for the next block to record.
+	/// The stake weights at the start of the current block, for the next block to record.
 	#[pallet::storage]
-	pub type CnightWeightAtBlockStart<T: Config> = StorageValue<_, (u64, u64), OptionQuery>;
+	pub type StakeWeightsAtBlockStart<T: Config> = StorageValue<_, StakeWeights, OptionQuery>;
 
 	/// Whether all of each snapshot's rows are in.
 	#[pallet::storage]
@@ -593,7 +611,7 @@ pub mod pallet {
 			// Pre-account for the on_finalize write that clears the flag.
 			T::DbWeight::get()
 				.writes(1)
-				.saturating_add(Self::record_cnight_weight())
+				.saturating_add(Self::record_stake_weights())
 				.saturating_add(Self::lock_pass_step())
 				.saturating_add(Self::prune_step())
 				.saturating_add(Self::prune_locks_step())
@@ -753,7 +771,7 @@ pub mod pallet {
 
 		fn store_pool_stake(snapshot: McEpochNumber, pools: PoolStakeBatch<T>) {
 			let count = pools.len() as u32;
-			SnapshotCnightWeight::<T>::insert(snapshot, Self::cnight_weight_of(snapshot));
+			SnapshotStakeWeights::<T>::insert(snapshot, Self::stake_weights_of(snapshot));
 			// The same candidates `checked_pool_stake` matched the headers against.
 			let candidates: alloc::collections::BTreeMap<_, _> =
 				T::Candidates::candidates(snapshot)
@@ -860,7 +878,7 @@ pub mod pallet {
 			let cnight: u128 = locks.iter().map(|l| l.cnight).fold(0, u128::saturating_add);
 			// Fixed with the headers, which start the pass.
 			let (numerator, denominator) =
-				SnapshotCnightWeight::<T>::get(cursor.snapshot).unwrap_or((0, 1));
+				SnapshotStakeWeights::<T>::get(cursor.snapshot).map_or((0, 1), |w| w.cnight);
 			let lock_stake: u128 = locks
 				.iter()
 				.map(|l| {
@@ -896,43 +914,56 @@ pub mod pallet {
 			visited.saturating_add(db.writes(written.saturating_add(4)))
 		}
 
-		/// Records the weight noted at the start of the previous block under every epoch that
+		/// Records the weights noted at the start of the previous block under every epoch that
 		/// block's Cardano reading reached for the first time, then notes this block's. Runs
 		/// before the block's inherents, so a change made in a block counts only from the
 		/// next one.
-		fn record_cnight_weight() -> Weight {
+		fn record_stake_weights() -> Weight {
 			let db = T::DbWeight::get();
-			if let (Some(read), Some(weight)) =
-				(T::Candidates::read_through(), CnightWeightAtBlockStart::<T>::get())
+			if let (Some(read), Some(weights)) =
+				(T::Candidates::read_through(), StakeWeightsAtBlockStart::<T>::get())
 			{
-				match CnightWeightRecorded::<T>::get() {
+				match StakeWeightsRecorded::<T>::get() {
 					None => {
-						CnightWeightHistory::<T>::insert(read, weight);
-						CnightWeightRecorded::<T>::put((read, read));
+						StakeWeightsHistory::<T>::insert(read, weights);
+						StakeWeightsRecorded::<T>::put((read, read));
 					},
 					Some((oldest, newest)) if read > newest => {
-						CnightWeightHistory::<T>::insert(read, weight);
-						CnightWeightRecorded::<T>::put((oldest, read));
+						StakeWeightsHistory::<T>::insert(read, weights);
+						StakeWeightsRecorded::<T>::put((oldest, read));
 					},
 					Some(_) => {},
 				}
 			}
-			CnightWeightAtBlockStart::<T>::put(T::CnightWeight::get());
+			StakeWeightsAtBlockStart::<T>::put(T::StakeWeights::get());
 			db.reads_writes(4, 3)
 		}
 
-		/// The `cnight_weight` snapshot `snapshot` takes: the first record at or after the
-		/// epoch whose end is its snapshot point, `snapshot - SNAPSHOT_POINT_EPOCH_OFFSET`; the oldest when every record
-		/// is newer; the current value when none is old enough yet, which a snapshot whose
-		/// registration point is final never meets.
-		pub(crate) fn cnight_weight_of(snapshot: McEpochNumber) -> (u64, u64) {
-			let Some((oldest, newest)) = CnightWeightRecorded::<T>::get() else {
-				return T::CnightWeight::get();
+		/// The stake weights snapshot `snapshot` takes: the first record at or after the
+		/// epoch whose end is its snapshot point, `snapshot - SNAPSHOT_POINT_EPOCH_OFFSET`; the
+		/// oldest when every record is newer; the current values when none is old enough yet,
+		/// which a snapshot whose registration point is final never meets.
+		pub(crate) fn stake_weights_of(snapshot: McEpochNumber) -> StakeWeights {
+			let Some((oldest, newest)) = StakeWeightsRecorded::<T>::get() else {
+				return T::StakeWeights::get();
 			};
 			let target = snapshot.0.saturating_sub(SNAPSHOT_POINT_EPOCH_OFFSET).max(oldest.0);
 			(target..=newest.0)
-				.find_map(|epoch| CnightWeightHistory::<T>::get(McEpochNumber(epoch)))
-				.unwrap_or_else(T::CnightWeight::get)
+				.find_map(|epoch| StakeWeightsHistory::<T>::get(McEpochNumber(epoch)))
+				.unwrap_or_else(T::StakeWeights::get)
+		}
+
+		/// The pool's virtual stake as committee selection weighs it, before Phase 2:
+		/// `floor(ada(O) × ada_weight)` plus its locks' terms (see the crate docs, `ada_weight`
+		/// and `cnight_weight`).
+		fn selection_virtual_stake(
+			snapshot: McEpochNumber,
+			pool_id: MainchainKeyHash,
+			ada: u64,
+		) -> u128 {
+			let ada_weight =
+				SnapshotStakeWeights::<T>::get(snapshot).map_or(0, |weights| weights.ada_term(ada));
+			ada_weight.saturating_add(PoolLockStake::<T>::get(snapshot, pool_id))
 		}
 
 		/// Whether `snapshot` is ready for committee selection.
@@ -958,8 +989,7 @@ pub mod pallet {
 			let mut stakes: Vec<(MainchainKeyHash, u64)> = PoolStakes::<T>::iter_prefix(snapshot)
 				.filter(|(_, stake)| stake.status.is_registered())
 				.map(|(pool_id, stake)| {
-					let virtual_stake = u128::from(stake.ada)
-						.saturating_add(PoolLockStake::<T>::get(snapshot, pool_id));
+					let virtual_stake = Self::selection_virtual_stake(snapshot, pool_id, stake.ada);
 					(pool_id, u64::try_from(virtual_stake).unwrap_or(u64::MAX))
 				})
 				.filter(|(_, virtual_stake)| *virtual_stake > 0)
@@ -1031,9 +1061,19 @@ pub mod pallet {
 			Some((address, amount))
 		}
 
+		/// The stake weights `snapshot` took, once its headers are in.
+		pub fn stake_weights(snapshot: McEpochNumber) -> Option<StakeWeights> {
+			SnapshotStakeWeights::<T>::get(snapshot)
+		}
+
 		/// The `cnight_weight` `snapshot` took, once its headers are in.
 		pub fn cnight_weight(snapshot: McEpochNumber) -> Option<(u64, u64)> {
-			SnapshotCnightWeight::<T>::get(snapshot)
+			Self::stake_weights(snapshot).map(|weights| weights.cnight)
+		}
+
+		/// The `ada_weight` `snapshot` took, once its headers are in.
+		pub fn ada_weight(snapshot: McEpochNumber) -> Option<(u64, u64)> {
+			Self::stake_weights(snapshot).map(|weights| weights.ada)
 		}
 
 		/// The rewards of every Cardano epoch up to `settled` are settled: selection stops taking
@@ -1123,14 +1163,15 @@ pub mod pallet {
 				5 => cleared!(PoolLockStake::<T>::clear_prefix(snapshot, limit, None)),
 				6 => cleared!(DelegatorAddresses::<T>::clear_prefix((snapshot,), limit, None)),
 				7 => cleared!(OwnerAddresses::<T>::clear_prefix(snapshot, limit, None)),
+				8 => cleared!(PoolAdaStake::<T>::clear_prefix(snapshot, limit, None)),
 				_ => {
 					PoolStakeCount::<T>::remove(snapshot);
 					RowsPools::<T>::remove(snapshot);
 					StakeRowsComplete::<T>::remove(snapshot);
 					LockPools::<T>::remove(snapshot);
 					LocksComplete::<T>::remove(snapshot);
-					SnapshotCnightWeight::<T>::remove(snapshot);
-					// TODO: prune `CnightWeightHistory` records no remaining snapshot reads: one small
+					SnapshotStakeWeights::<T>::remove(snapshot);
+					// TODO: prune `StakeWeightsHistory` records no remaining snapshot reads: one small
 					// entry per Cardano epoch.
 					PruneNext::<T>::put(McEpochNumber(snapshot.0.saturating_add(1)));
 					PruneStep::<T>::kill();
@@ -1284,7 +1325,18 @@ pub mod pallet {
 			let Some((cursor, chunks, completed)) = Self::walk_stake_rows(snapshot, &rows) else {
 				return;
 			};
+			// Fixed with the headers, which come before any row.
+			let weights = SnapshotStakeWeights::<T>::get(snapshot);
 			for (pool, index, chunk) in chunks {
+				if let Some(weights) = weights {
+					let ada_stake = chunk
+						.iter()
+						.map(|(_, lovelace)| weights.ada_term(*lovelace))
+						.fold(0u128, u128::saturating_add);
+					PoolAdaStake::<T>::mutate(snapshot, pool, |sum| {
+						*sum = sum.saturating_add(ada_stake)
+					});
+				}
 				StakeRows::<T>::insert(
 					(snapshot, pool, index),
 					StakeRowsChunk::<T>::truncate_from(chunk),
@@ -1320,8 +1372,7 @@ pub mod pallet {
 					cnight: locks_complete.then(|| PoolCnight::<T>::get(snapshot, pool_id)),
 					virtual_stake: locks_complete.then(|| {
 						if stake.status.is_registered() {
-							u128::from(stake.ada)
-								.saturating_add(PoolLockStake::<T>::get(snapshot, pool_id))
+							Self::selection_virtual_stake(snapshot, pool_id, stake.ada)
 						} else {
 							0
 						}

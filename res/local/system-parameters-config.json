@@ -6,5 +6,9 @@
     "d_parameter": {
         "num_permissioned_candidates": 3,
         "num_registered_candidates": 2
+    },
+    "ada_weight": {
+        "numerator": 1,
+        "denominator": 1
     }
 }

@@ -13,7 +13,10 @@
 
 //! Storage migrations of the system parameters pallet.
 
-use crate::pallet::{CnightWeightStorage, Config, Event, INITIAL_CNIGHT_WEIGHT, Pallet};
+use crate::pallet::{
+	AdaWeightStorage, CnightWeightStorage, Config, Event, INITIAL_ADA_WEIGHT,
+	INITIAL_CNIGHT_WEIGHT, Pallet,
+};
 use frame_support::{pallet_prelude::*, traits::OnRuntimeUpgrade};
 
 #[cfg(feature = "try-runtime")]
@@ -44,6 +47,31 @@ impl<T: Config> OnRuntimeUpgrade for InitializeCnightWeight<T> {
 		let (_, denominator) = CnightWeightStorage::<T>::get();
 		ensure!(CnightWeightStorage::<T>::exists(), "cnight_weight must be set");
 		ensure!(denominator > 0, "cnight_weight's denominator must not be 0");
+		Ok(())
+	}
+}
+
+/// Sets `ada_weight` to its activation value and emits `AdaWeightUpdated`, as
+/// [`InitializeCnightWeight`] does for `cnight_weight`.
+pub struct InitializeAdaWeight<T>(core::marker::PhantomData<T>);
+
+impl<T: Config> OnRuntimeUpgrade for InitializeAdaWeight<T> {
+	fn on_runtime_upgrade() -> Weight {
+		if AdaWeightStorage::<T>::exists() {
+			return T::DbWeight::get().reads(1);
+		}
+		let (numerator, denominator) = INITIAL_ADA_WEIGHT;
+		AdaWeightStorage::<T>::put((numerator, denominator));
+		Pallet::<T>::deposit_event(Event::AdaWeightUpdated { numerator, denominator });
+		// The weight write and the event.
+		T::DbWeight::get().reads_writes(1, 2)
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn post_upgrade(_state: Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
+		let (_, denominator) = AdaWeightStorage::<T>::get();
+		ensure!(AdaWeightStorage::<T>::exists(), "ada_weight must be set");
+		ensure!(denominator > 0, "ada_weight's denominator must not be 0");
 		Ok(())
 	}
 }

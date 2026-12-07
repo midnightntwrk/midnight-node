@@ -45,10 +45,21 @@
 //!
 //! Entries are then paid in the MIP's order: the treasury, then per pool, ascending, its
 //! operator, its delegators by credential and its locks by UTXO, then escrow releases. Each
-//! block pays at most `MaxSettlementStepsPerBlock` entries, and stops before the first one
+//! block pays at most `max_updates_per_block` entries (see Parameters), and stops before the first one
 //! larger than the released NIGHT not yet paid out, which waits until more is released.
 //! A delegator without a single lock address for the pool is paid into escrow; an escrow
 //! release pays a credential's whole escrow to the one address its locks name.
+//!
+//! ## Parameters
+//!
+//! The draw's rate and subsidy and the settlement bound come from the MIP's versioned
+//! [`RewardParametersV1`], kept with their whole history in [`RewardParameters`]. A block uses
+//! the newest version whose `activation_slot` is not after its slot. Genesis writes version 1
+//! from [`Config::InitialParameters`], and so does [`migrations::InitializeRewardParameters`]
+//! on a chain that has none; governance appends a later one with
+//! [`Pallet::set_reward_parameters`], which keeps the monetary parameters. A block cannot pay
+//! more than [`Config::MaxSettlementStepsPerBlock`] entries, whatever the parameters say: its
+//! weight is reserved for that many.
 //!
 //! Settlement runs at the end of the block (see [`Pallet::settle_block`]), the draw at its start.
 //! A block's payments form one atomic chunk, identified by the epoch and the chunk's index in
@@ -84,7 +95,10 @@ use sp_runtime::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
 /// Most payees a block walks or pays, by default: each costs a few storage reads and writes.
 pub const DEFAULT_MAX_SETTLEMENT_STEPS_PER_BLOCK: u32 = 500;
 
+pub mod migrations;
+mod parameters;
 mod runtime_api;
+pub use parameters::{InvalidParameters, RewardParametersV1};
 pub use runtime_api::*;
 
 #[cfg(test)]
@@ -103,8 +117,10 @@ pub struct SplitTerms {
 	pub margin: (u64, u64),
 	/// The certificate's owners: their rows are the pledge, not delegators.
 	pub owners: Vec<[u8; 28]>,
-	/// `s`, the pool's virtual stake: its ADA plus its locks' terms.
+	/// `s`, the pool's virtual stake: its rows' terms plus its locks' terms.
 	pub virtual_stake: u128,
+	/// The snapshot's `ada_weight`, numerator then denominator.
+	pub ada_weight: (u64, u64),
 	/// The snapshot's `cnight_weight`, numerator then denominator.
 	pub cnight_weight: (u64, u64),
 }
@@ -314,7 +330,8 @@ pub struct PoolSplit {
 	pub shared: u128,
 	/// `s`: the pool's virtual stake.
 	pub stake: u128,
-	/// `s_operator`: the pledge, in lovelace.
+	/// `s_operator`: the pledge's terms of virtual stake, `floor(lovelace × ada_weight)` per
+	/// owner's row.
 	pub pledge: u128,
 	/// The delegators' shares.
 	pub delegators: u128,
@@ -376,7 +393,7 @@ impl PayeePos {
 	MaxEncodedLen,
 )]
 pub struct SplitProgress {
-	/// The owners' lovelace.
+	/// The owners' terms of virtual stake.
 	pub pledge: u128,
 	/// The delegators' shares.
 	pub delegators: u128,
@@ -464,6 +481,12 @@ pub fn share(shared: u128, stake: u128, total: u128) -> u128 {
 	if total == 0 { 0 } else { mul_div(shared, stake, total) }
 }
 
+/// A delegator's term of stake, `floor(lovelace × a_n / a_d)`.
+pub fn ada_stake(lovelace: u64, ada_weight: (u64, u64)) -> u128 {
+	let (a_n, a_d) = ada_weight;
+	if a_d == 0 { 0 } else { u128::from(lovelace) * u128::from(a_n) / u128::from(a_d) }
+}
+
 /// A lock's term of stake, `floor(cnight × w_n / w_d)`.
 pub fn lock_stake(cnight: u128, cnight_weight: (u64, u64)) -> u128 {
 	let (w_n, w_d) = cnight_weight;
@@ -525,7 +548,8 @@ pub mod pallet {
 		type Gate: SettlementGate;
 		/// The ledger's reward operations.
 		type Ledger: RewardLedger;
-		/// Most payees a block walks or pays.
+		/// Most payees a block walks or pays, whatever `max_updates_per_block` says: the
+		/// weight `on_initialize` reserves.
 		#[pallet::constant]
 		type MaxSettlementStepsPerBlock: Get<u32>;
 		/// Who produced the block being executed.
@@ -533,14 +557,109 @@ pub mod pallet {
 		/// The reward Reserve at activation, in STAR: `B_o` before the first draw.
 		#[pallet::constant]
 		type InitialRewardReserve: Get<u128>;
-		/// `R`, the fraction of the outstanding reward Reserve an eligible block draws,
-		/// numerator then denominator.
-		#[pallet::constant]
-		type DistributionRate: Get<(u128, u128)>;
-		/// The fixed subsidy ratio: the producer's share of a draw before utilization,
-		/// numerator then denominator.
-		#[pallet::constant]
-		type FixedSubsidy: Get<(u128, u128)>;
+		/// Version 1 of the reward parameters, which genesis and
+		/// [`migrations::InitializeRewardParameters`] write with their own `activation_slot`.
+		type InitialParameters: Get<RewardParametersV1>;
+		/// The slot of the block being executed.
+		type CurrentSlot: Get<u64>;
+		/// Who may append a parameter version: governance.
+		type GovernanceOrigin: EnsureOrigin<Self::RuntimeOrigin>;
+	}
+
+	#[pallet::genesis_config]
+	#[derive(frame_support::DefaultNoBound)]
+	pub struct GenesisConfig<T: Config> {
+		#[serde(skip)]
+		pub _marker: PhantomData<T>,
+	}
+
+	#[pallet::genesis_build]
+	impl<T: Config> BuildGenesisConfig for GenesisConfig<T> {
+		fn build(&self) {
+			let parameters = RewardParametersV1 {
+				version: 1,
+				activation_slot: 0,
+				..T::InitialParameters::get()
+			};
+			parameters.validate().expect("the initial reward parameters must be valid");
+			Pallet::<T>::store_parameters(parameters);
+		}
+	}
+
+	#[pallet::error]
+	pub enum Error<T> {
+		/// `version` is not the latest version plus one.
+		VersionNotNext,
+		/// `activation_slot` is not later than the latest version's and the current slot.
+		ActivationNotLater,
+		/// A denominator, `expected_blocks_per_year` or `B` is 0.
+		ZeroParameter,
+		/// `B + T` is above one.
+		AllocationAboveOne,
+		/// The distribution rate is not the exactly reduced derivation from `pi`, `B`, `T` and
+		/// `gamma`.
+		DistributionRateNotDerived,
+		/// The parameters overflow the arithmetic that checks them.
+		ParameterOverflow,
+		/// `pi`, `B`, `T` or the subsidy ratio differs from the latest version: no governance
+		/// action changes them.
+		MonetaryParameterChanged,
+		/// `max_updates_per_block` is 0 or above `MaxSettlementStepsPerBlock`.
+		UpdatesPerBlockOutOfRange,
+		/// No parameter version exists yet.
+		NoParameters,
+	}
+
+	impl<T> From<InvalidParameters> for Error<T> {
+		fn from(invalid: InvalidParameters) -> Self {
+			match invalid {
+				InvalidParameters::Zero => Error::ZeroParameter,
+				InvalidParameters::AllocationAboveOne => Error::AllocationAboveOne,
+				InvalidParameters::DistributionRateNotDerived => Error::DistributionRateNotDerived,
+				InvalidParameters::Overflow => Error::ParameterOverflow,
+			}
+		}
+	}
+
+	#[pallet::call]
+	impl<T: Config> Pallet<T> {
+		/// Appends a version of the reward parameters, which applies from its
+		/// `activation_slot` (native NIGHT block rewards MIP, Tokenomics parameters).
+		///
+		/// The version must be the latest plus one, activate after the latest version and the
+		/// current slot, pass the MIP's checks, and keep `pi`, `B`, `T` and the subsidy ratio:
+		/// what it may change is `gamma` with `R` rescaled, `max_updates_per_block` and the
+		/// hashes.
+		// One read of the latest version and two writes; no benchmark yet.
+		#[pallet::call_index(0)]
+		#[pallet::weight(T::DbWeight::get().reads_writes(3, 2).saturating_add(Weight::from_parts(20_000_000, 0)))]
+		pub fn set_reward_parameters(
+			origin: OriginFor<T>,
+			parameters: RewardParametersV1,
+		) -> DispatchResult {
+			T::GovernanceOrigin::ensure_origin(origin)?;
+			let latest = LatestParametersVersion::<T>::get()
+				.and_then(RewardParameters::<T>::get)
+				.ok_or(Error::<T>::NoParameters)?;
+			ensure!(parameters.version == latest.version + 1, Error::<T>::VersionNotNext);
+			ensure!(
+				parameters.activation_slot > latest.activation_slot
+					&& parameters.activation_slot > T::CurrentSlot::get(),
+				Error::<T>::ActivationNotLater
+			);
+			parameters.validate().map_err(Error::<T>::from)?;
+			ensure!(
+				latest.same_monetary_parameters(&parameters),
+				Error::<T>::MonetaryParameterChanged
+			);
+			ensure!(
+				(1..=T::MaxSettlementStepsPerBlock::get())
+					.contains(&parameters.max_updates_per_block),
+				Error::<T>::UpdatesPerBlockOutOfRange
+			);
+			Self::store_parameters(parameters);
+			Ok(())
+		}
 	}
 
 	#[pallet::event]
@@ -591,6 +710,9 @@ pub mod pallet {
 		},
 		/// A block's reward (the MIP's `BlockRewardRecordV1`, without the fields not kept yet).
 		BlockRewardRecorded {
+			/// The version of the reward parameters the block used; `None` while there is
+			/// none, when it draws nothing.
+			parameters_version: Option<u32>,
 			/// The Cardano epoch the producing committee was selected for.
 			cardano_epoch: McEpochNumber,
 			/// The author's pool; `None` for a permissioned author.
@@ -607,7 +729,23 @@ pub mod pallet {
 			/// The Cardano epoch.
 			epoch: McEpochNumber,
 		},
+		/// A version of the reward parameters is stored.
+		RewardParametersSet {
+			/// Its version.
+			version: u32,
+			/// The first slot it applies to.
+			activation_slot: u64,
+		},
 	}
+
+	/// Every version of the reward parameters, by version.
+	#[pallet::storage]
+	pub type RewardParameters<T: Config> =
+		StorageMap<_, Twox64Concat, u32, RewardParametersV1, OptionQuery>;
+
+	/// The newest version in [`RewardParameters`].
+	#[pallet::storage]
+	pub type LatestParametersVersion<T: Config> = StorageValue<_, u32, OptionQuery>;
 
 	/// Each pool's producer total per Cardano epoch, `P_pool`. Keyed by the pool's id as
 	/// is, a hash, so a prefix iterates ascending by pool.
@@ -688,11 +826,12 @@ pub mod pallet {
 	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
 		fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
 			Self::record_block();
-			// Placeholder until the pallet is benchmarked: the block's draw, and a few reads and
-			// writes per payee for the most `settle_block` may pay at the end of the block.
+			// Placeholder until the pallet is benchmarked: the block's draw, the parameter
+			// lookups of the draw and of settlement, and a few reads and writes per payee for the
+			// most `settle_block` may pay at the end of the block.
 			let steps = u64::from(T::MaxSettlementStepsPerBlock::get());
 			T::DbWeight::get().reads_writes(
-				steps.saturating_mul(4).saturating_add(10),
+				steps.saturating_mul(4).saturating_add(16),
 				steps.saturating_mul(3).saturating_add(6),
 			)
 		}
@@ -706,16 +845,43 @@ pub mod pallet {
 			Self::settle();
 		}
 
+		/// Stores `parameters` as the newest version.
+		pub(crate) fn store_parameters(parameters: RewardParametersV1) {
+			let (version, activation_slot) = (parameters.version, parameters.activation_slot);
+			RewardParameters::<T>::insert(version, parameters);
+			LatestParametersVersion::<T>::put(version);
+			Self::deposit_event(Event::<T>::RewardParametersSet { version, activation_slot });
+		}
+
+		/// The parameter version that applies to the block being executed: the newest whose
+		/// `activation_slot` is not after the current slot.
+		pub fn active_parameters() -> Option<RewardParametersV1> {
+			let slot = T::CurrentSlot::get();
+			let latest = LatestParametersVersion::<T>::get()?;
+			(1..=latest)
+				.rev()
+				.filter_map(RewardParameters::<T>::get)
+				.find(|parameters| parameters.activation_slot <= slot)
+		}
+
+		/// Every version of the reward parameters, oldest first.
+		pub fn parameter_history() -> Vec<RewardParametersV1> {
+			let latest = LatestParametersVersion::<T>::get().unwrap_or(0);
+			(1..=latest).filter_map(RewardParameters::<T>::get).collect()
+		}
+
 		/// Draws the reward of the block being executed and adds it to its epoch's totals.
 		fn record_block() {
 			let Some(author) = T::BlockAuthor::block_author() else {
 				return;
 			};
-			let (base_draw, producer_reward, treasury_reward) = match author.pool {
-				Some(_) => Self::draw(),
-				None => (0, 0, 0),
+			let parameters = Self::active_parameters();
+			let (base_draw, producer_reward, treasury_reward) = match (author.pool, &parameters) {
+				(Some(_), Some(parameters)) => Self::draw(parameters),
+				_ => (0, 0, 0),
 			};
 			Self::deposit_event(Event::<T>::BlockRewardRecorded {
+				parameters_version: parameters.map(|p| p.version),
 				cardano_epoch: author.mc_epoch,
 				operator_id: author.pool,
 				base_draw,
@@ -727,12 +893,12 @@ pub mod pallet {
 
 		/// An eligible block's draw from the outstanding reward Reserve: `N_b`, the producer's
 		/// `N_a` and the treasury's `N_t`.
-		fn draw() -> (u128, u128, u128) {
+		fn draw(parameters: &RewardParametersV1) -> (u128, u128, u128) {
 			let outstanding =
 				RewardReserveOutstanding::<T>::get().unwrap_or_else(T::InitialRewardReserve::get);
-			let (r_n, r_d) = T::DistributionRate::get();
+			let (r_n, r_d) = parameters.distribution_rate();
 			let base = if r_d == 0 { 0 } else { mul_div(outstanding, r_n, r_d).min(outstanding) };
-			let (s_n, s_d) = T::FixedSubsidy::get();
+			let (s_n, s_d) = parameters.fixed_subsidy();
 			let fixed = if s_d == 0 { base } else { mul_div(base, s_n.min(s_d), s_d) };
 			// TODO: utilization (the MIP's Open Question 4) is taken as 0, so the producer gets
 			// the fixed subsidy alone and the treasury the rest.
@@ -865,7 +1031,8 @@ pub mod pallet {
 		/// Settles up to the block's budget, within one epoch; returns the steps taken and the
 		/// chunk the ledger must apply, if an epoch was being settled.
 		fn settle_pass() -> (u32, Option<RewardChunk>) {
-			let max = T::MaxSettlementStepsPerBlock::get();
+			let max = Self::active_parameters()
+				.map_or(0, |p| p.max_updates_per_block.min(T::MaxSettlementStepsPerBlock::get()));
 			let mut budget = max;
 			let mut chunk: Option<RewardChunk> = None;
 			while budget > 0 {
@@ -1028,12 +1195,14 @@ pub mod pallet {
 			for (item, _) in items {
 				match item {
 					PayeeItem::Owner { lovelace } => {
-						progress.pledge += u128::from(lovelace);
-						progress.stake += u128::from(lovelace);
+						let stake = ada_stake(lovelace, terms.ada_weight);
+						progress.pledge += stake;
+						progress.stake += stake;
 					},
 					PayeeItem::Delegator { lovelace, .. } => {
-						progress.delegators += share(shared, u128::from(lovelace), s);
-						progress.stake += u128::from(lovelace);
+						let stake = ada_stake(lovelace, terms.ada_weight);
+						progress.delegators += share(shared, stake, s);
+						progress.stake += stake;
 					},
 					PayeeItem::Lock(lock) => {
 						let stake = lock_stake(lock.cnight, terms.cnight_weight);
@@ -1197,7 +1366,7 @@ pub mod pallet {
 							DelegatorPayout::Address(address) => Destination::Address(address),
 							DelegatorPayout::Escrow => Destination::Escrow(credential),
 						},
-						share(split.shared, u128::from(lovelace), split.stake),
+						share(split.shared, ada_stake(lovelace, terms.ada_weight), split.stake),
 					),
 					PayeeItem::Lock(lock) => Self::pay(
 						chunk,

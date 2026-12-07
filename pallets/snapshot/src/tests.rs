@@ -445,9 +445,9 @@ mod lock_pass {
 	}
 }
 
-mod cnight_weight {
+mod stake_weights {
 	use super::*;
-	use crate::CnightWeightHistory;
+	use crate::{PoolAdaStake, StakeWeightsHistory};
 
 	/// Starts the next block.
 	fn block() {
@@ -456,7 +456,7 @@ mod cnight_weight {
 	}
 
 	fn weight_of(snapshot: u32) -> (u64, u64) {
-		Snapshot::cnight_weight_of(McEpochNumber(snapshot))
+		Snapshot::stake_weights_of(McEpochNumber(snapshot)).cnight
 	}
 
 	#[test]
@@ -465,7 +465,7 @@ mod cnight_weight {
 			set_read_through(8);
 			block();
 			block();
-			assert_eq!(CnightWeightHistory::<Test>::get(McEpochNumber(8)), Some((1, 1)));
+			assert_eq!(StakeWeightsHistory::<Test>::get(McEpochNumber(8)), Some(UNIT_WEIGHTS));
 
 			// Governance changes the weight in the block that reaches epoch 9: the value at
 			// that block's start is what epoch 9 records.
@@ -531,6 +531,85 @@ mod cnight_weight {
 			let pools = Snapshot::pool_stake(McEpochNumber(12)).unwrap();
 			assert_eq!(pools[0].virtual_stake, Some(20 + 3));
 			assert_eq!(pools[1].virtual_stake, Some(0), "not a candidate of the snapshot");
+		});
+	}
+
+	#[test]
+	fn ada_weight_counts_from_the_next_snapshot_with_cnight_weight() {
+		new_test_ext().execute_with(|| {
+			set_read_through(8);
+			block();
+			block();
+			set_ada_weight((0, 1));
+			set_read_through(9);
+			block();
+			block();
+
+			let ada = |snapshot: u32| Snapshot::stake_weights_of(McEpochNumber(snapshot)).ada;
+			assert_eq!(ada(12), (1, 1));
+			assert_eq!(ada(13), (1, 1), "the change came in the block that reached 9");
+			set_read_through(10);
+			block();
+			assert_eq!(ada(14), (0, 1));
+			assert_eq!(weight_of(14), (1, 1), "cnight_weight is untouched");
+		});
+	}
+
+	#[test]
+	fn selection_weighs_the_pools_ada_and_the_split_each_row() {
+		new_test_ext().execute_with(|| {
+			set_ada_weight((1, 3));
+			set_read_through(8);
+			block();
+			block();
+			set_registrations(Some(12), &[1]);
+			set_locks(12, &[(1, 0x11, 4)]);
+			// Three delegators of 10 lovelace each: 30 lovelace.
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header_with(1, 3)],
+			}));
+			assert_eq!(Snapshot::ada_weight(McEpochNumber(12)), Some((1, 3)));
+			run_lock_pass();
+
+			// Selection does not wait for the rows: floor(30 / 3) + the lock's 4.
+			assert_eq!(
+				Snapshot::pool_stake(McEpochNumber(12)).unwrap()[0].virtual_stake,
+				Some(10 + 4)
+			);
+			assert_eq!(
+				Snapshot::selection_stake(McEpochNumber(12)),
+				Some((McEpochNumber(12), vec![(pool(1), 14)]))
+			);
+
+			// The rows are floored one by one: 3 × floor(10 / 3), over two pages.
+			assert_ok!(apply_rows(page(12, vec![row(1, 1), row(1, 2)])));
+			assert_eq!(PoolAdaStake::<Test>::get(McEpochNumber(12), pool(1)), 6);
+			assert_ok!(apply_rows(page(12, vec![row(1, 3)])));
+			assert_eq!(PoolAdaStake::<Test>::get(McEpochNumber(12), pool(1)), 9);
+		});
+	}
+
+	#[test]
+	fn ada_weight_zero_leaves_only_the_locks() {
+		new_test_ext().execute_with(|| {
+			set_ada_weight((0, 1));
+			set_read_through(8);
+			block();
+			block();
+			set_registrations(Some(12), &[1, 2]);
+			set_locks(12, &[(1, 0x11, 4)]);
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header_with(1, 2), header_with(2, 2)],
+			}));
+			run_lock_pass();
+
+			// Pool 2 has ADA only, which now weighs nothing: it is left out of selection.
+			assert_eq!(
+				Snapshot::selection_stake(McEpochNumber(12)),
+				Some((McEpochNumber(12), vec![(pool(1), 4)]))
+			);
 		});
 	}
 }
@@ -736,7 +815,7 @@ mod pruning {
 	use super::*;
 	use crate::{
 		DelegatorAddresses, Escrow, LockPools, OwnerAddresses, PoolCnight, PoolLockStake,
-		PoolStakes, PruneNext, RowsPools, SnapshotCnightWeight, SnapshotLocks, StakeRows,
+		PoolStakes, PruneNext, RowsPools, SnapshotLocks, SnapshotStakeWeights, StakeRows,
 		StakeRowsChunks,
 	};
 
@@ -794,7 +873,7 @@ mod pruning {
 			assert_eq!(PoolStakeCount::<Test>::get(s), None);
 			assert_eq!(RowsPools::<Test>::get(s), None);
 			assert_eq!(LockPools::<Test>::get(s), None);
-			assert_eq!(SnapshotCnightWeight::<Test>::get(s), None);
+			assert_eq!(SnapshotStakeWeights::<Test>::get(s), None);
 			assert!(!StakeRowsComplete::<Test>::get(s));
 			assert!(!LocksComplete::<Test>::get(s));
 			assert_eq!(Snapshot::pool_stake(s), None);

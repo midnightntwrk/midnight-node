@@ -53,7 +53,8 @@ try-runtime = [
     "frame-support/try-runtime",
     "frame-system/try-runtime",
 ]
-# Permissionless candidates: `cnight_weight`, the weight of staked cNIGHT in virtual stake.
+# Permissionless candidates: `ada_weight` and `cnight_weight`, the weights of ADA stake and
+# staked cNIGHT in virtual stake.
 decentralization = []
 
 [lints]

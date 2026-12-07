@@ -372,6 +372,8 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 			config: night_staking_genesis,
 			_marker: Default::default(),
 		},
+		#[cfg(feature = "decentralization")]
+		rewards: Default::default(),
 		c_night_observation: CNightObservationConfig {
 			config: cnight_genesis,
 			_marker: Default::default(),
@@ -527,6 +529,7 @@ fn genesis_config<T: MidnightNetwork>(genesis: T) -> Result<serde_json::Value, C
 					num_permissioned_candidates: Some(d_param.num_permissioned_candidates),
 					num_registered_candidates: Some(d_param.num_registered_candidates),
 				},
+				ada_weight: system_params.ada_weight.map(|w| (w.numerator, w.denominator)),
 				_marker: Default::default(),
 			}
 		},

@@ -15,8 +15,8 @@
 
 use crate as pallet_rewards;
 use crate::{
-	Authorship, BlockAuthorship, LedgerRejected, RewardChunk, RewardLedger, RewardsSnapshot,
-	SettlementGate, SplitTerms,
+	Authorship, BlockAuthorship, LedgerRejected, RewardChunk, RewardLedger, RewardParametersV1,
+	RewardsSnapshot, SettlementGate, SplitTerms,
 };
 use frame_support::storage::unhashed;
 use frame_support::{construct_runtime, derive_impl, parameter_types};
@@ -41,8 +41,35 @@ impl frame_system::Config for Test {
 parameter_types! {
 	pub const MaxSettlementStepsPerBlock: u32 = 4;
 	pub const InitialRewardReserve: u128 = 1_000_000_000_000;
-	pub const DistributionRate: (u128, u128) = (1, 1_000);
-	pub const FixedSubsidy: (u128, u128) = (95, 100);
+	// `pi = 1`, `B = 1/2`, `T = 0` and a thousand blocks a year: `R = 1/1,000`.
+	pub InitialParameters: RewardParametersV1 = RewardParametersV1 {
+		version: 1,
+		activation_slot: 0,
+		initial_expansion_n: 1,
+		initial_expansion_d: 1,
+		reserve_allocation_n: 1,
+		reserve_allocation_d: 2,
+		treasury_allocation_n: 0,
+		treasury_allocation_d: 1,
+		expected_blocks_per_year: 1_000,
+		distribution_rate_n: 1,
+		distribution_rate_d: 1_000,
+		fixed_subsidy_n: 95,
+		fixed_subsidy_d: 100,
+		recipient_split_policy: [0; 32],
+		recipient_policy_hash: [0; 32],
+		max_updates_per_block: 4,
+		publication_hash: [0; 32],
+		governance_action_hash: [0; 32],
+	};
+}
+
+/// The slot of the block being executed.
+pub struct MockSlot;
+impl frame_support::traits::Get<u64> for MockSlot {
+	fn get() -> u64 {
+		with_state(|s| s.slot)
+	}
 }
 
 /// A pool of the mock snapshot.
@@ -74,6 +101,8 @@ pub struct State {
 	pub settled_epochs: Vec<u32>,
 	/// The author of the blocks being executed.
 	pub author: Option<Authorship>,
+	/// The slot of the block being executed.
+	pub slot: u64,
 }
 
 // `L`, `S` and escrow live in storage, as the runtime's do, so a refused chunk rolls them back.
@@ -227,8 +256,9 @@ impl pallet_rewards::Config for Test {
 	type MaxSettlementStepsPerBlock = MaxSettlementStepsPerBlock;
 	type BlockAuthor = MockAuthor;
 	type InitialRewardReserve = InitialRewardReserve;
-	type DistributionRate = DistributionRate;
-	type FixedSubsidy = FixedSubsidy;
+	type InitialParameters = InitialParameters;
+	type CurrentSlot = MockSlot;
+	type GovernanceOrigin = frame_system::EnsureRoot<u64>;
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {

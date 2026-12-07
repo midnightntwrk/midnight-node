@@ -18,8 +18,8 @@ use alloc::vec::Vec;
 use midnight_primitives_snapshot::{DelegatorPayout, LockAddresses, SnapshotLock, StakeCredential};
 use pallet_rewards::{LedgerRejected, RewardChunk, SplitTerms};
 use pallet_snapshot::{
-	DelegatorAddresses, Escrow, LocksComplete, PoolLockStake, PoolStakes, SnapshotLocks, StakeRows,
-	StakeRowsChunks, StakeRowsComplete,
+	DelegatorAddresses, Escrow, LocksComplete, PoolAdaStake, PoolLockStake, PoolStakes,
+	SnapshotLocks, StakeRows, StakeRowsChunks, StakeRowsComplete,
 };
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
 
@@ -88,14 +88,16 @@ impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
 		}
 		let stake =
 			PoolStakes::<Runtime>::get(snapshot, pool).filter(|s| s.status.is_registered())?;
+		let weights = crate::Snapshot::stake_weights(snapshot)?;
 		Some(SplitTerms {
 			reward_address: stake.terms.reward_address,
 			fixed_cost: stake.terms.fixed_cost,
 			margin: stake.margin,
 			owners: stake.owners.into_inner(),
-			virtual_stake: u128::from(stake.ada)
+			virtual_stake: PoolAdaStake::<Runtime>::get(snapshot, pool)
 				.saturating_add(PoolLockStake::<Runtime>::get(snapshot, pool)),
-			cnight_weight: crate::Snapshot::cnight_weight(snapshot)?,
+			ada_weight: weights.ada,
+			cnight_weight: weights.cnight,
 		})
 	}
 

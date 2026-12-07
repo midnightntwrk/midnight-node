@@ -26,8 +26,11 @@ use frame_support::{
 /// The migrations of the `decentralization` feature, nothing without it. An alias because
 /// a migration tuple cannot hold a `#[cfg]` element.
 #[cfg(feature = "decentralization")]
-pub type DecentralizationMigrations =
-	(pallet_system_parameters::migrations::InitializeCnightWeight<crate::Runtime>,);
+pub type DecentralizationMigrations = (
+	pallet_system_parameters::migrations::InitializeCnightWeight<crate::Runtime>,
+	pallet_system_parameters::migrations::InitializeAdaWeight<crate::Runtime>,
+	pallet_rewards::migrations::InitializeRewardParameters<crate::Runtime>,
+);
 /// The migrations of the `decentralization` feature, nothing without it.
 #[cfg(not(feature = "decentralization"))]
 pub type DecentralizationMigrations = ();

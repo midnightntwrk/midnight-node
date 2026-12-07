@@ -16,8 +16,9 @@
 //! This pallet stores and manages system-wide parameters such as:
 //! - Terms and Conditions (hash and URL)
 //! - D-Parameter (controlling authority selection)
-//! - `cnight_weight` (with the `decentralization` feature): the lovelace of virtual stake
-//!   per STAR of staked cNIGHT, NIGHT Staking on Cardano MIP rule 25
+//! - `ada_weight` and `cnight_weight` (with the `decentralization` feature): the virtual stake
+//!   of one lovelace of ADA stake and of one STAR of staked cNIGHT, NIGHT Staking on Cardano
+//!   MIP rule 25
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -96,6 +97,21 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type DParameterStorage<T: Config> = StorageValue<_, (u16, u16), ValueQuery>;
 
+	/// `ada_weight` at activation: 1, the MIP's placeholder (Open Question 6). Genesis may set
+	/// another; [`crate::migrations::InitializeAdaWeight`] sets this one.
+	#[cfg(feature = "decentralization")]
+	pub const INITIAL_ADA_WEIGHT: (u64, u64) = (1, 1);
+
+	/// `ada_weight` as (numerator, denominator): the virtual stake of one lovelace of ADA
+	/// stake (NIGHT Staking on Cardano MIP, rule 25). Always set, by genesis or by
+	/// [`crate::migrations::InitializeAdaWeight`], and its denominator is never 0.
+	///
+	/// A change counts from the next snapshot: each snapshot records the value it takes,
+	/// and this storage holds only the current one.
+	#[cfg(feature = "decentralization")]
+	#[pallet::storage]
+	pub type AdaWeightStorage<T: Config> = StorageValue<_, (u64, u64), ValueQuery>;
+
 	/// `cnight_weight` at activation: 1/1000, below the MIP's placeholder of 1 (Open
 	/// Question 6), so that pools Cardano's block producers delegate little ADA to stay low.
 	/// Genesis and [`crate::migrations::InitializeCnightWeight`] set it.
@@ -161,6 +177,9 @@ pub mod pallet {
 		pub terms_and_conditions: TermsAndConditionsGenesisConfig<T::Hash>,
 		/// D-Parameter configuration
 		pub d_parameter: DParameterGenesisConfig,
+		/// `ada_weight` as (numerator, denominator); [`INITIAL_ADA_WEIGHT`] when not set. Read
+		/// only with the `decentralization` feature.
+		pub ada_weight: Option<(u64, u64)>,
 		#[serde(skip)]
 		pub _marker: PhantomData<T>,
 	}
@@ -202,7 +221,12 @@ pub mod pallet {
 			}
 
 			#[cfg(feature = "decentralization")]
-			CnightWeightStorage::<T>::put(INITIAL_CNIGHT_WEIGHT);
+			{
+				let ada_weight = self.ada_weight.unwrap_or(INITIAL_ADA_WEIGHT);
+				assert!(ada_weight.1 > 0, "Genesis ada_weight's denominator must not be 0");
+				AdaWeightStorage::<T>::put(ada_weight);
+				CnightWeightStorage::<T>::put(INITIAL_CNIGHT_WEIGHT);
+			}
 		}
 	}
 
@@ -224,6 +248,14 @@ pub mod pallet {
 			num_permissioned_candidates: u16,
 			/// Number of registered candidates
 			num_registered_candidates: u16,
+		},
+		/// `ada_weight` has been updated
+		#[cfg(feature = "decentralization")]
+		AdaWeightUpdated {
+			/// Virtual stake per `denominator` lovelace of ADA stake
+			numerator: u64,
+			/// The lovelace `numerator` is per; never 0
+			denominator: u64,
 		},
 		/// `cnight_weight` has been updated
 		#[cfg(feature = "decentralization")]
@@ -248,6 +280,9 @@ pub mod pallet {
 		/// `cnight_weight`'s denominator is 0
 		#[cfg(feature = "decentralization")]
 		CnightWeightZeroDenominator,
+		/// `ada_weight`'s denominator is 0
+		#[cfg(feature = "decentralization")]
+		AdaWeightZeroDenominator,
 	}
 
 	// Dispatchable functions (extrinsics)
@@ -337,6 +372,30 @@ pub mod pallet {
 
 			Ok(())
 		}
+
+		/// Update `ada_weight`, the virtual stake of one lovelace of ADA stake, as
+		/// `numerator / denominator` (NIGHT Staking on Cardano MIP, rule 25).
+		///
+		/// Can only be called by the configured SystemOrigin, as the D-Parameter is set.
+		/// The denominator must be above 0. A change counts from the next snapshot.
+		// Weighed as `update_cnight_weight` is.
+		#[cfg(feature = "decentralization")]
+		#[pallet::call_index(3)]
+		#[pallet::weight(T::WeightInfo::update_d_parameter())]
+		pub fn update_ada_weight(
+			origin: OriginFor<T>,
+			numerator: u64,
+			denominator: u64,
+		) -> DispatchResult {
+			T::SystemOrigin::ensure_origin(origin)?;
+			ensure!(denominator > 0, Error::<T>::AdaWeightZeroDenominator);
+
+			AdaWeightStorage::<T>::put((numerator, denominator));
+
+			Self::deposit_event(Event::AdaWeightUpdated { numerator, denominator });
+
+			Ok(())
+		}
 	}
 
 	// Helper functions
@@ -344,6 +403,12 @@ pub mod pallet {
 		/// Get the current Terms and Conditions
 		pub fn get_terms_and_conditions() -> Option<TermsAndConditions<T::Hash>> {
 			TermsAndConditionsStorage::<T>::get()
+		}
+
+		/// Get the current `ada_weight` as (numerator, denominator)
+		#[cfg(feature = "decentralization")]
+		pub fn get_ada_weight() -> (u64, u64) {
+			AdaWeightStorage::<T>::get()
 		}
 
 		/// Get the current `cnight_weight` as (numerator, denominator)

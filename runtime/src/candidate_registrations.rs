@@ -123,12 +123,17 @@ impl pallet_snapshot::SnapshotCandidates for RegisteredSnapshotCandidates {
 	}
 }
 
-/// The current `cnight_weight`, for `pallet_snapshot`.
-pub struct SystemParametersCnightWeight;
+/// The current `ada_weight` and `cnight_weight`, for `pallet_snapshot`.
+pub struct SystemParametersStakeWeights;
 
-impl frame_support::traits::Get<(u64, u64)> for SystemParametersCnightWeight {
-	fn get() -> (u64, u64) {
-		crate::SystemParameters::get_cnight_weight()
+impl frame_support::traits::Get<midnight_primitives_snapshot::StakeWeights>
+	for SystemParametersStakeWeights
+{
+	fn get() -> midnight_primitives_snapshot::StakeWeights {
+		midnight_primitives_snapshot::StakeWeights {
+			ada: crate::SystemParameters::get_ada_weight(),
+			cnight: crate::SystemParameters::get_cnight_weight(),
+		}
 	}
 }
 
