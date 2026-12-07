@@ -15,7 +15,7 @@
 //! the disk. Host functions use it in place of the node's ParityDb when [`SuiteStorageExt`] is
 //! registered.
 
-use crate::ledger_9::ledger_storage_local::{
+use crate::ledger_10::ledger_storage_local::{
 	DefaultDB,
 	arena::ArenaHash,
 	backend::OnDiskObject,

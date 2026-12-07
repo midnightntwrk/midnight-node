@@ -26,8 +26,18 @@ zswap-ledger-9 = { workspace = true, optional = true }
 coin-structure-ledger-9 = { workspace = true, optional = true }
 transient-crypto-ledger-9 = { workspace = true, optional = true }
 
+mn-ledger-10 = { workspace = true, features = ["proving"], optional = true }
+onchain-runtime-ledger-10 = { workspace = true, optional = true }
+onchain-state-ledger-10 = { workspace = true, optional = true }
+ledger-storage-ledger-10 = { workspace = true, optional = true }
+zswap-ledger-10 = { workspace = true, optional = true }
+coin-structure-ledger-10 = { workspace = true, optional = true }
+transient-crypto-ledger-10 = { workspace = true, optional = true }
+
 # v8->v9 state translation table, driven by `host_api::migration_8_to_9` (std-only).
 v8-to-v9-state-translation = { workspace = true, optional = true }
+# v9->v10 state translation table, driven by `host_api::migration_9_to_10` (std-only).
+v9-to-v10-state-translation = { workspace = true, optional = true }
 
 sp-runtime-interface.workspace = true
 sp-runtime.workspace = true
@@ -61,7 +71,6 @@ tempfile = { workspace = true }
 [features]
 default = [
     "std",
-    "test-utils"
 ]
 std = [
     "sp-runtime-interface/std",
@@ -95,7 +104,15 @@ std = [
     "zswap-ledger-9",
     "coin-structure-ledger-9",
     "transient-crypto-ledger-9",
+    "mn-ledger-10",
+    "onchain-runtime-ledger-10",
+    "onchain-state-ledger-10",
+    "ledger-storage-ledger-10",
+    "zswap-ledger-10",
+    "coin-structure-ledger-10",
+    "transient-crypto-ledger-10",
     "v8-to-v9-state-translation",
+    "v9-to-v10-state-translation",
     "storage-sha2",
     "midnight-node-ledger-helpers",
     "derive-where"

@@ -1206,8 +1206,7 @@ where
 		block_context: &BlockContext,
 		max_weight: u64,
 	) -> Result<GasCost, LedgerApiError> {
-		// Caller-controlled bytes, via `state_call` and the mempool's filtering pool: bound them
-		// before either arm deserializes.
+		// Caller-controlled bytes, via `state_call`: bound them before either arm deserializes.
 		let ledger = Self::get_ledger(&api::new(), state_key)?;
 		ensure_within_tx_byte_limit(ledger.state.parameters.limits.transaction_byte_limit, tx)?;
 

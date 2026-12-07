@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Ledger generation 9: the current ledger.
+//! Ledger generation 9: the ledger before the 9->10 hard fork.
 //!
 //! Every module under `ledger_9/` binds the v9 ledger crates through the
 //! `*_local` aliases declared below. Its `ledger_8/` counterpart is a separate
@@ -1227,8 +1227,7 @@ where
 		block_context: &BlockContext,
 		max_weight: u64,
 	) -> Result<GasCost, LedgerApiError> {
-		// Caller-controlled bytes, via `state_call` and the mempool's filtering pool: bound them
-		// before either arm deserializes.
+		// Caller-controlled bytes, via `state_call`: bound them before either arm deserializes.
 		let ledger = Self::get_ledger(&api::new(), state_key)?;
 		ensure_within_tx_byte_limit(ledger.state.parameters.limits.transaction_byte_limit, tx)?;
 
