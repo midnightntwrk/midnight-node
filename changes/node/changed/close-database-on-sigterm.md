@@ -8,4 +8,4 @@ on the next start. The node now waits up to 30 seconds for the database to close
 Shutdown also clears the transaction validation caches, whose entries kept the ledger storage,
 and with unified storage the chain database, open.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2563
