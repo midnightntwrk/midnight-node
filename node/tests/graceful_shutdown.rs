@@ -11,9 +11,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! SIGTERM must close every parity-db cleanly. A database that is not dropped before the process
-//! exits keeps its write-ahead log files (`log0`, `log1`, ...); queued commits that never reached
-//! them are lost, and the node restarts behind the tip it had.
+//! The node must close every parity-db cleanly before it exits: on SIGTERM, and after a subcommand
+//! that opens the databases. A database that is not dropped before the process exits keeps its
+//! write-ahead log files (`log0`, `log1`, ...); queued commits that never reached them are lost,
+//! and the node restarts behind the tip it had.
 
 #![cfg(target_os = "linux")]
 
@@ -108,7 +109,50 @@ fn sigterm_closes_databases_cleanly(storage_separation: &str, expected_dbs: usiz
 	});
 	assert!(exit.success(), "node exited with {exit} after SIGTERM:\n{}", log.join("\n"));
 
-	let db_dirs = parity_db_dirs(base_path.path());
+	assert_closed_cleanly(base_path.path(), expected_dbs, &log.join("\n"));
+}
+
+#[test]
+fn revert_closes_unified_storage_cleanly() {
+	subcommand_closes_databases_cleanly("unified", 1);
+}
+
+// Delete together with `storage_separation = "separate"`.
+#[test]
+fn revert_closes_separate_storage_cleanly() {
+	subcommand_closes_databases_cleanly("separate", 2);
+}
+
+/// Building the node writes the genesis block, so `revert` on a fresh chain has commits to flush.
+fn subcommand_closes_databases_cleanly(storage_separation: &str, expected_dbs: usize) {
+	let base_path = tempfile::tempdir().unwrap();
+	let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+
+	let mut command = Command::new(env!("CARGO_BIN_EXE_midnight-node"));
+	command
+		.current_dir(workspace_root)
+		.env_clear()
+		.env("PATH", std::env::var_os("PATH").unwrap_or_default())
+		.env("CFG_PRESET", "dev")
+		.env("STORAGE_SEPARATION", storage_separation)
+		.arg("revert")
+		.arg("--base-path")
+		.arg(base_path.path())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::piped());
+	let output = command.output().unwrap();
+	let log = format!(
+		"{}{}",
+		String::from_utf8_lossy(&output.stdout),
+		String::from_utf8_lossy(&output.stderr)
+	);
+	assert!(output.status.success(), "revert exited with {}:\n{log}", output.status);
+
+	assert_closed_cleanly(base_path.path(), expected_dbs, &log);
+}
+
+fn assert_closed_cleanly(base_path: &Path, expected_dbs: usize, log: &str) {
+	let db_dirs = parity_db_dirs(base_path);
 	assert_eq!(db_dirs.len(), expected_dbs, "parity-dbs found: {db_dirs:?}");
 	for dir in db_dirs {
 		let wal: Vec<_> = std::fs::read_dir(&dir)
@@ -119,9 +163,8 @@ fn sigterm_closes_databases_cleanly(storage_separation: &str, expected_dbs: usiz
 			.collect();
 		assert!(
 			wal.is_empty(),
-			"parity-db at {} was not closed: write-ahead log files {wal:?} left behind:\n{}",
+			"parity-db at {} was not closed: write-ahead log files {wal:?} left behind:\n{log}",
 			dir.display(),
-			log.join("\n")
 		);
 	}
 }

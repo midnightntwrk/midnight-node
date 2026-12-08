@@ -501,6 +501,33 @@ fn wait_for_db_close(db_path: &std::path::Path, deadline: std::time::Instant) {
 	}
 }
 
+/// The parity-dbs a subcommand opens through `service::new_partial` with `config`.
+fn subcommand_db_paths(
+	config: &sc_service::Configuration,
+	separation: StorageSeparation,
+) -> Vec<std::path::PathBuf> {
+	let mut db_paths: Vec<_> =
+		config.database.path().map(std::path::Path::to_path_buf).into_iter().collect();
+	if matches!(separation, StorageSeparation::Separate) {
+		db_paths.push(config.base_path.path().join("ledger_storage"));
+	}
+	db_paths
+}
+
+/// Drops the process-global ledger storage, which keeps the ledger database (and with unified
+/// storage the chain database) open, then waits for `db_paths` to close.
+fn close_subcommand_dbs(
+	result: sc_cli::Result<()>,
+	db_paths: &[std::path::PathBuf],
+) -> sc_cli::Result<()> {
+	midnight_node_ledger::drop_all_default_storage();
+	let deadline = std::time::Instant::now() + DB_CLOSE_TIMEOUT;
+	for db_path in db_paths {
+		wait_for_db_close(db_path, deadline);
+	}
+	result
+}
+
 /// Returns the CFG_PRESET from environment, defaulting to "dev"
 fn get_cfg_preset() -> String {
 	std::env::var("CFG_PRESET").unwrap_or_else(|_| "dev".to_string())
@@ -557,7 +584,10 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 		Subcommand::PartnerChains(cmd) => {
 			bail_if_runtime_benchmarks("the partner-chains subcommand");
 			let midnight_cfg = cfg.midnight_cfg.clone();
+			// Stays empty for the subcommands that do not build the node.
+			let db_paths = std::cell::RefCell::new(Vec::new());
 			let make_dependencies = |config: sc_service::Configuration| {
+				*db_paths.borrow_mut() = subcommand_db_paths(&config, separation);
 				let storage_config = storage_init_from_chain_spec(&config, cache_size, separation)
 					.map_err(|e| e.to_string())?;
 				let PartialComponents { client, task_manager, other, .. } = service::new_partial(
@@ -570,7 +600,12 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 				Ok((client, task_manager, other.5.authority_selection))
 			};
 
-			partner_chains_node_commands::run::<_, _, _, _>(&cfg, make_dependencies, cmd.clone())
+			let result = partner_chains_node_commands::run::<_, _, _, _>(
+				&cfg,
+				make_dependencies,
+				cmd.clone(),
+			);
+			close_subcommand_dbs(result, &db_paths.borrow())
 		},
 		Subcommand::ExportChainSpec(ref cmd) => {
 			let chain_spec = cfg.load_spec(&cmd.chain)?;
@@ -578,7 +613,8 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 		},
 		Subcommand::CheckBlock(ref cmd) => {
 			let runner = cfg.create_runner(cmd)?;
-			runner.async_run(|config| {
+			let db_paths = subcommand_db_paths(runner.config(), separation);
+			let result = runner.async_run(|config| {
 				let storage_config = storage_init_from_chain_spec(&config, cache_size, separation)?;
 				let PartialComponents { client, task_manager, import_queue, .. } =
 					service::new_partial(
@@ -589,12 +625,14 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 						tx_filter_config,
 					)?;
 				Ok((cmd.run(client, import_queue), task_manager))
-			})
+			});
+			close_subcommand_dbs(result, &db_paths)
 		},
 		Subcommand::ExportBlocks(ref cmd) => {
 			bail_if_runtime_benchmarks("exporting blocks");
 			let runner = cfg.create_runner(cmd)?;
-			runner.async_run(|config| {
+			let db_paths = subcommand_db_paths(runner.config(), separation);
+			let result = runner.async_run(|config| {
 				let storage_config = storage_init_from_chain_spec(&config, cache_size, separation)?;
 				let PartialComponents { client, task_manager, .. } = service::new_partial(
 					&config,
@@ -604,11 +642,13 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					tx_filter_config,
 				)?;
 				Ok((cmd.run(client, config.database), task_manager))
-			})
+			});
+			close_subcommand_dbs(result, &db_paths)
 		},
 		Subcommand::ExportState(ref cmd) => {
 			let runner = cfg.create_runner(cmd)?;
-			runner.async_run(|config| {
+			let db_paths = subcommand_db_paths(runner.config(), separation);
+			let result = runner.async_run(|config| {
 				let storage_config = storage_init_from_chain_spec(&config, cache_size, separation)?;
 				let PartialComponents { client, task_manager, .. } = service::new_partial(
 					&config,
@@ -618,12 +658,14 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					tx_filter_config,
 				)?;
 				Ok((cmd.run(client, config.chain_spec), task_manager))
-			})
+			});
+			close_subcommand_dbs(result, &db_paths)
 		},
 		Subcommand::ImportBlocks(ref cmd) => {
 			bail_if_runtime_benchmarks("importing blocks");
 			let runner = cfg.create_runner(cmd)?;
-			runner.async_run(|config| {
+			let db_paths = subcommand_db_paths(runner.config(), separation);
+			let result = runner.async_run(|config| {
 				let storage_config = storage_init_from_chain_spec(&config, cache_size, separation)?;
 				let PartialComponents { client, task_manager, import_queue, .. } =
 					service::new_partial(
@@ -634,7 +676,8 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 						tx_filter_config,
 					)?;
 				Ok((cmd.run(client, import_queue), task_manager))
-			})
+			});
+			close_subcommand_dbs(result, &db_paths)
 		},
 		Subcommand::PurgeChain(ref cmd) => {
 			let runner = cfg.create_runner(cmd)?;
@@ -643,7 +686,8 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 		Subcommand::Revert(ref cmd) => {
 			bail_if_runtime_benchmarks("reverting blocks");
 			let runner = cfg.create_runner(cmd)?;
-			runner.async_run(|config| {
+			let db_paths = subcommand_db_paths(runner.config(), separation);
+			let result = runner.async_run(|config| {
 				let storage_config = storage_init_from_chain_spec(&config, cache_size, separation)?;
 				let PartialComponents { client, task_manager, backend, .. } = service::new_partial(
 					&config,
@@ -657,14 +701,16 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					Ok(())
 				});
 				Ok((cmd.run(client, backend, Some(aux_revert)), task_manager))
-			})
+			});
+			close_subcommand_dbs(result, &db_paths)
 		},
 		#[cfg(feature = "runtime-benchmarks")]
 		Subcommand::Benchmark(ref cmd) => {
 			log::warn!("Runtime benchmarking will be replaced by frame-omni-bencher.");
 			let runner = cfg.create_runner(cmd)?;
+			let db_paths = subcommand_db_paths(runner.config(), separation);
 
-			runner.sync_run(|config| {
+			let result = runner.sync_run(|config| {
 				// This switch needs to be in the client, since the client decides
 				// which sub-commands it wants to support.
 				match cmd {
@@ -766,7 +812,8 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 						cmd.run(&config, MIDNIGHT_REFERENCE_HARDWARE.clone())
 					},
 				}
-			})
+			});
+			close_subcommand_dbs(result, &db_paths)
 		},
 		Subcommand::ChainInfo(ref cmd) => {
 			let runner = cfg.create_runner(cmd)?;
