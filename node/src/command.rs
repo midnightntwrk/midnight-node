@@ -16,7 +16,6 @@
 use crate::{
 	cfg::{Cfg, midnight_cfg::StorageSeparation},
 	cli::{Cli, RunMidnight, Subcommand},
-	filtering_pool::TxFilterConfig,
 	genesis::{
 		creation::{
 			cnight_genesis::generate_cnight_genesis,
@@ -189,12 +188,6 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 		run_midnight.run.clone(),
 		&Cfg::safe_read_opts().map_err(|e| sc_cli::Error::Input(e.to_string()))?,
 	)?;
-	let tx_filter_config = if run_midnight.filter_deploy_txs {
-		TxFilterConfig::enabled()
-	} else {
-		TxFilterConfig::disabled()
-	};
-
 	if cfg.midnight_cfg.wipe_chain_state
 		&& let Some(base_path) = run_cmd.base_path()?
 	{
@@ -419,7 +412,6 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 			storage_config,
 			metrics_push_config,
 			hwbench,
-			tx_filter_config,
 			run_midnight.rpc_max_finality_subscriptions,
 			run_midnight.serve_warp_ledger_sync,
 		)
@@ -577,8 +569,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 	let epoch_config: MainchainEpochConfig = cfg.midnight_cfg.clone().into();
 	let cache_size = cfg.midnight_cfg.storage_cache_size;
 	let separation = cfg.midnight_cfg.storage_separation;
-	let tx_filter_config = TxFilterConfig::disabled();
-
 	match subcommand {
 		Subcommand::Key(ref cmd) => cmd.run(&cfg),
 		Subcommand::PartnerChains(cmd) => {
@@ -590,13 +580,8 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 				*db_paths.borrow_mut() = subcommand_db_paths(&config, separation);
 				let storage_config = storage_init_from_chain_spec(&config, cache_size, separation)
 					.map_err(|e| e.to_string())?;
-				let PartialComponents { client, task_manager, other, .. } = service::new_partial(
-					&config,
-					epoch_config,
-					midnight_cfg,
-					storage_config,
-					tx_filter_config,
-				)?;
+				let PartialComponents { client, task_manager, other, .. } =
+					service::new_partial(&config, epoch_config, midnight_cfg, storage_config)?;
 				Ok((client, task_manager, other.5.authority_selection))
 			};
 
@@ -622,7 +607,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 						epoch_config,
 						cfg.midnight_cfg.clone(),
 						storage_config,
-						tx_filter_config,
 					)?;
 				Ok((cmd.run(client, import_queue), task_manager))
 			});
@@ -639,7 +623,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					epoch_config,
 					cfg.midnight_cfg.clone(),
 					storage_config,
-					tx_filter_config,
 				)?;
 				Ok((cmd.run(client, config.database), task_manager))
 			});
@@ -655,7 +638,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					epoch_config,
 					cfg.midnight_cfg.clone(),
 					storage_config,
-					tx_filter_config,
 				)?;
 				Ok((cmd.run(client, config.chain_spec), task_manager))
 			});
@@ -673,7 +655,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 						epoch_config,
 						cfg.midnight_cfg.clone(),
 						storage_config,
-						tx_filter_config,
 					)?;
 				Ok((cmd.run(client, import_queue), task_manager))
 			});
@@ -694,7 +675,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					epoch_config,
 					cfg.midnight_cfg.clone(),
 					storage_config,
-					tx_filter_config,
 				)?;
 				let aux_revert = Box::new(|client, _, blocks| {
 					sc_consensus_grandpa::revert(client, blocks)?;
@@ -736,7 +716,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 							epoch_config,
 							cfg.midnight_cfg.clone(),
 							storage_config,
-							tx_filter_config,
 						)?;
 
 						cmd.run(partial.client)
@@ -756,7 +735,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 							epoch_config,
 							cfg.midnight_cfg.clone(),
 							storage_config,
-							tx_filter_config,
 						)?;
 						let db = partial.backend.expose_db();
 						let storage = partial.backend.expose_storage();
@@ -772,7 +750,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 							epoch_config,
 							cfg.midnight_cfg.clone(),
 							storage_config,
-							tx_filter_config,
 						)?;
 						let ext_builder = RemarkBuilder::new(partial.client.clone());
 
@@ -794,7 +771,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 							epoch_config,
 							cfg.midnight_cfg.clone(),
 							storage_config,
-							tx_filter_config,
 						)?;
 						// Register the *Remark* and *TKA* builders.
 						let ext_factory = ExtrinsicFactory(vec![Box::new(RemarkBuilder::new(

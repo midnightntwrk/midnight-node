@@ -258,25 +258,6 @@ impl AuthoritySelectionDataSource for AuthoritySelectionDataSourceMock {
 		Ok(AriadneParameters { d_parameter: d_parameter.into(), permissioned_candidates })
 	}
 
-	async fn get_candidates(
-		&self,
-		epoch: McEpochNumber,
-		_committee_candidate_address: MainchainAddress,
-	) -> Result<Vec<CandidateRegistrations>> {
-		let epoch_number = epoch.0;
-		debug!("Received get_candidates({epoch_number}) request");
-
-		let epoch_conf = self.epoch_data(epoch_number);
-		let registrations = epoch_conf.registrations;
-
-		debug!(
-			"    Responding with:
-    Registrations: {:?}",
-			registrations.iter().cloned().map(|r| r.info_string()).collect::<Vec<_>>()
-		);
-		Ok(registrations.into_iter().map(CandidateRegistrations::from).collect())
-	}
-
 	async fn get_epoch_nonce(&self, epoch_number: McEpochNumber) -> Result<Option<EpochNonce>> {
 		let epoch_number = epoch_number.0;
 		debug!("Received get_epoch_nonce({epoch_number}) request");

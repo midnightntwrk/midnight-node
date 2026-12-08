@@ -12,8 +12,8 @@ with it:
 - `sidechain` - sidechain domain types, pallet, slots, main chain hash inherent and RPC
 - `bridge` - Cardano to Midnight token bridge pallet and primitives
 - `data-sources` - Db-Sync backed and mocked data sources for the components above
-- `cli` - the `sidechain-params`, `registration-status`, `ariadne-parameters` and
-  `registration-signatures` node subcommands
+- `cli` - the `sidechain-params`, `ariadne-parameters` and `registration-signatures` node
+  subcommands
 - `smart-contracts/plutus-data` - Plutus datum types read from Cardano
 - `utils` - shared helpers (Plutus encoding, Db-Sync SQL types, Ogmios client, time source)
 

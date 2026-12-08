@@ -164,8 +164,6 @@ tokio.workspace = true
 rustls.workspace = true
 blake2b_simd = "1.0"
 
-# FilteringTransactionPool feature dependency
-sp-transaction-pool.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux binaries use jemalloc as the global allocator, as polkadot does.
