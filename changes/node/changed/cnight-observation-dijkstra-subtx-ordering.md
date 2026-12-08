@@ -10,4 +10,5 @@ page different rows, and `utxo_offset` could skip or repeat UTXOs. Both queries 
 ties on `tx.hash`, the order `cmp_observed_utxos_by_data` already uses. Pre-Dijkstra
 results are unchanged, since there each key holds one transaction.
 
+PR: https://github.com/midnightntwrk/midnight-node/pull/2567
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2467
