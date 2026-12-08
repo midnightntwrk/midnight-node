@@ -16,7 +16,6 @@
 use crate::{
 	cfg::{Cfg, midnight_cfg::StorageSeparation},
 	cli::{Cli, RunMidnight, Subcommand},
-	filtering_pool::TxFilterConfig,
 	genesis::{
 		creation::{
 			cnight_genesis::generate_cnight_genesis,
@@ -193,12 +192,6 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 		run_midnight.run.clone(),
 		&Cfg::safe_read_opts().map_err(|e| sc_cli::Error::Input(e.to_string()))?,
 	)?;
-	let tx_filter_config = if run_midnight.filter_deploy_txs {
-		TxFilterConfig::enabled()
-	} else {
-		TxFilterConfig::disabled()
-	};
-
 	if cfg.midnight_cfg.wipe_chain_state
 		&& let Some(base_path) = run_cmd.base_path()?
 	{
@@ -259,6 +252,10 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 	let properties = chain_spec.properties();
 	let genesis_state = decode_genesis_state(&properties)?;
 	let ledger_db_path = base_path.path().join("ledger_storage");
+	let mut db_paths: Vec<std::path::PathBuf> = Vec::new();
+	if matches!(cfg.midnight_cfg.storage_separation, StorageSeparation::Separate) {
+		db_paths.push(ledger_db_path.clone());
+	}
 	let storage_config = StorageInit {
 		separation: cfg.midnight_cfg.storage_separation,
 		db_path: ledger_db_path,
@@ -372,16 +369,7 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 		log::info!("BEEFY pubkey: {}", keypair.public())
 	}
 
-	// Hold the database backend handle outside the tokio runtime so we can
-	// explicitly drop it after all async tasks have finished.  Without this,
-	// the backend's Arc may be leaked inside aborted tokio tasks during
-	// shutdown, preventing parity-db's Drop impl (which drains the WAL
-	// pipeline) from ever running.  The result is silent chain-state
-	// truncation on the next startup — see the PR description for details.
-	let backend_handle: std::sync::Arc<
-		std::sync::Mutex<Option<std::sync::Arc<service::FullBackend>>>,
-	> = std::sync::Arc::new(std::sync::Mutex::new(None));
-	let backend_handle_inner = backend_handle.clone();
+	db_paths.extend(runner.config().database.path().map(std::path::Path::to_path_buf));
 
 	let run_result = runner.run_node_until_exit(|config| async move {
 		let epoch_config: MainchainEpochConfig = cfg.midnight_cfg.clone().into();
@@ -419,7 +407,7 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 			});
 
 		//For litep2p use `sc_network::Litep2pNetworkBackend<_, _>``
-		let (task_manager, backend) = service::new_full::<sc_network::NetworkWorker<_, _>>(
+		let task_manager = service::new_full::<sc_network::NetworkWorker<_, _>>(
 			config,
 			epoch_config,
 			midnight_cfg,
@@ -428,7 +416,6 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 			storage_config,
 			metrics_push_config,
 			hwbench,
-			tx_filter_config,
 			run_midnight.rpc_max_finality_subscriptions,
 			run_midnight.serve_warp_ledger_sync,
 		)
@@ -445,21 +432,69 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 			}
 		}
 
-		// Stash the backend handle so it outlives the tokio runtime.
-		*backend_handle_inner.lock().expect("backend mutex poisoned") = Some(backend);
-
 		Ok(task_manager)
 	});
 
-	// Explicitly flush and release the chain-state database.
-	// This ensures parity-db's Drop impl runs (joining its background I/O
-	// threads and draining the WAL) even if async tasks leaked Arc clones.
-	drop(backend_handle.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
-
 	// Explicitly release global ledger storage on shutdown.
-	midnight_node_ledger::drop_all_default_storage();
+	midnight_node_ledger::shutdown_default_storage();
+
+	let deadline = std::time::Instant::now() + DB_CLOSE_TIMEOUT;
+	for db_path in &db_paths {
+		wait_for_db_close(db_path, deadline);
+	}
 
 	run_result
+}
+
+/// Leaves the node 5 s to stop within the 30 s that Kubernetes allows between SIGTERM and SIGKILL
+/// by default (`terminationGracePeriodSeconds`).
+const DB_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
+const DB_CLOSE_REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Blocks until parity-db at `db_path` has finished closing, or `deadline` passes.
+///
+/// The last reference to the database can be dropped on another thread after
+/// `run_node_until_exit` returns: the RPC server shuts its dedicated runtime down with
+/// `shutdown_background`, and its tasks hold the client. If the process exits while that
+/// `Drop` is still flushing queued commits, they are lost. parity-db releases its `flock` on
+/// the lock file only once the flush is done, and a second `flock` on the same file conflicts
+/// even within one process, so acquiring it means the database is closed. On filesystems that
+/// emulate `flock` with POSIX locks (e.g. NFS) the lock is granted at once and this does not wait.
+fn wait_for_db_close(db_path: &std::path::Path, deadline: std::time::Instant) {
+	let lock_file = match std::fs::File::open(db_path.join("lock")) {
+		Ok(file) => file,
+		Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+		Err(e) => {
+			log::warn!("Cannot check whether database at {} is closed: {e}", db_path.display());
+			return;
+		},
+	};
+	let started = std::time::Instant::now();
+	let mut reported = false;
+	loop {
+		match lock_file.try_lock() {
+			Ok(()) => return,
+			Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+				if !reported && started.elapsed() >= DB_CLOSE_REPORT_AFTER {
+					log::info!("Waiting for database at {} to close", db_path.display());
+					reported = true;
+				}
+				std::thread::sleep(std::time::Duration::from_millis(10));
+			},
+			Err(std::fs::TryLockError::WouldBlock) => {
+				log::warn!(
+					"Database at {} still open after {:?}; exiting without waiting for it to close",
+					db_path.display(),
+					started.elapsed()
+				);
+				return;
+			},
+			Err(std::fs::TryLockError::Error(e)) => {
+				log::warn!("Cannot check whether database at {} is closed: {e}", db_path.display());
+				return;
+			},
+		}
+	}
 }
 
 /// Returns the CFG_PRESET from environment, defaulting to "dev"
@@ -511,8 +546,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 	let epoch_config: MainchainEpochConfig = cfg.midnight_cfg.clone().into();
 	let cache_size = cfg.midnight_cfg.storage_cache_size;
 	let separation = cfg.midnight_cfg.storage_separation;
-	let tx_filter_config = TxFilterConfig::disabled();
-
 	match subcommand {
 		Subcommand::Key(ref cmd) => cmd.run(&cfg),
 		Subcommand::PartnerChains(cmd) => {
@@ -521,13 +554,8 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 			let make_dependencies = |config: sc_service::Configuration| {
 				let storage_config = storage_init_from_chain_spec(&config, cache_size, separation)
 					.map_err(|e| e.to_string())?;
-				let PartialComponents { client, task_manager, other, .. } = service::new_partial(
-					&config,
-					epoch_config,
-					midnight_cfg,
-					storage_config,
-					tx_filter_config,
-				)?;
+				let PartialComponents { client, task_manager, other, .. } =
+					service::new_partial(&config, epoch_config, midnight_cfg, storage_config)?;
 				Ok((client, task_manager, other.5.authority_selection))
 			};
 
@@ -547,7 +575,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 						epoch_config,
 						cfg.midnight_cfg.clone(),
 						storage_config,
-						tx_filter_config,
 					)?;
 				Ok((cmd.run(client, import_queue), task_manager))
 			})
@@ -562,7 +589,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					epoch_config,
 					cfg.midnight_cfg.clone(),
 					storage_config,
-					tx_filter_config,
 				)?;
 				Ok((cmd.run(client, config.database), task_manager))
 			})
@@ -576,7 +602,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					epoch_config,
 					cfg.midnight_cfg.clone(),
 					storage_config,
-					tx_filter_config,
 				)?;
 				Ok((cmd.run(client, config.chain_spec), task_manager))
 			})
@@ -592,7 +617,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 						epoch_config,
 						cfg.midnight_cfg.clone(),
 						storage_config,
-						tx_filter_config,
 					)?;
 				Ok((cmd.run(client, import_queue), task_manager))
 			})
@@ -611,7 +635,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 					epoch_config,
 					cfg.midnight_cfg.clone(),
 					storage_config,
-					tx_filter_config,
 				)?;
 				let aux_revert = Box::new(|client, _, blocks| {
 					sc_consensus_grandpa::revert(client, blocks)?;
@@ -651,7 +674,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 							epoch_config,
 							cfg.midnight_cfg.clone(),
 							storage_config,
-							tx_filter_config,
 						)?;
 
 						cmd.run(partial.client)
@@ -671,7 +693,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 							epoch_config,
 							cfg.midnight_cfg.clone(),
 							storage_config,
-							tx_filter_config,
 						)?;
 						let db = partial.backend.expose_db();
 						let storage = partial.backend.expose_storage();
@@ -687,7 +708,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 							epoch_config,
 							cfg.midnight_cfg.clone(),
 							storage_config,
-							tx_filter_config,
 						)?;
 						let ext_builder = RemarkBuilder::new(partial.client.clone());
 
@@ -709,7 +729,6 @@ fn run_subcommand(subcommand: Subcommand, cfg: Cfg) -> sc_cli::Result<()> {
 							epoch_config,
 							cfg.midnight_cfg.clone(),
 							storage_config,
-							tx_filter_config,
 						)?;
 						// Register the *Remark* and *TKA* builders.
 						let ext_factory = ExtrinsicFactory(vec![Box::new(RemarkBuilder::new(
@@ -1746,5 +1765,60 @@ mod tests {
 		let err = verify_genesis_consistency(&a, &b).unwrap_err();
 		let msg = err.to_string();
 		assert!(msg.contains("mismatch"), "expected 'mismatch' in error: {msg}",);
+	}
+
+	fn open_test_db(path: &std::path::Path) -> parity_db::Db {
+		parity_db::Db::open_or_create(&parity_db::Options::with_columns(path, 1)).unwrap()
+	}
+
+	#[test]
+	fn wait_for_db_close_waits_for_a_drop_on_another_thread() {
+		let dir = tempfile::tempdir().unwrap();
+		let db = open_test_db(dir.path());
+		let dropping = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+		let start = std::time::Instant::now();
+		let dropper = std::thread::spawn({
+			let dropping = dropping.clone();
+			move || {
+				std::thread::sleep(std::time::Duration::from_millis(200));
+				dropping.store(true, std::sync::atomic::Ordering::SeqCst);
+				drop(db);
+			}
+		});
+
+		wait_for_db_close(dir.path(), start + std::time::Duration::from_secs(10));
+
+		assert!(start.elapsed() >= std::time::Duration::from_millis(200));
+		assert!(
+			dropping.load(std::sync::atomic::Ordering::SeqCst),
+			"returned before the drop began"
+		);
+		dropper.join().unwrap();
+		// Reopening succeeds only if the lock was released.
+		drop(open_test_db(dir.path()));
+	}
+
+	#[test]
+	fn wait_for_db_close_gives_up_at_the_deadline() {
+		let dir = tempfile::tempdir().unwrap();
+		let db = open_test_db(dir.path());
+		let start = std::time::Instant::now();
+
+		wait_for_db_close(dir.path(), start + std::time::Duration::from_millis(200));
+
+		let elapsed = start.elapsed();
+		assert!(elapsed >= std::time::Duration::from_millis(200));
+		assert!(elapsed < std::time::Duration::from_secs(5));
+		drop(db);
+	}
+
+	#[test]
+	fn wait_for_db_close_returns_at_once_without_a_database() {
+		let dir = tempfile::tempdir().unwrap();
+		let start = std::time::Instant::now();
+
+		wait_for_db_close(dir.path(), start + std::time::Duration::from_secs(10));
+
+		assert!(start.elapsed() < std::time::Duration::from_secs(1));
 	}
 }

@@ -96,9 +96,9 @@ The node inserts the keys of `*_SEED_FILE` files into the keystore on every star
 
 ## Startup check
 
-On startup a validator looks up its own entry in the permissioned and registered
-candidate lists on Cardano by its `crch` key, and logs (target `session-keys`) for
-each registered session key whether it is `present in keystore` or `MISSING from
+On startup a validator looks up its own entry in the permissioned candidates on
+Cardano by its `crch` key, and logs (target `session-keys`) for each of its session
+keys whether it is `present in keystore` or `MISSING from
 keystore`. Without a `crch` key it logs that and keeps running. The key types come
 from the runtime at the best block; on a runtime without `SessionKeysGenerationApi`
 the check logs that and is skipped. The check runs once: if the Cardano data is not

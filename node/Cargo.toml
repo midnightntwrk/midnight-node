@@ -164,8 +164,6 @@ tokio.workspace = true
 rustls.workspace = true
 blake2b_simd = "1.0"
 
-# FilteringTransactionPool feature dependency
-sp-transaction-pool.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux binaries use jemalloc as the global allocator, as polkadot does.
@@ -176,6 +174,7 @@ landlock.workspace = true
 [dev-dependencies]
 tempfile = "3"
 sp-maybe-compressed-blob.workspace = true
+libc = "0.2"
 yamux = "0.13"
 tokio-util = { version = "0.7", features = ["compat"] }
 # Enable the `std`-gated `testing` module (MemoryKeystore) for unit tests.

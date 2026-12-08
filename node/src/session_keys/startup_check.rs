@@ -11,8 +11,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! On startup, finds this node's Cardano registration by its `crch` key and logs, for each
-//! registered session key of the runtime's key types, whether the keystore holds it.
+//! On startup, finds this node's permissioned candidate entry by its `crch` key and logs, for
+//! each of its session keys of the runtime's key types, whether the keystore holds it.
 //!
 //! Keystore lookups use only public key listings, which never open a key file.
 
@@ -27,7 +27,7 @@ use midnight_node_runtime::{
 };
 use midnight_primitives_session_info::SessionKeysGenerationApi;
 use sidechain_domain::{
-	CROSS_CHAIN_KEY_TYPE_ID, CandidateRegistrations, PermissionedCandidateData, ScEpochNumber,
+	CROSS_CHAIN_KEY_TYPE_ID, PermissionedCandidateData, ScEpochNumber,
 	mainchain_epoch::{MainchainEpochConfig, MainchainEpochDerivation, Timestamp},
 };
 use sp_api::{ApiExt, ProvideRuntimeApi};
@@ -42,18 +42,16 @@ const LOG_TARGET: &str = "session-keys";
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// The chain data the check needs: the runtime's key types and the candidate lists in effect on
-/// Cardano.
+/// The chain data the check needs: the runtime's key types and the permissioned candidates in
+/// effect on Cardano.
 #[async_trait]
 pub trait Registrations: Send + Sync {
 	/// The runtime's session key types at the best block, or `None` when the runtime has no
 	/// `SessionKeysGenerationApi`.
 	fn key_types(&self) -> Result<Option<Vec<KeyTypeId>>, Error>;
 
-	/// The permissioned candidates and the registered candidates.
-	async fn get(
-		&self,
-	) -> Result<(Vec<PermissionedCandidateData>, Vec<CandidateRegistrations>), Error>;
+	/// The permissioned candidates.
+	async fn get(&self) -> Result<Vec<PermissionedCandidateData>, Error>;
 }
 
 /// [`Registrations`] from the main chain follower, for the current Cardano epoch.
@@ -95,17 +93,15 @@ where
 		Ok(Some(api.key_ids(best_hash)?))
 	}
 
-	async fn get(
-		&self,
-	) -> Result<(Vec<PermissionedCandidateData>, Vec<CandidateRegistrations>), Error> {
+	async fn get(&self) -> Result<Vec<PermissionedCandidateData>, Error> {
 		let now = Timestamp::from_unix_millis(self.time_source.get_current_time_millis());
 		let epoch = self.mc_epoch_config.timestamp_to_mainchain_epoch(now)?;
-		// Scoped so the (non-`Send`) runtime API handle is dropped before the awaits below.
+		// Scoped so the (non-`Send`) runtime API handle is dropped before the await below.
 		let scripts = {
 			let best_hash = self.client.info().best_hash;
 			self.client.runtime_api().get_main_chain_scripts(best_hash)?
 		};
-		let permissioned = self
+		Ok(self
 			.data_source
 			.get_ariadne_parameters(
 				epoch,
@@ -114,12 +110,7 @@ where
 			)
 			.await?
 			.permissioned_candidates
-			.unwrap_or_default();
-		let registered = self
-			.data_source
-			.get_candidates(epoch, scripts.committee_candidate_address)
-			.await?;
-		Ok((permissioned, registered))
+			.unwrap_or_default())
 	}
 }
 
@@ -143,8 +134,8 @@ pub async fn run(registrations: impl Registrations, keystore: KeystorePtr) {
 		},
 	};
 	match registrations.get().await {
-		Ok((permissioned, registered)) => {
-			for (level, line) in report(&*keystore, &key_types, &permissioned, &registered) {
+		Ok(permissioned) => {
+			for (level, line) in report(&*keystore, &key_types, &permissioned) {
 				log::log!(target: LOG_TARGET, level, "{line}");
 			}
 		},
@@ -155,12 +146,11 @@ pub async fn run(registrations: impl Registrations, keystore: KeystorePtr) {
 	}
 }
 
-/// One log line per session key of `key_types` registered for this node's `crch` key.
+/// One log line per session key of `key_types` in this node's permissioned entry.
 pub fn report(
 	keystore: &dyn Keystore,
 	key_types: &[KeyTypeId],
 	permissioned: &[PermissionedCandidateData],
-	registered: &[CandidateRegistrations],
 ) -> Vec<(Level, String)> {
 	let own_keys = keystore.keys(CROSS_CHAIN_KEY_TYPE_ID).unwrap_or_default();
 	if own_keys.is_empty() {
@@ -175,16 +165,9 @@ pub fn report(
 		let entries = permissioned
 			.iter()
 			.filter(|candidate| candidate.sidechain_public_key.0 == crch)
-			.map(|candidate| ("permissioned", &candidate.keys))
-			.chain(
-				registered
-					.iter()
-					.flat_map(|candidate| &candidate.registrations)
-					.filter(|registration| registration.sidechain_pub_key.0 == crch)
-					.map(|registration| ("registered", &registration.keys)),
-			);
+			.map(|candidate| &candidate.keys);
 		let mut found = false;
-		for (list, keys) in entries {
+		for keys in entries {
 			found = true;
 			for key_type in key_types {
 				let Some(public) = keys.find(*key_type) else { continue };
@@ -197,7 +180,7 @@ pub fn report(
 				lines.push((
 					level,
 					format!(
-						"{list} candidate crch 0x{}: {} 0x{} {status}",
+						"permissioned candidate crch 0x{}: {} 0x{} {status}",
 						hex::encode(&crch),
 						String::from_utf8_lossy(&key_type.0),
 						hex::encode(&public),
@@ -208,10 +191,7 @@ pub fn report(
 		if !found {
 			lines.push((
 				Level::Warn,
-				format!(
-					"crch 0x{} is in neither the permissioned nor the registered candidates",
-					hex::encode(&crch)
-				),
+				format!("crch 0x{} is not among the permissioned candidates", hex::encode(&crch)),
 			));
 		}
 	}
@@ -222,11 +202,7 @@ pub fn report(
 mod tests {
 	use super::*;
 	use sc_keystore::LocalKeystore;
-	use sidechain_domain::{
-		CandidateKey, CandidateKeys, CrossChainPublicKey, CrossChainSignature, MainchainSignature,
-		RegistrationData, SidechainPublicKey, SidechainSignature, StakePoolPublicKey, UtxoId,
-		UtxoInfo,
-	};
+	use sidechain_domain::{CandidateKey, CandidateKeys, SidechainPublicKey};
 	use sp_core::crypto::key_types::{AURA, BABE, GRANDPA};
 	use tempfile::TempDir;
 
@@ -255,7 +231,7 @@ mod tests {
 		Node { _dir: dir, keystore, crch, aura }
 	}
 
-	/// Registered `aura` and `babe` keys; the `babe` one is not in the keystore.
+	/// Candidate `aura` and `babe` keys; the `babe` one is not in the keystore.
 	fn keys(node: &Node) -> CandidateKeys {
 		CandidateKeys(vec![
 			CandidateKey::new(AURA, node.aura.clone()),
@@ -267,38 +243,20 @@ mod tests {
 		PermissionedCandidateData { sidechain_public_key: SidechainPublicKey(crch.to_vec()), keys }
 	}
 
-	fn registered(crch: &[u8], keys: CandidateKeys) -> CandidateRegistrations {
-		CandidateRegistrations::new(
-			StakePoolPublicKey([0; 32]),
-			None,
-			vec![RegistrationData {
-				registration_utxo: UtxoId::default(),
-				sidechain_signature: SidechainSignature(vec![]),
-				mainchain_signature: MainchainSignature([0; 64]),
-				cross_chain_signature: CrossChainSignature(vec![]),
-				sidechain_pub_key: SidechainPublicKey(crch.to_vec()),
-				cross_chain_pub_key: CrossChainPublicKey(crch.to_vec()),
-				utxo_info: UtxoInfo::default(),
-				tx_inputs: vec![],
-				keys,
-			}],
-		)
-	}
-
 	fn other_crch() -> Vec<u8> {
 		vec![2; 33]
 	}
 
-	fn assert_reports_own_keys(lines: &[(Level, String)], list: &str, node: &Node) {
+	fn assert_reports_own_keys(lines: &[(Level, String)], node: &Node) {
 		let aura = format!("aura 0x{}", hex::encode(&node.aura));
 		let babe = format!("babe 0x{}", hex::encode([7u8; 32]));
 		assert_eq!(lines.len(), 2, "{lines:?}");
 		assert!(lines.iter().any(|(level, line)| *level == Level::Info
-			&& line.contains(list)
+			&& line.contains("permissioned")
 			&& line.contains(&aura)
 			&& line.contains("present in keystore")));
 		assert!(lines.iter().any(|(level, line)| *level == Level::Warn
-			&& line.contains(list)
+			&& line.contains("permissioned")
 			&& line.contains(&babe)
 			&& line.contains("MISSING from keystore")));
 	}
@@ -314,22 +272,9 @@ mod tests {
 			permissioned(&node.crch, keys(&node)),
 		];
 
-		let lines = report(&node.keystore, &KEY_TYPES, &candidates, &[]);
+		let lines = report(&node.keystore, &KEY_TYPES, &candidates);
 
-		assert_reports_own_keys(&lines, "permissioned", &node);
-	}
-
-	#[test]
-	fn reports_keys_of_the_own_registration() {
-		let node = node();
-		let registrations = [
-			registered(&other_crch(), CandidateKeys(vec![CandidateKey::new(GRANDPA, vec![3; 32])])),
-			registered(&node.crch, keys(&node)),
-		];
-
-		let lines = report(&node.keystore, &KEY_TYPES, &[], &registrations);
-
-		assert_reports_own_keys(&lines, "registered", &node);
+		assert_reports_own_keys(&lines, &node);
 	}
 
 	#[test]
@@ -337,7 +282,7 @@ mod tests {
 		let node = node();
 		let candidates = [permissioned(&node.crch, keys(&node))];
 
-		let lines = report(&node.keystore, &[AURA], &candidates, &[]);
+		let lines = report(&node.keystore, &[AURA], &candidates);
 
 		assert_eq!(lines.len(), 1, "{lines:?}");
 		assert!(lines[0].1.contains("aura"));
@@ -349,7 +294,7 @@ mod tests {
 		let keystore = LocalKeystore::open(dir.path(), None).unwrap();
 		let candidates = [permissioned(&other_crch(), CandidateKeys(vec![]))];
 
-		let lines = report(&keystore, &KEY_TYPES, &candidates, &[]);
+		let lines = report(&keystore, &KEY_TYPES, &candidates);
 
 		assert_eq!(lines.len(), 1, "{lines:?}");
 		assert!(lines[0].1.contains("No crch key in keystore"));
@@ -363,9 +308,7 @@ mod tests {
 			Ok(Some(KEY_TYPES.to_vec()))
 		}
 
-		async fn get(
-			&self,
-		) -> Result<(Vec<PermissionedCandidateData>, Vec<CandidateRegistrations>), Error> {
+		async fn get(&self) -> Result<Vec<PermissionedCandidateData>, Error> {
 			Err("db-sync is down".into())
 		}
 	}
@@ -385,9 +328,7 @@ mod tests {
 			Ok(None)
 		}
 
-		async fn get(
-			&self,
-		) -> Result<(Vec<PermissionedCandidateData>, Vec<CandidateRegistrations>), Error> {
+		async fn get(&self) -> Result<Vec<PermissionedCandidateData>, Error> {
 			panic!("registrations read although the runtime has no key types to check")
 		}
 	}

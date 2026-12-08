@@ -35,10 +35,6 @@ pub struct RunMidnight {
 	#[arg(long)]
 	pub no_hardware_benchmarks: bool,
 
-	/// Rejects transactions that contain Deploy and Maintain Operations from being accepted to the transaction pool.
-	#[arg(long)]
-	pub filter_deploy_txs: bool,
-
 	/// Maximum number of concurrent finality RPC subscriptions (GRANDPA + BEEFY combined).
 	/// Connections that exceed this limit will have their subscription requests rejected.
 	#[arg(long, default_value_t = 512)]
