@@ -255,6 +255,10 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 	let properties = chain_spec.properties();
 	let genesis_state = decode_genesis_state(&properties)?;
 	let ledger_db_path = base_path.path().join("ledger_storage");
+	let mut db_paths: Vec<std::path::PathBuf> = Vec::new();
+	if matches!(cfg.midnight_cfg.storage_separation, StorageSeparation::Separate) {
+		db_paths.push(ledger_db_path.clone());
+	}
 	let storage_config = StorageInit {
 		separation: cfg.midnight_cfg.storage_separation,
 		db_path: ledger_db_path,
@@ -368,7 +372,7 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 		log::info!("BEEFY pubkey: {}", keypair.public())
 	}
 
-	let db_path = runner.config().database.path().map(std::path::Path::to_path_buf);
+	db_paths.extend(runner.config().database.path().map(std::path::Path::to_path_buf));
 
 	let run_result = runner.run_node_until_exit(|config| async move {
 		let epoch_config: MainchainEpochConfig = cfg.midnight_cfg.clone().into();
@@ -436,16 +440,19 @@ fn run_node(cfg: Cfg) -> sc_cli::Result<()> {
 	});
 
 	// Explicitly release global ledger storage on shutdown.
-	midnight_node_ledger::drop_all_default_storage();
+	midnight_node_ledger::shutdown_default_storage();
 
-	if let Some(db_path) = db_path {
-		wait_for_db_close(&db_path, std::time::Instant::now() + DB_CLOSE_TIMEOUT);
+	let deadline = std::time::Instant::now() + DB_CLOSE_TIMEOUT;
+	for db_path in &db_paths {
+		wait_for_db_close(db_path, deadline);
 	}
 
 	run_result
 }
 
-const DB_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Leaves the node 5 s to stop within the 30 s that Kubernetes allows between SIGTERM and SIGKILL
+/// by default (`terminationGracePeriodSeconds`).
+const DB_CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 const DB_CLOSE_REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Blocks until parity-db at `db_path` has finished closing, or `deadline` passes.

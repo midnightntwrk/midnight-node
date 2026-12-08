@@ -1427,7 +1427,12 @@ where
 		};
 
 		// Cache in strict cache (soft cache is managed by do_validate_transaction)
-		STRICT_TX_VALIDATION_CACHE.insert(strict_key, Arc::new(verified_tx.clone()));
+		let closed = crate::TX_VALIDATION_CACHES_CLOSED
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if !*closed {
+			STRICT_TX_VALIDATION_CACHE.insert(strict_key, Arc::new(verified_tx.clone()));
+		}
 
 		Ok(verified_tx)
 	}
