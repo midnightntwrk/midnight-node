@@ -231,7 +231,7 @@ pub type HostFunctions = (
 pub type RuntimeExecutor = LedgerContextExecutor<sc_executor::WasmExecutor<HostFunctions>>;
 
 pub(crate) type FullClient = sc_service::TFullClient<Block, RuntimeApi, RuntimeExecutor>;
-pub(crate) type FullBackend = sc_service::TFullBackend<Block>;
+type FullBackend = sc_service::TFullBackend<Block>;
 type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
 
 /// The minimum period of blocks on which justifications will be
@@ -620,7 +620,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	hwbench: Option<sc_sysinfo::HwBench>,
 	max_finality_subscriptions: u32,
 	serve_warp_ledger_sync: bool,
-) -> Result<(TaskManager, Arc<FullBackend>), ServiceError> {
+) -> Result<TaskManager, ServiceError> {
 	if !matches!(config.network.sync_mode, sc_network::config::SyncMode::Full) {
 		return Err(ServiceError::Other("only --sync full is supported".into()));
 	}
@@ -1237,7 +1237,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		}
 	}
 
-	Ok((task_manager, backend))
+	Ok(task_manager)
 }
 
 #[cfg(test)]

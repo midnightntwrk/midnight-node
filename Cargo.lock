@@ -8548,6 +8548,7 @@ dependencies = [
  "hostname",
  "jsonrpsee 0.24.11",
  "landlock",
+ "libc",
  "local-ip-address",
  "log",
  "midnight-node-ledger",
