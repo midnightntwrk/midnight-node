@@ -64,3 +64,24 @@ fn migrates_a_ledger_9_state_key_once() {
 		assert!(host10::migrate_state_v9_to_v10(b"not-a-state-key").is_err());
 	});
 }
+
+/// The toolkit's `StateKey` matches the node's on both sides of the 9 -> 10 fork, tag included.
+#[test]
+fn toolkit_fork_reproduces_the_state_key_on_both_sides_of_the_migration() {
+	use midnight_ledger_unsafe_helpers::{fork::fork_9_to_10::fork_context_9_to_10, ledger_9};
+
+	let dir = tempfile::tempdir().unwrap();
+	let v9_key = init_storage_paritydb_separate(dir.path(), V9_GENESIS, 1024);
+
+	let ctx9 = ledger_9::LedgerContext::<ledger_9::DefaultDB>::new("undeployed");
+	ctx9.update_ledger_state_from_bytes(V9_GENESIS).unwrap();
+	assert_eq!(ctx9.state_root().unwrap(), Some(v9_key.clone()));
+	let ctx10 = fork_context_9_to_10(ctx9).unwrap();
+
+	let mut ext = BasicExternalities::default();
+	ext.register_extension(LedgerOnchainExt::default());
+	let (v10_key, _) =
+		set_and_run_with_externalities(&mut ext, || host10::migrate_state_v9_to_v10(&v9_key))
+			.unwrap();
+	assert_eq!(ctx10.state_root().unwrap(), Some(v10_key));
+}

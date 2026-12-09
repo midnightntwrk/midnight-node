@@ -1032,6 +1032,34 @@ mod tests {
 		apply_block_10(&ctx, &block);
 	}
 
+	/// Correct expected keys, but one block's transactions are dropped from the local replay.
+	#[test]
+	#[should_panic(expected = "StateRootMismatch")]
+	fn relaxed_replay_aborts_when_local_state_diverges() {
+		use midnight_ledger_unsafe_helpers::fork::fork_aware_context::apply_block_10;
+
+		let (source, _) = load_genesis_context(&[]);
+		let strict = LedgerContext::<DefaultDB>::new(&source.network_id);
+		let mut blocks = Vec::new();
+		for block in &source.blocks {
+			apply_block_10(&strict, block);
+			let mut block = block.clone();
+			block.state_root = Some(strict.state_root().unwrap().expect("local root"));
+			blocks.push(block);
+		}
+
+		let diverging = blocks
+			.iter()
+			.position(|b| !b.transactions.is_empty() && b.state.is_none())
+			.expect("a block with transactions and no genesis state override");
+		blocks[diverging].transactions.clear();
+
+		let ctx = LedgerContext::<DefaultDB>::new(&source.network_id);
+		for block in &blocks {
+			apply_block_10(&ctx, block);
+		}
+	}
+
 	#[test]
 	fn ledger_snapshot_byte_encoding_roundtrip() {
 		let snapshot = LedgerSnapshot {
