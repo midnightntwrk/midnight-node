@@ -8798,8 +8798,8 @@ dependencies = [
 
 [[package]]
 name = "midnight-storage-core"
-version = "1.2.4"
-source = "git+https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git?tag=storage-core-1.2.4-rc.0#8daa6e7e7ac4cf9970ef44ff8a781fd6b5175e1a"
+version = "1.2.5"
+source = "git+https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git?tag=storage-core-1.2.5-rc.0#4096445091d0d02f513b3c9400b4ec20e24a5213"
 dependencies = [
  "archery",
  "crypto",
