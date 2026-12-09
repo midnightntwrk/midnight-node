@@ -8,4 +8,4 @@ mismatch is still a hard error.
 
 The fetch cache tables move to `_v4`, so existing caches are refetched once.
 
-PR: TBD
+PR: https://github.com/midnightntwrk/midnight-node/pull/2572
