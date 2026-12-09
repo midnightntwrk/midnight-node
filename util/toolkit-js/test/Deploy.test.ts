@@ -17,7 +17,7 @@ import { NodeContext } from '@effect/platform-node';
 import { describe, it, expect } from 'vitest';
 import { resolve } from 'node:path';
 import { rm, stat } from 'node:fs/promises';
-import { resolveVariantModule } from '../src/compactc-resolver.js';
+import { resolveVariantModule, variantLedgerEraArgs } from '../src/compactc-resolver.js';
 
 const COUNTER_CONFIG_FILEPATH = resolve(import.meta.dirname, 'contract/contract.config.ts');
 
@@ -59,6 +59,7 @@ describe(`Deploy Command (compact ${version})`, () => {
       // the '-o' to provide a path to where we want the serialized Intent to be written.
       yield* cli([
         'node', 'deploy.ts',
+        ...variantLedgerEraArgs(version),
         '-c', COUNTER_CONFIG_FILEPATH,
         '-o', COUNTER_OUTPUT_FILEPATH,
         '--output-ps', COUNTER_OUTPUT_PS_FILEPATH,

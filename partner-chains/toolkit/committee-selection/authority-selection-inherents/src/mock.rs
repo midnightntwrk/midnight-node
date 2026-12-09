@@ -5,9 +5,6 @@ use sidechain_domain::*;
 #[derive(Clone)]
 /// Mock implementing [AuthoritySelectionDataSource]
 pub struct MockAuthoritySelectionDataSource {
-	/// Registered candidates that are returned when queried for an epoch equal to its index.
-	/// For example `candidates[0]` is the list of candidates that will be returned for epoch 0.
-	pub candidates: Vec<Vec<CandidateRegistrations>>,
 	/// Permissioned candidates that are returned when queried for an epoch equal to its index.
 	/// For example `permissioned_candidates[0]` is the list of permissioned_candidates that will be returned for epoch 0.
 	/// If an index is set to `None` it means that a permissioned candidates list is not set in that epoch.
@@ -21,7 +18,6 @@ pub struct MockAuthoritySelectionDataSource {
 impl Default for MockAuthoritySelectionDataSource {
 	fn default() -> Self {
 		Self {
-			candidates: vec![vec![], vec![]],
 			permissioned_candidates: vec![Some(vec![]), Some(vec![])],
 			num_permissioned_candidates: 3,
 			epoch_nonce: Some(EpochNonce(vec![42u8])),
@@ -30,11 +26,6 @@ impl Default for MockAuthoritySelectionDataSource {
 }
 
 impl MockAuthoritySelectionDataSource {
-	/// Sets registered candidates per epoch for [MockAuthoritySelectionDataSource].
-	pub fn with_candidates_per_epoch(self, candidates: Vec<Vec<CandidateRegistrations>>) -> Self {
-		Self { candidates, ..self }
-	}
-
 	/// Sets permissioned candidates per epoch for [MockAuthoritySelectionDataSource].
 	pub fn with_permissioned_candidates(
 		self,
@@ -72,14 +63,6 @@ impl AuthoritySelectionDataSource for MockAuthoritySelectionDataSource {
 			}),
 			_ => Err(format!("mock was called with unexpected argument: {}", epoch_number).into()),
 		}
-	}
-
-	async fn get_candidates(
-		&self,
-		epoch_number: McEpochNumber,
-		_committee_candidate_address: MainchainAddress,
-	) -> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>> {
-		Ok(self.candidates.get(epoch_number.0 as usize).cloned().unwrap_or(vec![]))
 	}
 
 	async fn get_epoch_nonce(

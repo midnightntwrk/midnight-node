@@ -13,9 +13,9 @@
 
 //! The Ledger crate provides host functions for the Node runtime.
 //!
-//! One module per ledger generation ([`ledger_8`], [`ledger_9`]), each a
-//! self-contained copy bound to its own ledger crates. The two directories
-//! deliberately duplicate each other: `diff -r src/ledger_8 src/ledger_9` shows
+//! One module per ledger generation ([`ledger_8`], [`ledger_9`], [`ledger_10`]), each a
+//! self-contained copy bound to its own ledger crates. The directories
+//! deliberately duplicate each other: `diff -r src/ledger_9 src/ledger_10` shows
 //! exactly where the generations diverge, and an edit to one cannot leak into
 //! the other. Genuinely version-independent code lives in [`boundary`] (the
 //! SCALE types crossing the runtime/client interface) and is compiled once.
@@ -32,12 +32,21 @@ mod utils;
 #[cfg(feature = "std")]
 pub mod ephemeral;
 
+#[cfg(all(feature = "std", feature = "suite-storage"))]
+pub mod suite_storage;
+
 pub mod host_api;
 
+pub mod ledger_10;
 pub mod ledger_8;
 pub mod ledger_9;
 
-pub use ledger_9 as latest;
+pub use ledger_10 as latest;
+
+/// Set by `shutdown_default_storage`; once set, validated transactions are no longer cached.
+#[cfg(feature = "std")]
+pub(crate) static TX_VALIDATION_CACHES_CLOSED: std::sync::RwLock<bool> =
+	std::sync::RwLock::new(false);
 
 #[cfg(feature = "std")]
 /// Drops all versioned default ledger storages.
@@ -46,13 +55,30 @@ pub use ledger_9 as latest;
 /// example after Tokio/node shutdown completes) to ensure DB-backed storage is
 /// released deterministically.
 pub fn drop_all_default_storage() {
+	// Cached transactions hold storage nodes, and dropping those needs the default storage.
+	ledger_8::clear_tx_validation_caches();
+	ledger_9::clear_tx_validation_caches();
+	ledger_10::clear_tx_validation_caches();
 	ledger_8::storage::drop_default_storage_if_exists();
 	ledger_9::storage::drop_default_storage_if_exists();
+	ledger_10::storage::drop_default_storage_if_exists();
+}
+
+/// Stops caching validated transactions, then drops all default ledger storages.
+///
+/// For process shutdown: validations still running on other threads would otherwise refill the
+/// caches after they are cleared, and the cached transactions would keep the database open.
+#[cfg(feature = "std")]
+pub fn shutdown_default_storage() {
+	*TX_VALIDATION_CACHES_CLOSED
+		.write()
+		.unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+	drop_all_default_storage();
 }
 
 /// Parse the `vNN` from a `ledger-state[vNN]` tag embedded in a tagged blob (a `StateKey` or a
 /// genesis_state). Used to dispatch warp serialize/import (and genesis-init) to the ledger module
-/// whose `LedgerState` serialization matches: **v13 → `ledger_8`, v16/v17/v18 → `ledger_9`**.
+/// whose `LedgerState` serialization matches: **v13 → `ledger_8`, v16/v17/v18 → `ledger_9`, v19 → `ledger_10`**.
 /// A warp-syncing node can target a chain governed by an *older* ledger version than this build's
 /// latest (e.g. a real devnet whose arena is still v13), so the version is read from the data, not
 /// assumed to be the tip's.
@@ -66,7 +92,7 @@ pub fn ledger_state_tag_version(tagged: &[u8]) -> Option<u32> {
 }
 
 /// Expand to the `(DbSeparate, DbUnified)`-parameterized call of a `Bridge` arena method on the given
-/// ledger version module (`ledger_8`/`ledger_9`), picking the DB instantiation by `unified`.
+/// ledger version module (`ledger_8`/`ledger_9`/`ledger_10`), picking the DB instantiation by `unified`.
 #[cfg(feature = "std")]
 macro_rules! bridge_arena_call {
 	($ver:ident, $unified:expr, $method:ident ( $($arg:expr),* )) => {{
@@ -96,6 +122,8 @@ macro_rules! bridge_arena_call {
 #[cfg(feature = "std")]
 pub fn serialize_ledger_snapshot(unified: bool, state_key: &[u8]) -> Result<Vec<u8>, String> {
 	match ledger_state_tag_version(state_key) {
+		Some(19) => bridge_arena_call!(ledger_10, unified, serialize_ledger_snapshot(state_key))
+			.map_err(|e| format!("{e:?}")),
 		Some(16..=18) => {
 			bridge_arena_call!(ledger_9, unified, serialize_ledger_snapshot(state_key))
 				.map_err(|e| format!("{e:?}"))
@@ -117,6 +145,8 @@ pub fn serialize_ledger_snapshot(unified: bool, state_key: &[u8]) -> Result<Vec<
 #[cfg(feature = "std")]
 pub fn ledger_stats(unified: bool, state_key: &[u8]) -> Result<types::LedgerStats, String> {
 	match ledger_state_tag_version(state_key) {
+		Some(19) => bridge_arena_call!(ledger_10, unified, ledger_stats(state_key))
+			.map_err(|e| format!("{e:?}")),
 		Some(16..=18) => bridge_arena_call!(ledger_9, unified, ledger_stats(state_key))
 			.map_err(|e| format!("{e:?}")),
 		Some(13) => bridge_arena_call!(ledger_8, unified, ledger_stats(state_key))
@@ -136,6 +166,9 @@ pub fn ledger_stats(unified: bool, state_key: &[u8]) -> Result<types::LedgerStat
 #[cfg(feature = "std")]
 pub fn has_ledger_state(unified: bool, state_key: &[u8]) -> bool {
 	match ledger_state_tag_version(state_key) {
+		Some(19) => {
+			bridge_arena_call!(ledger_10, unified, get_ledger_state_root(state_key)).is_ok()
+		},
 		Some(16..=18) => {
 			bridge_arena_call!(ledger_9, unified, get_ledger_state_root(state_key)).is_ok()
 		},
@@ -149,6 +182,8 @@ pub fn has_ledger_state(unified: bool, state_key: &[u8]) -> bool {
 #[cfg(all(feature = "std", feature = "test-utils"))]
 pub fn is_block_start(unified: bool, state_key: &[u8]) -> Result<bool, String> {
 	match ledger_state_tag_version(state_key) {
+		Some(19) => bridge_arena_call!(ledger_10, unified, is_block_start(state_key))
+			.map_err(|e| format!("{e:?}")),
 		Some(16..=18) => bridge_arena_call!(ledger_9, unified, is_block_start(state_key))
 			.map_err(|e| format!("{e:?}")),
 		Some(13) => bridge_arena_call!(ledger_8, unified, is_block_start(state_key))
@@ -162,6 +197,8 @@ pub fn is_block_start(unified: bool, state_key: &[u8]) -> Result<bool, String> {
 #[cfg(all(feature = "std", feature = "test-utils"))]
 pub fn block_start_state_key(unified: bool, state_key: &[u8]) -> Result<Vec<u8>, String> {
 	match ledger_state_tag_version(state_key) {
+		Some(19) => bridge_arena_call!(ledger_10, unified, block_start_state_key(state_key))
+			.map_err(|e| format!("{e:?}")),
 		Some(16..=18) => bridge_arena_call!(ledger_9, unified, block_start_state_key(state_key))
 			.map_err(|e| format!("{e:?}")),
 		Some(13) => bridge_arena_call!(ledger_8, unified, block_start_state_key(state_key))
@@ -222,6 +259,13 @@ pub fn import_verified_ledger_snapshot(
 	// Dispatch on the `StateKey`'s ledger-state version (the underlying method returns the shared
 	// `SnapshotImportError` for every version, so no error mapping is needed).
 	match ledger_state_tag_version(expected_state_key) {
+		Some(19) => {
+			bridge_arena_call!(
+				ledger_10,
+				unified,
+				import_verified_ledger_snapshot(blob, expected_state_key)
+			)
+		},
 		Some(16..=18) => {
 			bridge_arena_call!(
 				ledger_9,
@@ -245,14 +289,13 @@ pub fn import_verified_ledger_snapshot(
 /// Seed the (separate) ledger arena from a genesis `LedgerState` blob, using the
 /// deserializer that matches the blob's `ledger-state[vN]` header tag.
 ///
-/// A node may boot on a chain-spec produced by an older runtime — notably the
-/// ledger 8->9 hardfork, where a ledger-9 node starts from a ledger-8
-/// (`ledger-state[v13]`) genesis and only upgrades to v9 later via the runtime
-/// migration. Seeding must therefore match the genesis version (the genesis
-/// block runs under the old WASM and expects the old-format arena root), not the
-/// latest. v8 and v9 share one `storage-core` arena, so a v8-seeded arena is exactly
-/// what the post-migration v9 runtime reads. Unrecognized tags fall back to the
-/// latest version (`ledger_9`), preserving the prior default behaviour.
+/// A node may boot on a chain-spec produced by an older runtime — a ledger-8
+/// (`ledger-state[v13]`) or ledger-9 (`ledger-state[v18]`) genesis that only reaches the
+/// latest format later, via the runtime migrations. Seeding must therefore match the
+/// genesis version (the genesis block runs under the old WASM and expects the old-format
+/// arena root), not the latest. Every generation shares one `storage-core` arena, so an
+/// arena seeded by an older one is exactly what the post-migration runtime reads.
+/// Unrecognized tags fall back to the latest version (`ledger_10`).
 #[cfg(feature = "std")]
 pub fn init_ledger_storage_separate<P: AsRef<std::path::Path>>(
 	dir: P,
@@ -261,8 +304,10 @@ pub fn init_ledger_storage_separate<P: AsRef<std::path::Path>>(
 ) -> alloc::vec::Vec<u8> {
 	if ledger_8::storage::genesis_matches_this_version(genesis_state) {
 		ledger_8::storage::init_storage_paritydb_separate(dir, genesis_state, cache_size)
-	} else {
+	} else if ledger_9::storage::genesis_matches_this_version(genesis_state) {
 		ledger_9::storage::init_storage_paritydb_separate(dir, genesis_state, cache_size)
+	} else {
+		ledger_10::storage::init_storage_paritydb_separate(dir, genesis_state, cache_size)
 	}
 }
 
@@ -282,8 +327,14 @@ pub fn init_ledger_storage_unified<
 			genesis_state,
 			cache_size,
 		)
-	} else {
+	} else if ledger_9::storage::genesis_matches_this_version(genesis_state) {
 		ledger_9::storage::init_storage_paritydb_unified::<D, COLUMN_OFFSET>(
+			db_instance,
+			genesis_state,
+			cache_size,
+		)
+	} else {
+		ledger_10::storage::init_storage_paritydb_unified::<D, COLUMN_OFFSET>(
 			db_instance,
 			genesis_state,
 			cache_size,
@@ -312,7 +363,7 @@ mod boundary;
 pub mod types {
 	pub use super::boundary::types::*;
 
-	pub use super::host_api::ledger_9::ledger_9_bridge as active_ledger_bridge;
+	pub use super::host_api::ledger_10::ledger_10_bridge as active_ledger_bridge;
 	pub use super::latest::types as active_version;
 }
 
@@ -353,7 +404,7 @@ mod tests {
 
 	/// Ledger-state versions whose `StateKey` contract is pinned by tests: zero end-of-block
 	/// `block_fullness` and a golden block-0 `StateKey` shared with midnight-indexer.
-	const STATE_KEY_CONTRACT_VERSIONS: &[u32] = &[13, 18];
+	const STATE_KEY_CONTRACT_VERSIONS: &[u32] = &[13, 18, 19];
 
 	/// midnight-indexer validates every block by recomputing `StateKey`, so a new ledger-state
 	/// version must not become `latest` without that contract pinned for it.
@@ -370,7 +421,7 @@ mod tests {
 		assert!(
 			STATE_KEY_CONTRACT_VERSIONS.contains(&version),
 			"ledger-state[v{version}] has no pinned StateKey contract: add a golden block-0 StateKey \
-			 test (like `ledger_9::storage::tests`), the end-of-block fullness tests and the \
+			 test (like `ledger_10::storage::tests`), the end-of-block fullness tests and the \
 			 `is_block_start`/`block_start_state_key` dispatch arms, add the same vector to \
 			 midnight-indexer's `node_state_key_matches_node_at_genesis`, then list v{version} here"
 		);

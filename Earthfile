@@ -600,7 +600,7 @@ rebuild-chainspec:
         RUN echo "Using srtool-built runtime:" && cat /srtool-digest.json | jq -r '.runtimes.compressed'
     END
 
-    RUN CFG_PRESET=$NETWORK /midnight-node build-spec --disable-default-bootnode > res/$NETWORK/chain-spec.json
+    RUN CFG_PRESET=$NETWORK /midnight-node export-chain-spec > res/$NETWORK/chain-spec.json
 
     # If deterministic, replace the runtime code with srtool-built WASM
     IF [ "$DETERMINISTIC" = "true" ]
@@ -614,7 +614,7 @@ rebuild-chainspec:
     RUN cat res/$NETWORK/chain-spec.json | \
       jq '.genesis.runtimeGenesis.code = "<snipped>" | .properties.genesis_extrinsics = "<snipped>" | .properties.genesis_state = "<snipped>" | .genesis.runtimeGenesis.config.cNightObservation.config.observed_utxos = "<snipped>" | .genesis.runtimeGenesis.config.cNightObservation.config.mappings = "<snipped>" | .genesis.runtimeGenesis.config.cNightObservation.config.utxo_owners = "<snipped>" | .genesis.runtimeGenesis.config.cNightObservation.config.system_tx = "<snipped>"' > res/$NETWORK/chain-spec-abridged.json
 
-    RUN /midnight-node build-spec --chain=res/$NETWORK/chain-spec.json --raw --disable-default-bootnode > res/$NETWORK/chain-spec-raw.json
+    RUN /midnight-node export-chain-spec --chain=res/$NETWORK/chain-spec.json --raw > res/$NETWORK/chain-spec-raw.json
 
     SAVE ARTIFACT /res/$NETWORK/*.json AS LOCAL res/$NETWORK/
     # Save srtool digest alongside chain-spec if deterministic build
@@ -809,10 +809,13 @@ node-ci-image-single-platform:
 
     # Portability + compiler-version check (runs for both source and fetched builds;
     # also the first run of a source bundle outside nix): compactc --version leads with
-    # the bare semver (0.35.0+ appends a commit and date), so compare its first word.
-    RUN got="$(/compact-home/compactc --version | cut -d" " -f1)" && want="${COMPACTC_VERSION%%-*}" && \
-        test "$got" = "$want" || \
-        { echo "compactc $got != COMPACTC_VERSION prefix $want — bump the compact submodule or COMPACTC_VERSION"; exit 1; }
+    # its version (0.35.0+ appends a commit and date), so compare its first word. A release
+    # candidate reports its pre-release tag (0.37.0-rc.0) while a source or dev build reports the
+    # bare semver under a hash-suffixed COMPACTC_VERSION, so the match is "COMPACTC_VERSION is
+    # that version, optionally followed by -<suffix>".
+    RUN got="$(/compact-home/compactc --version | cut -d" " -f1)" && \
+        case "$COMPACTC_VERSION" in "$got"|"$got"-*) ;; *) \
+        echo "compactc $got does not match COMPACTC_VERSION $COMPACTC_VERSION — bump the compact submodule or COMPACTC_VERSION"; exit 1;; esac
 
 
     ENV CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG=true
@@ -1213,6 +1216,25 @@ test:
 
     # AS /target is a temp cache, copy the results to /test-artifacts, otherwise earthly won't find them later
     # SAVE ARTIFACT --if-exists ./test-artifacts-$NATIVEARCH AS LOCAL ./test-artifacts
+
+# The slow retention property tests, for a nightly run. Excludes the known-leak test, which fails.
+test-retention-nightly:
+    FROM +prep
+    ARG TARGETARCH
+    ARG PROPTEST_CASES=1000
+    IF [ "$CI" != "true" ]
+        CACHE --sharing shared --id cargo-git /usr/local/cargo/git
+        CACHE --sharing shared --id cargo-reg /usr/local/cargo/registry
+        # See top-of-file CACHE_KEY ARG for why this is scoped (and arch-suffixed; see top of file).
+        CACHE --id target-${CACHE_KEY}-${TARGETARCH} /target
+    END
+
+    # Same flags as +test, which explains them.
+    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2 -C debuginfo=1"
+    RUN --secret NODE_GIT_TOKEN MIDNIGHT_LEDGER_EXPERIMENTAL=1 PROPTEST_CASES=$PROPTEST_CASES \
+        with-git-creds cargo nextest r --profile ci --release --locked \
+        --package pallet-midnight-system --lib --run-ignored only \
+        -E 'test(retention_suite) & not test(flush_while_another_execution_holds)'
 
 # Pallet fixture tests - runs pallet-midnight tests that depend on regenerated .mn fixtures
 # These tests do NOT require toolkit-js

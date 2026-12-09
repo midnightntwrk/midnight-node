@@ -58,7 +58,6 @@ use crate::consensus_engine_dispatch::{
 	AuraWeightBlockImport, EngineDispatchBlockImport, EngineDispatchVerifier, in_block_gap,
 };
 use crate::engine_digests::EngineSlotExtractor;
-use crate::filtering_pool::{FilteringMetrics, FilteringTransactionPool, TxFilterConfig};
 use crate::reference_hardware::MIDNIGHT_REFERENCE_HARDWARE;
 use mmr_gadget::MmrGadget;
 use sc_partner_chains_consensus::{
@@ -216,6 +215,7 @@ pub type HostFunctions = (
 	frame_benchmarking::benchmarking::HostFunctions,
 	midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
 	midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
+	midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
 );
 /// Otherwise we only use the default Substrate host functions.
 #[cfg(not(feature = "runtime-benchmarks"))]
@@ -223,6 +223,7 @@ pub type HostFunctions = (
 	sp_io::SubstrateHostFunctions,
 	midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
 	midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
+	midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
 );
 
 /// A specialized `WasmExecutor` intended to use across the substrate node. It provides all the
@@ -230,14 +231,14 @@ pub type HostFunctions = (
 pub type RuntimeExecutor = LedgerContextExecutor<sc_executor::WasmExecutor<HostFunctions>>;
 
 pub(crate) type FullClient = sc_service::TFullClient<Block, RuntimeApi, RuntimeExecutor>;
-pub(crate) type FullBackend = sc_service::TFullBackend<Block>;
+type FullBackend = sc_service::TFullBackend<Block>;
 type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
 
 /// The minimum period of blocks on which justifications will be
 /// imported and generated.
 const GRANDPA_JUSTIFICATION_PERIOD: u32 = 512;
 
-type TransactionPool = FilteringTransactionPool<Block, FullClient>;
+type TransactionPool = sc_transaction_pool::TransactionPoolHandle<Block>;
 
 type GrandpaBlockImport =
 	sc_consensus_grandpa::GrandpaBlockImport<FullBackend, Block, FullClient, FullSelectChain>;
@@ -292,7 +293,6 @@ pub fn new_partial(
 	epoch_config: MainchainEpochConfig,
 	midnight_cfg: MidnightCfg,
 	storage_config: StorageInit,
-	tx_filter_config: TxFilterConfig,
 ) -> Result<MidnightService, ServiceError> {
 	let mc_follower_metrics = register_metrics_warn_errors(config.prometheus_registry());
 	let midnight_metrics =
@@ -411,16 +411,6 @@ pub fn new_partial(
 	.with_options(config.transaction_pool.clone())
 	.with_prometheus(config.prometheus_registry())
 	.build();
-
-	let transaction_pool = {
-		let metrics = FilteringMetrics::new(config.prometheus_registry());
-		Arc::new(FilteringTransactionPool::new(
-			tx_filter_config,
-			transaction_pool,
-			client.clone(),
-			metrics,
-		))
-	};
 
 	let (grandpa_block_import, grandpa_link) = sc_consensus_grandpa::block_import(
 		client.clone(),
@@ -628,10 +618,9 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	storage_config: StorageInit,
 	metrics_push_config: Option<MetricsPushConfig>,
 	hwbench: Option<sc_sysinfo::HwBench>,
-	tx_filter_config: TxFilterConfig,
 	max_finality_subscriptions: u32,
 	serve_warp_ledger_sync: bool,
-) -> Result<(TaskManager, Arc<FullBackend>), ServiceError> {
+) -> Result<TaskManager, ServiceError> {
 	if !matches!(config.network.sync_mode, sc_network::config::SyncMode::Full) {
 		return Err(ServiceError::Other("only --sync full is supported".into()));
 	}
@@ -640,7 +629,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	// warp ledger-sync server/importer dispatch to.
 	let warp_ledger_unified = matches!(storage_config.separation, StorageSeparation::Unified);
 	let new_partial_components =
-		new_partial(&config, epoch_config.clone(), midnight_cfg, storage_config, tx_filter_config)?;
+		new_partial(&config, epoch_config.clone(), midnight_cfg, storage_config)?;
 
 	let sc_service::PartialComponents {
 		client,
@@ -1248,7 +1237,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		}
 	}
 
-	Ok((task_manager, backend))
+	Ok(task_manager)
 }
 
 #[cfg(test)]
