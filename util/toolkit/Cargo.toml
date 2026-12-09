@@ -1,6 +1,6 @@
 [package]
 name = "midnight-node-toolkit"
-version = "2.1.300"
+version = "2.1.301"
 edition = "2024"
 license-file.workspace = true
 
