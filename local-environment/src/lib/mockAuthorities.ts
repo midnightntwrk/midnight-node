@@ -48,7 +48,10 @@ export interface MockAuthoritiesConvertOptions {
 // Older images cannot see a long chain's large `grandpa_voters`, so the fork
 // never finalizes. Its fork block also carries the parent's MNSV digest and an
 // empty body, without which the indexer cannot decode it.
-const DEFAULT_IMAGE = "ghcr.io/shieldedtech/mock-authorities:14cee4b";
+//
+// d08e15f also writes BABE and BEEFY keys and seed files (midnight-node-ops#130),
+// without which node 3.0 validators exit at start-up.
+const DEFAULT_IMAGE = "ghcr.io/shieldedtech/mock-authorities:d08e15f";
 
 export function defaultMockAuthoritiesImage(): string {
   return process.env.MOCK_AUTHORITIES_IMAGE ?? DEFAULT_IMAGE;
