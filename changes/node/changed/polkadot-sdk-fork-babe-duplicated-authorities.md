@@ -14,5 +14,5 @@ times:
 The threshold change is consensus-breaking for a chain whose BABE authority set has duplicated keys:
 all nodes must run it before BABE authors blocks. No network runs BABE yet.
 
-PR: <link to PR>
+PR: https://github.com/midnightntwrk/midnight-node/pull/2595
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2574
