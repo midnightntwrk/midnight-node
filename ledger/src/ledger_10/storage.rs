@@ -237,5 +237,17 @@ mod tests {
 		let state_key = get_root(UNDEPLOYED_GENESIS, Some("undeployed")).expect("get_root failed");
 		assert_eq!(hex::encode(state_key), UNDEPLOYED_GENESIS_STATE_KEY);
 	}
+
+	#[test]
+	fn helpers_block_end_state_key_reproduces_the_genesis_state_key() {
+		use crate::ledger_10::ledger_storage_local::DefaultDB;
+
+		let state: crate::ledger_10::mn_ledger_local::structure::LedgerState<DefaultDB> =
+			crate::ledger_10::midnight_serialize_local::tagged_deserialize(UNDEPLOYED_GENESIS)
+				.expect("genesis state deserializes");
+		let state_key = crate::ledger_10::helpers_local::block_end_state_key(&state)
+			.expect("block_end_state_key failed");
+		assert_eq!(hex::encode(state_key), UNDEPLOYED_GENESIS_STATE_KEY);
+	}
 }
 // grcov-excl-stop

@@ -27,7 +27,7 @@ use crate::{
 		BLOCK_FETCH_TIMEOUT,
 		compute_task::ComputeTask,
 		fetch_storage::{FetchStorage, FetchedBlock},
-		runtimes::{RuntimeVersion, RuntimeVersionError},
+		runtimes::RuntimeVersionError,
 	},
 };
 
@@ -42,11 +42,11 @@ pub struct FetchCounters {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchTaskError {
-	#[error("subxt error while fetching")]
+	#[error("subxt error while fetching: {0}")]
 	SubxtError(#[from] subxt::Error),
-	#[error("subxt rpc error while fetching")]
+	#[error("subxt rpc error while fetching: {0}")]
 	SubxtRpcError(#[from] rpcs::Error),
-	#[error("node client error")]
+	#[error("node client error: {0}")]
 	NodeClientError(#[from] ClientError),
 	#[error("online client at block error: {0}")]
 	OnlineClientAtBlockError(#[from] subxt::error::OnlineClientAtBlockError),
@@ -60,6 +60,13 @@ pub enum FetchTaskError {
 	StorageError(#[from] subxt::error::StorageError),
 	#[error("block hash missing for block number {0}")]
 	BlockHashMissing(u64),
+}
+
+impl FetchTaskError {
+	/// The node's answer is final: retrying cannot change it.
+	pub fn is_definitive(&self) -> bool {
+		matches!(self, Self::NodeClientError(e) if e.is_definitive())
+	}
 }
 
 #[derive(Clone)]
@@ -160,8 +167,7 @@ impl FetchTask {
 		.await?;
 
 		let header = block.block_header().await?;
-		let runtime_version = RuntimeVersion::from_header(&header)?;
-		let state_root = MidnightNodeClient::state_root_from(&block, runtime_version).await?;
+		let state_root = Some(MidnightNodeClient::state_key_from(&block).await?);
 		let raw_body: Vec<Vec<u8>> = block
 			.extrinsics()
 			.fetch()

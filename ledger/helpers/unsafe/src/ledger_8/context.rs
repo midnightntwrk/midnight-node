@@ -18,7 +18,7 @@ use crate::ledger_8::{
 	SerdeTransaction, Serializable, SignatureKind, Sp, Storable, SyntheticCost, Tagged, Timestamp,
 	Transaction, TransactionContext, TransactionResult, UnshieldedSignatureScheme, Utxo,
 	VerifiedTransaction, Wallet, WalletAddress, WalletSeed, WellFormedStrictness, ZswapChainState,
-	clamp_and_normalize, compute_overall_fullness, default_storage, deserialize,
+	clamp_and_normalize, compute_overall_fullness, deserialize,
 };
 use crate::replay_stats::{FAILED_TXS, PARTIALLY_FAILED_TXS};
 use hex::encode as hex_encode;
@@ -438,9 +438,7 @@ impl<D: DB + Clone> LedgerContext<D> {
 	}
 
 	fn compute_state_root(state: &LedgerState<D>) -> Option<Vec<u8>> {
-		let storage = default_storage::<D>();
-		let sp = storage.arena.alloc(state.clone());
-		super::serialize_untagged(&sp.as_typed_key()).ok()
+		super::block_end_state_key(state).ok()
 	}
 
 	/// Genesis blocks skip balancing. `replay` selects the relaxed verification for
