@@ -219,9 +219,8 @@ time-source = { default-features = false, path = "partner-chains/toolkit/utils/t
 sp-partner-chains-consensus = { path = "partner-chains/toolkit/consensus/primitives" }
 sc-partner-chains-consensus = { path = "partner-chains/toolkit/consensus" }
 # Substrate dependencies
-# polkadot-sdk comes from the `midnight-polkadot-stable2611` branch of shieldedtech/polkadot-sdk,
-# locked to a commit by Cargo.lock: the `polkadot-stable2611` tag plus paritytech/polkadot-sdk#14001
-# (BABE duplicated authorities). Carry #14001 over on the next SDK bump until upstream releases it.
+# The fork is `polkadot-stable2611` plus paritytech/polkadot-sdk#14001 (BABE duplicated
+# authorities): carry it over on the next SDK bump until upstream releases it.
 
 binary-merkle-tree = { default-features = false, git = "https://github.com/shieldedtech/polkadot-sdk.git", branch = "midnight-polkadot-stable2611" }
 pallet-aura = { default-features = false, git = "https://github.com/shieldedtech/polkadot-sdk.git", branch = "midnight-polkadot-stable2611" }
