@@ -154,7 +154,7 @@ impl_opaque_keys! {
 	pub struct TestSessionKeys {
 		pub aura: Aura,
 		pub grandpa: Grandpa,
-		pub babe: Babe,
+		pub babe: crate::babe_seat_weights::SeatWeightedBabe<Test>,
 	}
 }
 impl MaybeFromCandidateKeys for TestSessionKeys {
