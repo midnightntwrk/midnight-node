@@ -109,7 +109,6 @@ pub struct StandardTransactionInfo<D: DB + Clone, C: BuilderContext<D>> {
 	pub rng: StdRng,
 	pub prover: Arc<dyn ProofProvider<D>>,
 	pub funding_seeds: Vec<WalletSeed>,
-	pub mock_proofs_for_fees: bool,
 	pub dust_registrations: Vec<DustRegistrationBuilder>,
 }
 
@@ -132,7 +131,6 @@ impl<D: DB + Clone, C: BuilderContext<D>> FromContext<D, C> for StandardTransact
 			rng,
 			prover,
 			funding_seeds: vec![],
-			mock_proofs_for_fees: false,
 			dust_registrations: vec![],
 		}
 	}
@@ -169,10 +167,6 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 
 	pub fn set_funding_seeds(&mut self, seeds: Vec<WalletSeed>) {
 		self.funding_seeds = seeds;
-	}
-
-	pub fn use_mock_proofs_for_fees(&mut self, mock_proofs_for_fees: bool) {
-		self.mock_proofs_for_fees = mock_proofs_for_fees;
 	}
 
 	async fn build(&mut self) -> Result<FinalizedTransaction<D>> {

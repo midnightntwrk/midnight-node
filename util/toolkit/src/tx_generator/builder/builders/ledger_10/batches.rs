@@ -307,7 +307,6 @@ impl<C: BuilderContext<DefaultDB>> BuildTxs for BatchesBuilder<C> {
 		tx_info.set_intents(initial_unshielded_offer_intents);
 
 		tx_info.set_funding_seeds(inputs_wallet_seeds.clone());
-		tx_info.use_mock_proofs_for_fees(true);
 
 		let initial_tx = tx_info.prove().await.expect("Balancing TX failed");
 
@@ -454,7 +453,6 @@ impl<C: BuilderContext<DefaultDB>> BuildTxs for BatchesBuilder<C> {
 
 					// TODO: should the senders pay for this?
 					tx_info.set_funding_seeds(inputs_wallet_seeds.clone());
-					tx_info.use_mock_proofs_for_fees(true);
 
 					tokio::task::spawn(async move {
 						let _permit = sema.acquire().await.unwrap();
