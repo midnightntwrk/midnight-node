@@ -109,6 +109,7 @@ mod mock;
 /// epochs. The epoch length must divide 24h evenly.
 pub const SLOTS_PER_EPOCH: u32 = 300;
 
+pub mod babe_seat_weights;
 pub mod beefy;
 pub mod check_call_filter;
 mod constants;
@@ -217,7 +218,7 @@ pub mod opaque {
 		pub struct SessionKeys {
 			pub aura: Aura,
 			pub grandpa: Grandpa,
-			pub babe: Babe,
+			pub babe: crate::babe_seat_weights::SeatWeightedBabe<Runtime>,
 			pub beefy: Beefy,
 		}
 	}
