@@ -24,13 +24,10 @@ export interface MockAuthoritiesConvertOptions {
   chainId: string;
   /** Number of validators to materialize. */
   numValidators: number;
-  /** mock-authorities docker image (e.g. ghcr.io/shieldedtech/mock-authorities:<tag>). */
+  /** mock-authorities docker image reference. */
   image: string;
 }
 
-// Newest mock-authorities build; each build supersedes the previous one and
-// works for both node 2.x and 3.0 forks. Node 3.0 validators need the BABE and
-// BEEFY keys and seed files it writes (midnight-node-ops#130).
 const DEFAULT_IMAGE = "ghcr.io/shieldedtech/mock-authorities:d08e15f";
 
 export function defaultMockAuthoritiesImage(): string {
