@@ -109,7 +109,6 @@ pub struct StandardTransactionInfo<D: DB + Clone, C: BuilderContext<D>> {
 	pub rng: StdRng,
 	pub prover: Arc<dyn ProofProvider<D>>,
 	pub funding_seeds: Vec<WalletSeed>,
-	pub mock_proofs_for_fees: bool,
 	pub dust_registrations: Vec<DustRegistrationBuilder>,
 }
 
@@ -132,7 +131,6 @@ impl<D: DB + Clone, C: BuilderContext<D>> FromContext<D, C> for StandardTransact
 			rng,
 			prover,
 			funding_seeds: vec![],
-			mock_proofs_for_fees: false,
 			dust_registrations: vec![],
 		}
 	}
@@ -169,10 +167,6 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 
 	pub fn set_funding_seeds(&mut self, seeds: Vec<WalletSeed>) {
 		self.funding_seeds = seeds;
-	}
-
-	pub fn use_mock_proofs_for_fees(&mut self, mock_proofs_for_fees: bool) {
-		self.mock_proofs_for_fees = mock_proofs_for_fees;
 	}
 
 	async fn build(&mut self) -> Result<FinalizedTransaction<D>> {
@@ -238,6 +232,27 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 		}
 	}
 
+	fn dust_only_tx(
+		&mut self,
+		network_id: String,
+		spends: &[DustSpend<ProofPreimageMarker, D>],
+		now: Timestamp,
+		ttl: Timestamp,
+	) -> UnprovenTransaction<D> {
+		let mut intent = Intent::empty(&mut self.rng, ttl);
+		intent.dust_actions = Some(Sp::new(DustActions {
+			spends: spends.to_vec().into(),
+			registrations: vec![].into(),
+			ctime: now,
+		}));
+		Transaction::new(
+			network_id,
+			HashMapStorage::new().insert(Segment::Fees.into(), intent),
+			None,
+			Default::default(),
+		)
+	}
+
 	async fn pay_fees(
 		&mut self,
 		tx: UnprovenTransaction<D>,
@@ -248,42 +263,40 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 		let dust_params = self.context.ledger_parameters().await.dust;
 		let balance_start = std::time::Instant::now();
 
+		let mut main_tx = tx.clone();
+		self.apply_dust(&mut main_tx, &[], self.rng.clone().split(), now, ttl);
+		let proven_main_tx = self.prove_tx(main_tx).await?;
+
+		let network_id = if let UnprovenTransaction::Standard(tx) = tx {
+			tx.network_id
+		} else {
+			return Ok(proven_main_tx);
+		};
+
 		for iteration in 1..=10 {
 			let (spends, updated_states) =
 				self.gather_dust_spends(missing_dust, now, &dust_params)?;
-			let mut paid_tx = tx.clone();
-			self.apply_dust(&mut paid_tx, &spends, self.rng.clone().split(), now, ttl);
+			let fees_tx = self.dust_only_tx(network_id.clone(), &spends, now, ttl);
+			let merged_tx = proven_main_tx.merge(&self.mock_prove_tx(&fees_tx)?)?;
 
-			if self.mock_proofs_for_fees {
-				let mock_proven_tx = self.mock_prove_tx(&paid_tx)?;
-				let computed_missing_dust = self.compute_missing_dust(&mock_proven_tx).await?;
-				if let Some(dust) = computed_missing_dust {
-					missing_dust += dust;
-				} else {
-					self.confirm_dust_spends(&spends, updated_states)?;
-					log::debug!(
-						target: PERF_TARGET,
-						"[perf] pay_fees balance_iters={} took {:?}",
-						iteration,
-						balance_start.elapsed()
-					);
-					return self.prove_tx(paid_tx).await;
-				}
+			let computed_missing_dust = self.compute_missing_dust(&merged_tx).await?;
+			if let Some(dust) = computed_missing_dust {
+				missing_dust += dust;
 			} else {
-				let proven_tx = self.prove_tx(paid_tx).await?;
-				let computed_missing_dust = self.compute_missing_dust(&proven_tx).await?;
-				if let Some(dust) = computed_missing_dust {
-					missing_dust += dust;
-				} else {
-					self.confirm_dust_spends(&spends, updated_states)?;
-					log::debug!(
-						target: PERF_TARGET,
-						"[perf] pay_fees balance_iters={} took {:?}",
-						iteration,
-						balance_start.elapsed()
-					);
-					return Ok(proven_tx);
+				self.confirm_dust_spends(&spends, updated_states)?;
+				log::debug!(
+					target: PERF_TARGET,
+					"[perf] pay_fees balance_iters={} took {:?}",
+					iteration,
+					balance_start.elapsed()
+				);
+				if spends.is_empty() {
+					// There's no missing dust, and spends is empty, so don't add a fee tx
+					// An empty DustActions fails ledger tx validation
+					return Ok(proven_main_tx);
 				}
+				let final_tx = proven_main_tx.merge(&self.prove_tx(fees_tx).await?)?;
+				return Ok(final_tx);
 			}
 		}
 		log::debug!(
