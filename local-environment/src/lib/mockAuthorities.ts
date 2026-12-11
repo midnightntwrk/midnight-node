@@ -24,33 +24,13 @@ export interface MockAuthoritiesConvertOptions {
   chainId: string;
   /** Number of validators to materialize. */
   numValidators: number;
-  /** mock-authorities docker image (e.g. ghcr.io/shieldedtech/mock-authorities:14cee4b). */
+  /** mock-authorities docker image (e.g. ghcr.io/shieldedtech/mock-authorities:<tag>). */
   image: string;
 }
 
-// Must be a build that carries the GRANDPA client-side aux-storage rewrite
-// (mock-authorities PR #77 "grandpa-finality-storage-fix", merged as 4d8d772).
-// Older images (e.g. 0f347c5, 368fd98) only rewrite the runtime Grandpa state
-// and rotate the client voter via a ForcedChange digest, which deadlocks the
-// substrate GRANDPA voter on >=2.0.0 runtimes: the client set-id freezes below
-// the runtime's CurrentSetId, no prevotes are ever counted (not even a node's
-// own), and finality stalls forever while AURA keeps producing blocks. 4d8d772
-// plants the post-rotation voter set directly in aux storage with the client
-// set-id == runtime CurrentSetId, so finality resumes immediately after restart.
-//
-// Must also carry mock-authorities de2122f (merged as f6cbf91): the fork block
-// references a mock-follower main-chain hash instead of the snapshot's real
-// Cardano hash. On >=2.x nodes the real hash decodes to a far-future mock block
-// number, so peers reject every new block as regressing (midnight-node#2307).
-// It is also the first build with `convert --node-dir`, used below.
-//
-// 14cee4b opens node 2.x databases with parity-db 0.5 (midnight-node-ops#127).
-// Older images cannot see a long chain's large `grandpa_voters`, so the fork
-// never finalizes. Its fork block also carries the parent's MNSV digest and an
-// empty body, without which the indexer cannot decode it.
-//
-// d08e15f also writes BABE and BEEFY keys and seed files (midnight-node-ops#130),
-// without which node 3.0 validators exit at start-up.
+// Newest mock-authorities build; each build supersedes the previous one and
+// works for both node 2.x and 3.0 forks. Node 3.0 validators need the BABE and
+// BEEFY keys and seed files it writes (midnight-node-ops#130).
 const DEFAULT_IMAGE = "ghcr.io/shieldedtech/mock-authorities:d08e15f";
 
 export function defaultMockAuthoritiesImage(): string {
