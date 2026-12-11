@@ -2435,29 +2435,13 @@ mod tests {
 		assert_eq!(segments_to_exclude(&segments, false), vec![0, 1, 2]);
 	}
 
-	/// Asserts `$result` is `well_formed`'s refusal, naming `$path` and the actual result if not.
-	macro_rules! assert_malformed_tx_err {
-		($result:expr, $path:literal) => {
-			let result = $result;
-			assert!(
-				matches!(
-					result,
-					Err(LedgerApiError::Transaction(types::TransactionError::Malformed(_)))
-				),
-				"{}: expected a malformed-transaction error, got {result:?}",
-				$path
-			);
-		};
-	}
-
 	/// How [`registered_intra_tx_spend`] spoils its transaction so `well_formed` refuses it.
 	enum Spoil {
 		Nothing,
 		/// Sealed with the wrong binding randomness.
 		Binding,
-		/// The one registration repeated this many times. Copies share storage nodes, so
-		/// each fourfold increase adds only a few bytes.
-		DuplicateRegistrations(usize),
+		/// The signed registration listed twice.
+		RepeatedRegistration,
 	}
 
 	/// A chained spend with a DUST registration in intent 1, and the persisted state key it
@@ -2494,22 +2478,25 @@ mod tests {
 		let mut create = intent(r1, offer(vec![], vec![output]));
 		create.dust_actions = Some(Sp::new(DustActions {
 			spends: vec![].into(),
-			registrations: core::iter::repeat_n(
-				DustRegistration {
-					allow_fee_payment: 0,
-					dust_address: Some(Sp::new(dust_pk)),
-					night_key: vk.clone(),
-					signature: None,
-				},
-				match spoil {
-					Spoil::DuplicateRegistrations(copies) => copies,
-					_ => 1,
-				},
-			)
-			.collect(),
+			registrations: vec![DustRegistration {
+				allow_fee_payment: 0,
+				dust_address: Some(Sp::new(dust_pk)),
+				night_key: vk.clone(),
+				signature: None,
+			}]
+			.into(),
 			ctime: Timestamp::from_secs(0),
 		}));
-		let create = create.sign(&mut rng, 1, &[], &[], std::slice::from_ref(&sk)).unwrap();
+		let mut create = create.sign(&mut rng, 1, &[], &[], std::slice::from_ref(&sk)).unwrap();
+		if matches!(spoil, Spoil::RepeatedRegistration) {
+			// After signing: `sign` pairs registrations with keys, so a repeat made before it
+			// would be dropped.
+			let actions = create.dust_actions.as_ref().expect("one registration");
+			let signed = actions.registrations.get(0).expect("one registration").clone();
+			let registrations = vec![signed.clone(), signed].into();
+			let (spends, ctime) = (actions.spends.clone(), actions.ctime);
+			create.dust_actions = Some(Sp::new(DustActions { spends, registrations, ctime }));
+		}
 		let y = UtxoSpend {
 			intent_hash: create.erase_proofs().erase_signatures().intent_hash(0),
 			output_no: 0,
@@ -2536,19 +2523,19 @@ mod tests {
 		(api.tagged_serialize(&ledger.as_typed_key()).unwrap(), tx)
 	}
 
-	/// Both the mempool and the v3 `pre_dispatch` paths get `well_formed`'s refusal, not the
+	/// Both the mempool and the v3 `pre_dispatch` paths get `well_formed`'s `refusal`, not the
 	/// intra-tx spend check's.
-	fn assert_well_formed_refuses_first(seed: u64, spoil: Spoil) {
+	fn assert_well_formed_refuses_first(seed: u64, spoil: Spoil, refusal: types::MalformedError) {
 		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
 		let (key, tx) = registered_intra_tx_spend(seed, spoil);
-		assert!(tx.len() < 8 * 1024, "shared storage nodes keep it small: {} bytes", tx.len());
+		let refusal = LedgerApiError::Transaction(types::TransactionError::Malformed(refusal));
 		let mut test_ext = sp_io::TestExternalities::default();
 		let mut ext = test_ext.ext();
 		let bc = BlockContext::default;
 
 		let validated =
 			TestBridge::validate_transaction(&mut ext, &key, &tx, bc(), 1, 1, false, true);
-		assert_malformed_tx_err!(validated, "mempool");
+		assert_eq!(validated.err(), Some(refusal.clone()), "mempool");
 		let (skew_tblock, check_utxos, reject_intra_tx_spend) = (false, true, true);
 		let dispatched = TestBridge::validate_guaranteed_execution(
 			&mut ext,
@@ -2560,7 +2547,7 @@ mod tests {
 			check_utxos,
 			reject_intra_tx_spend,
 		);
-		assert_malformed_tx_err!(dispatched, "v3 pre_dispatch");
+		assert_eq!(dispatched.err(), Some(refusal), "v3 pre_dispatch");
 	}
 
 	/// The same chained spend with a DUST registration in intent 1 is kept out of the mempool
@@ -2600,17 +2587,20 @@ mod tests {
 		assert!(applied.all_applied);
 	}
 
-	/// The intra-tx spend check walks every registration and guaranteed UTXO, and shared
-	/// storage nodes let a few KB hold millions of them. It runs only on a transaction
-	/// `well_formed` accepts, so a malformed one is refused by the ledger first, on both
-	/// the mempool and the v3 `pre_dispatch` paths.
+	/// The intra-tx spend check runs only on a transaction `well_formed` accepts, so a
+	/// malformed one is refused by the ledger first, on both the mempool and the v3
+	/// `pre_dispatch` paths.
 	#[test]
 	fn intra_tx_spend_check_runs_after_well_formed() {
 		if CRATE_NAME != crate::latest::CRATE_NAME {
 			println!("This test should only be run with ledger latest");
 			return;
 		}
-		assert_well_formed_refuses_first(0x4e35_3202, Spoil::Binding);
+		assert_well_formed_refuses_first(
+			0x4e35_3202,
+			Spoil::Binding,
+			types::MalformedError::PedersenCheckFailure,
+		);
 	}
 
 	/// Validation runs before the intra-tx spend check now, and caches a success. A
@@ -2652,15 +2642,18 @@ mod tests {
 		assert!(STRICT_TX_VALIDATION_CACHE.get(&strict_key(false)).is_none(), "v3: strict");
 	}
 
-	/// The attack itself: one registration repeated thousands of times in a transaction of a
-	/// few KB. `well_formed` refuses the duplicates from their distinct values, without
-	/// walking every copy, so the intra-tx spend check never sees them.
+	/// `well_formed` refuses a repeated DUST registration before the intra-tx spend check
+	/// runs.
 	#[test]
-	fn duplicated_registrations_are_refused_by_well_formed() {
+	fn repeated_registration_is_refused_by_well_formed() {
 		if CRATE_NAME != crate::latest::CRATE_NAME {
 			println!("This test should only be run with ledger latest");
 			return;
 		}
-		assert_well_formed_refuses_first(0x4e35_3204, Spoil::DuplicateRegistrations(4096));
+		assert_well_formed_refuses_first(
+			0x4e35_3204,
+			Spoil::RepeatedRegistration,
+			types::MalformedError::RepeatedDustRegistration,
+		);
 	}
 }
