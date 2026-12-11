@@ -784,9 +784,7 @@ where
 			&block_context,
 			&wrapped_cache_key,
 			check_utxos,
-			// Off-chain only, so it holds before the runtime upgrade too. On-chain it is a
-			// `pre_dispatch` rule from `validate_guaranteed_execution` v3, which old runtimes
-			// never bind.
+			// Mempool-only: blocks enforce this via `validate_guaranteed_execution` v3.
 			!crate::ephemeral::is_onchain(externalities),
 		)?;
 
@@ -2617,9 +2615,8 @@ mod tests {
 		);
 	}
 
-	/// Validation runs before the intra-tx spend check now, and caches a success. A
-	/// transaction the check refuses must not keep those entries, or well-formed refused
-	/// transactions could evict real ones from both caches.
+	/// `well_formed` caches a success before the intra-tx spend check runs, so a transaction
+	/// the check refuses must leave neither cache holding it.
 	#[test]
 	fn refused_intra_tx_spend_leaves_no_cache_entry() {
 		if CRATE_NAME != crate::latest::CRATE_NAME {
