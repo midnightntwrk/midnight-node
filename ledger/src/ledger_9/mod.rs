@@ -784,8 +784,6 @@ where
 			&block_context,
 			&wrapped_cache_key,
 			check_utxos,
-			// Mempool-only: blocks enforce this via `validate_guaranteed_execution` v3.
-			!crate::ephemeral::is_onchain(externalities),
 		)?;
 
 		let tx_details = if get_tx_details {
@@ -1329,7 +1327,6 @@ where
 		block_context: &BlockContext,
 		tx_hash: &WrappedHash,
 		check_utxos: bool,
-		reject_registered_intra_tx_spend: bool,
 	) -> Result<bool, LedgerApiError>
 	where
 		VerifiedTransaction<D>: Send + Sync + 'static,
@@ -1355,9 +1352,8 @@ where
 					return Err(e);
 				},
 			};
-		if reject_registered_intra_tx_spend {
-			Self::ensure_no_registered_intra_tx_spend(tx, ledger, block_context, tx_hash, false)?;
-		}
+		// Mempool policy; blocks enforce it via `validate_guaranteed_execution` v3.
+		Self::ensure_no_registered_intra_tx_spend(tx, ledger, block_context, tx_hash, false)?;
 
 		// Dry-run the guaranteed segment against the current state.
 		let ctx = ledger.get_transaction_context(block_context.clone())?;
