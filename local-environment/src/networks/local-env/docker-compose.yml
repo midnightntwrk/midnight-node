@@ -894,9 +894,10 @@ services:
     entrypoint: ["/bin/bash", "/mint-cnight-supply.sh"]
 
   # The Reserve release (midnight-reserve-contracts reserve_logic_v2): registers its
-  # credential and mints the init tokens, promotes it to the Reserve's logic, then keeps
-  # releasing one interval at a time to the ICS, which Midnight's bridge mirrors. After
-  # midnight-setup, whose genesis reads the Reserve's NIGHT UTxO that releases spend.
+  # credential and mints its init tokens, promotes it to the Reserve's logic and runs Init,
+  # which burns the "main" token and merges the forever NFT and the Reserve's NIGHT into one
+  # UTxO, then keeps releasing one interval at a time to the ICS, which Midnight's bridge
+  # mirrors. After midnight-setup, whose genesis reads the Reserve's NIGHT.
   reserve-release-register:
     container_name: reserve-release-register
     image: ${CARDANO_IMAGE}
@@ -937,6 +938,7 @@ services:
       - ${MIDNIGHT_RESERVE_CONTRACTS_PATH}:/contracts
       - ./configurations/contract-compiler/.env:/.env
       - ./configurations/reserve-release/reserve-release-promote.sh:/reserve-release-promote.sh
+      - ./configurations/reserve-release/reserve-init.ts:/reserve-init.ts:ro
     entrypoint: ["/bin/bash", "/reserve-release-promote.sh"]
     security_opt:
       - no-new-privileges:true

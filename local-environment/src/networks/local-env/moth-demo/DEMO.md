@@ -33,7 +33,7 @@ All scripts are in this directory (`local-environment/src/networks/local-env/mot
 
 1. **Images and builds.**
    - The node image must be built with the `decentralization` feature. Its runtime must export
-     `RewardsApi`; `start.sh` uses `midnight-node:latest-registrations` unless
+     `RewardsApi`; `start.sh` uses `midnight-node:latest` unless
      `MIDNIGHT_NODE_IMAGE` says otherwise.
    - Build moth. It pins Yarn 4.14.1 (`packageManager` in its `package.json`), so a system
      Yarn 1.x will not do; without corepack, run the pinned one through npx:

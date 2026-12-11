@@ -6,7 +6,7 @@
   },
   "utxos": [
     {
-      "tx_hash": "5c6d5fce0f49533bc502cf148d6f75924ec7c18a6b74714df650175704c10971",
+      "tx_hash": "b202370aff3fffc6f4913994102817fcfabbeeb4a3cc08379faf42c802f6829c",
       "output_index": 1,
       "amount": 1200000000000000
     }

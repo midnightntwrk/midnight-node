@@ -23,7 +23,7 @@ source "$(dirname "$0")/common.sh"
 
 P=${1:?persona}
 ADDRESS=$(moth_as "$P" wallet list -o json 2>/dev/null | jq -r --arg n "$P" '.[] | select(.name == $n) | .address')
-IMAGE=${MIDNIGHT_NODE_IMAGE:-midnight-node:latest-registrations}
+IMAGE=${MIDNIGHT_NODE_IMAGE:-midnight-node:latest}
 echo "$P: $ADDRESS"
 docker run --rm --network local-env_default --entrypoint /midnight-node-toolkit "$IMAGE" \
   show-wallet -q --src-url ws://midnight-node-6:9945 --address "$ADDRESS" 2>/dev/null \

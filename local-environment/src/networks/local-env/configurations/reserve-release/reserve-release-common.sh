@@ -28,6 +28,7 @@ WORK=/tmp/reserve-release
 # Markers in runtime-values, one per completed step.
 REGISTERED_MARKER="${RUNTIME_VALUES}/reserve-logic-v2-registered"
 PROMOTED_MARKER="${RUNTIME_VALUES}/reserve-logic-v2-promoted"
+INITIALIZED_MARKER="${RUNTIME_VALUES}/reserve-logic-v2-initialized"
 
 for f in "$PLUTUS_JSON" "$CONTRACTS_INFO" "$AIKEN_TOML"; do
   [ -s "$f" ] || { echo "ERROR: $f missing"; exit 1; }
@@ -71,8 +72,6 @@ UNIT="$WORK/unit.json"
 echo '{"constructor": 0, "fields": []}' > "$UNIT"
 constr() { echo "{\"constructor\": $1, \"fields\": []}" > "$2"; }
 constr 0 "$WORK/mint-init-tokens.json" # InitTokenAction::MintInitTokens
-constr 1 "$WORK/burn-init-token.json"  # InitTokenAction::BurnInitToken
-constr 0 "$WORK/init.json"             # ReserveAction::Init
 constr 1 "$WORK/release.json"          # ReserveAction::Release
 
 # A key of [config.local] in aiken.toml, an integer.

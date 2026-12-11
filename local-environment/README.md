@@ -337,9 +337,9 @@ the next phase starts; `reserve-release-keeper` then keeps running.
 |     8 | `sign-night-registrations`            | sign nodes 4 and 5's NIGHT registrations with their nodes' keys (`midnight-node night-registration-signatures`)           |
 |     9 | `register-night-candidates`           | register node 4's and node 5's pools in the NIGHT registration set (one `Create` each)                                     |
 |    10 | `demo-stake`                          | the rewards demo's stake: alice (900 ADA to node 5, with a lock), bob (500 ADA to node 4, no lock), a cNIGHT lock on node 4 |
-|     7 | `reserve-release-register`            | register `reserve_logic_v2`'s stake credential and mint its `"main"`/`"staging"` init tokens                               |
-|     8 | `reserve-release-promote`             | stage and promote `reserve_logic_v2` to the Reserve's logic (contracts CLI, local governance keys)                         |
-|     9 | `reserve-release-keeper`              | `Init` the Reserve's release state, then release one interval to the ICS every minute; Midnight's bridge mirrors each      |
+|     7 | `reserve-release-register`            | register `reserve_logic_v2`'s stake credential and mint its one-shot `"main"`/`"staging"` init tokens                      |
+|     8 | `reserve-release-promote`             | stage and promote `reserve_logic_v2` to the Reserve's logic, then `Init` the Reserve under the same governance, burning the `"main"` init token (one UTxO: forever NFT, NIGHT, state) |
+|     9 | `reserve-release-keeper`              | release one interval to the ICS every minute from the Reserve's single UTxO; Midnight's bridge mirrors each                |
 
 #### NIGHT staking
 

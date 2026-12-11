@@ -17,7 +17,7 @@
 # (LOCAL_ENV_MANUAL_REGISTRATION), and waits until it is ready for the demo: blocks produced,
 # the pools' registration signatures written, the Reserve releasing NIGHT.
 #
-#   start.sh            MIDNIGHT_NODE_IMAGE / TOOLKIT_IMAGE default to midnight-node:latest-registrations
+#   start.sh            MIDNIGHT_NODE_IMAGE / TOOLKIT_IMAGE default to midnight-node:latest
 #
 # WITH_INDEXER=1 also runs the Midnight indexer, which the moth TUI's dashboard syncs balances
 # from. Off by default: chain-indexer 4.0.0 exits on this node's protocol version
@@ -29,7 +29,7 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 
-IMAGE=${MIDNIGHT_NODE_IMAGE:-midnight-node:latest-registrations}
+IMAGE=${MIDNIGHT_NODE_IMAGE:-midnight-node:latest}
 LOG=${LOG:-$DEMO_DIR/local-env.log}
 mkdir -p "$DEMO_DIR"
 
