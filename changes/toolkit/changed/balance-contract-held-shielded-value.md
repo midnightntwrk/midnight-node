@@ -9,4 +9,5 @@ value it released (`kernel.incUnshieldedOutputs`) was never returned to the call
 The toolkit now nets `unshielded_inputs` and `unshielded_outputs` of shielded token types the way
 the ledger's balance check does, for every segment a call has effects in.
 
+PR: https://github.com/midnightntwrk/midnight-node/pull/2601
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2597
