@@ -1,16 +1,12 @@
 #runtime #node #events #indexer
 
-# `TxPartialSuccess` reports which segments failed, and why
+# `TxPartialSuccess` reports which segments failed
 
 `pallet_midnight::Event::TxPartialSuccess` now carries `TxPartialSuccessDetails { tx_hash,
-failed_segments }`. `failed_segments` is a `Vec<(u16, SegmentFailure)>` of each fallible segment
-that did not apply. Every segment not listed did apply. An indexer reading node events can
-therefore decide which fallible offers to apply without re-running the ledger.
-
-`SegmentFailure` is a one-byte code naming the top-level ledger `TransactionInvalid` variant
-(`Transcript`, `Zswap`, `ContractNotPresent`, ...), with `Other` for variants this node does not
-map. It does not include the full error: that is unbounded and not guaranteed to be identical
-across nodes. To get it, re-run the segment off-chain.
+failed_segments }`. `failed_segments` is a `Vec<u16>` of each fallible segment that did not
+apply. Every segment not listed did apply. An indexer reading node events can therefore decide
+which fallible offers to apply without re-running the ledger. To learn why a segment failed,
+re-run it off-chain.
 
 `TxApplied` is unchanged. This is a breaking metadata change for decoders of `TxPartialSuccess`.
 

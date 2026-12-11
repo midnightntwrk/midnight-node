@@ -226,7 +226,7 @@ pub mod pallet {
 	pub struct TxPartialSuccessDetails {
 		pub tx_hash: LedgerTypes::Hash,
 		/// Fallible segments that did not apply; every other segment did.
-		pub failed_segments: Vec<(u16, LedgerTypes::SegmentFailure)>,
+		pub failed_segments: Vec<u16>,
 	}
 
 	#[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]

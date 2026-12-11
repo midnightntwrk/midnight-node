@@ -276,7 +276,7 @@ pub trait Ledger9Bridge {
 	 * where v1 and v2 reject the tx. Runtimes bound to v2 keep that verdict on replay; a node
 	 * lacking v3 cannot import blocks from a runtime that needs it.
 	 *
-	 * v4 returns each failed segment's id and `SegmentFailure` in place of `all_applied`.
+	 * v4 returns the ids of failed segments in place of `all_applied`.
 	 */
 	fn apply_transaction(
 		&mut self,
