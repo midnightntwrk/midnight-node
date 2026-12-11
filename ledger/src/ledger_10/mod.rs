@@ -103,7 +103,7 @@ use {
 
 use crate::boundary::types::{
 	ContractCallsDetails, FallibleCoinsDetails, GasCost, GuaranteedCoinsDetails, Hash, LedgerStats,
-	Op, SystemTransactionAppliedStateRoot, TransactionAppliedStateRoot, TransactionDetails, Tx,
+	Op, SystemTransactionAppliedStateRoot, TransactionAppliedStateRootV2, TransactionDetails, Tx,
 	WrappedHash,
 };
 
@@ -407,7 +407,7 @@ where
 		net_intra_tx_utxos: bool,
 		runtime_version: u32,
 		skew_tblock: bool,
-	) -> Result<TransactionAppliedStateRoot, LedgerApiError>
+	) -> Result<TransactionAppliedStateRootV2, LedgerApiError>
 	where
 		VerifiedTransaction<D>: Send + Sync + 'static,
 	{
@@ -466,8 +466,6 @@ where
 			start_tx_processing_time.elapsed().as_millis()
 		);
 
-		let all_applied = matches!(applied_stage, TransactionAppliedStage::AllApplied);
-
 		log::trace!(
 			target: LOG_TARGET,
 			"⏱️  Building unshielded UTXOs (elapsed_ms={})",
@@ -475,10 +473,12 @@ where
 		);
 		let mut utxos = tx.unshielded_utxos();
 
-		let failed_segments =
+		let mut failed_segments = vec![];
+		let excluded_segments =
 			if let TransactionAppliedStage::PartialSuccess(segments) = applied_stage {
 				// Remove from `utxos` the `segments` that failed
 				utxos.remove_failed_segments(&segments);
+				failed_segments = segments_to_exclude(&segments, true);
 				Some(segments_to_exclude(&segments, filter_only_failed_segments))
 			} else {
 				None
@@ -486,11 +486,11 @@ where
 		log::trace!(
 			target: LOG_TARGET,
 			"⏱️  Unshielded UTXOs ready (failed_segments={}, elapsed_ms={})",
-			failed_segments.as_ref().map(|segments: &Vec<u16>| segments.len()).unwrap_or(0),
+			failed_segments.len(),
 			start_tx_processing_time.elapsed().as_millis()
 		);
 
-		let operations = tx.calls_and_deploys(failed_segments);
+		let operations = tx.calls_and_deploys(excluded_segments);
 		log::trace!(
 			target: LOG_TARGET,
 			"⏱️  Ops built (elapsed_ms={})",
@@ -522,10 +522,10 @@ where
 			start_tx_processing_time.elapsed().as_millis()
 		);
 
-		let mut event = TransactionAppliedStateRoot {
+		let mut event = TransactionAppliedStateRootV2 {
 			state_root: api.tagged_serialize(&new_ledger.as_typed_key())?,
 			tx_hash,
-			all_applied,
+			failed_segments,
 			call_addresses: vec![],
 			deploy_addresses: vec![],
 			maintain_addresses: vec![],
@@ -2613,7 +2613,7 @@ mod tests {
 		validated.expect("mempool validation accepts it");
 		dispatched.expect("pre_dispatch accepts it");
 		let applied = applied.expect("apply accepts it");
-		assert!(applied.all_applied);
+		assert!(applied.failed_segments.is_empty());
 		assert!(applied.unshielded_utxos_created.is_empty(), "netted: not reported as created");
 		assert!(applied.unshielded_utxos_spent.is_empty(), "netted: not reported as spent");
 
