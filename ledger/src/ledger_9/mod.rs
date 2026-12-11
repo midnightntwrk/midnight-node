@@ -772,16 +772,7 @@ where
 		)?;
 		let tx = api.tagged_deserialize::<Transaction<S, D>>(tx_serialized)?;
 
-		// Off-chain only, so it holds before the runtime upgrade too. On-chain it is a
-		// `pre_dispatch` rule from `validate_guaranteed_execution` v3, which old runtimes never bind.
-		if !crate::ephemeral::is_onchain(externalities) && tx.has_registered_intra_tx_spend() {
-			log::warn!(
-				target: LOG_TARGET,
-				"🚫 Rejected transaction {} from mempool: unshielded UTXO integrity",
-				hex::encode(tx.hash())
-			);
-			return Err(LedgerApiError::HostApiError);
-		}
+		// Untrusted until `well_formed`: walk nothing in `tx` before it.
 
 		let wrapped_cache_key = Self::tx_validation_cache_key(runtime_version, tx_serialized);
 
@@ -858,15 +849,7 @@ where
 			tx_serialized,
 		)?;
 		let tx = api.tagged_deserialize::<Transaction<S, D>>(tx_serialized)?;
-
-		if reject_registered_intra_tx_spend && tx.has_registered_intra_tx_spend() {
-			log::warn!(
-				target: LOG_TARGET,
-				"🚫 Rejecting transaction {} at pre-dispatch: unshielded UTXO integrity",
-				hex::encode(tx.hash())
-			);
-			return Err(LedgerApiError::HostApiError);
-		}
+		// Untrusted until `well_formed`: walk nothing in `tx` before it.
 
 		let cache_key = Self::tx_validation_cache_key(runtime_version, tx_serialized);
 
@@ -878,6 +861,7 @@ where
 			&cache_key,
 			skew_tblock,
 			check_utxos,
+			reject_registered_intra_tx_spend,
 		)?;
 
 		// Write Prometheus metrics
@@ -1368,6 +1352,8 @@ where
 					return Err(e);
 				},
 			};
+		// Mempool policy; blocks enforce it via `validate_guaranteed_execution` v3.
+		Self::ensure_no_registered_intra_tx_spend(tx, ledger, block_context, tx_hash, false)?;
 
 		// Dry-run the guaranteed segment against the current state.
 		let ctx = ledger.get_transaction_context(block_context.clone())?;
@@ -1415,6 +1401,7 @@ where
 		tx_hash: &WrappedHash,
 		skew_tblock: bool,
 		check_utxos: bool,
+		reject_registered_intra_tx_spend: bool,
 	) -> Result<bool, LedgerApiError>
 	where
 		VerifiedTransaction<D>: Send + Sync + 'static,
@@ -1428,6 +1415,15 @@ where
 
 		let verified_tx =
 			Self::get_verified_transaction(ledger, tx, block_context, tx_hash, skew_tblock)?;
+		if reject_registered_intra_tx_spend {
+			Self::ensure_no_registered_intra_tx_spend(
+				tx,
+				ledger,
+				block_context,
+				tx_hash,
+				skew_tblock,
+			)?;
+		}
 
 		let ctx = ledger.get_transaction_context(block_context.clone())?;
 
@@ -1448,6 +1444,30 @@ where
 				Err(LedgerApiError::Transaction(types::TransactionError::Invalid(reason.into())))
 			},
 		}
+	}
+
+	/// Refuses a guaranteed input spending a NIGHT output that an intent of the same tx
+	/// creates and registers for DUST. Call only after `well_formed` accepted `tx`: the
+	/// check walks every registration and guaranteed UTXO. `well_formed` cached `tx` in the
+	/// strict cache; a refused tx must not hold that slot.
+	fn ensure_no_registered_intra_tx_spend(
+		tx: &Transaction<S, D>,
+		ledger: &Ledger<D>,
+		block_context: &BlockContext,
+		tx_hash: &WrappedHash,
+		skew_tblock: bool,
+	) -> Result<(), LedgerApiError> {
+		if tx.has_registered_intra_tx_spend() {
+			log::warn!(
+				target: LOG_TARGET,
+				"🚫 Rejected transaction {}: unshielded UTXO integrity",
+				hex::encode(tx.hash())
+			);
+			let strict_key = strict_cache_key(ledger, block_context, tx_hash, skew_tblock);
+			STRICT_TX_VALIDATION_CACHE.invalidate(&strict_key);
+			return Err(LedgerApiError::HostApiError);
+		}
+		Ok(())
 	}
 
 	pub fn construct_cnight_generates_dust_event(
@@ -1709,6 +1729,7 @@ mod tests {
 		DefaultDB,
 		storage::{Array as StorageArray, HashMap as StorageHashMap},
 	};
+	use mn_ledger_local::dust::{DustActions, DustPublicKey, DustRegistration, DustSecretKey};
 	use mn_ledger_local::structure::{
 		INITIAL_PARAMETERS, Intent, MAX_SUPPLY, SigningKey, StandardTransaction, UnshieldedOffer,
 		UtxoOutput, UtxoSpend,
@@ -2422,17 +2443,19 @@ mod tests {
 		assert_eq!(segments_to_exclude(&segments, false), vec![0, 1, 2]);
 	}
 
-	/// The same chained spend with a DUST registration in intent 1 is kept out of the mempool
-	/// and rejected by `pre_dispatch` from `validate_guaranteed_execution` v3; v2 and apply
-	/// are unchanged.
-	#[test]
-	fn mempool_and_pre_dispatch_v3_exclude_a_registered_intra_tx_spend() {
-		if CRATE_NAME != crate::latest::CRATE_NAME {
-			println!("This test should only be run with ledger latest");
-			return;
-		}
-		use mn_ledger_local::dust::{DustActions, DustPublicKey, DustRegistration, DustSecretKey};
-		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+	/// How [`registered_intra_tx_spend`] spoils its transaction so `well_formed` refuses it.
+	enum Spoil {
+		Nothing,
+		/// Sealed with the wrong binding randomness.
+		Binding,
+		/// The signed registration listed twice.
+		RepeatedRegistration,
+	}
+
+	/// A chained spend with a DUST registration in intent 1, and the persisted state key it
+	/// validates against. Tests share the validation caches and run in parallel, so each
+	/// passes its own `seed` to get distinct cache keys.
+	fn registered_intra_tx_spend(seed: u64, spoil: Spoil) -> (Vec<u8>, Vec<u8>) {
 		type TestIntent = Intent<TransactionSignature, ProofMarker, PedersenRandomness, DefaultDB>;
 		const NETWORK: &str = "undeployed";
 		const VALUE: u128 = 1_000_000;
@@ -2441,7 +2464,7 @@ mod tests {
 		params.fee_prices.overall_price = FixedPoint::ZERO;
 		let state = LedgerState::with_genesis_settings(NETWORK, params, 0, MAX_SUPPLY, 0).unwrap();
 
-		let mut rng = StdRng::seed_from_u64(0x4e35_3201);
+		let mut rng = StdRng::seed_from_u64(seed);
 		let sk = SigningKey::Schnorr(schnorr::SigningKey::sample(&mut rng));
 		let vk = sk.verifying_key();
 		let dust_pk = DustPublicKey::from(DustSecretKey::sample(&mut rng));
@@ -2472,7 +2495,16 @@ mod tests {
 			.into(),
 			ctime: Timestamp::from_secs(0),
 		}));
-		let create = create.sign(&mut rng, 1, &[], &[], std::slice::from_ref(&sk)).unwrap();
+		let mut create = create.sign(&mut rng, 1, &[], &[], std::slice::from_ref(&sk)).unwrap();
+		if matches!(spoil, Spoil::RepeatedRegistration) {
+			// After signing: `sign` pairs registrations with keys, so a repeat made before it
+			// would be dropped.
+			let actions = create.dust_actions.as_ref().expect("one registration");
+			let signed = actions.registrations.get(0).expect("one registration").clone();
+			let registrations = vec![signed.clone(), signed].into();
+			let (spends, ctime) = (actions.spends.clone(), actions.ctime);
+			create.dust_actions = Some(Sp::new(DustActions { spends, registrations, ctime }));
+		}
 		let y = UtxoSpend {
 			intent_hash: create.erase_proofs().erase_signatures().intent_hash(0),
 			output_no: 0,
@@ -2486,7 +2518,7 @@ mod tests {
 			intents: [(1, create), (2, spend)].into_iter().collect(),
 			guaranteed_coins: None,
 			fallible_coins: StorageHashMap::new(),
-			binding_randomness: r1 + r2,
+			binding_randomness: if matches!(spoil, Spoil::Binding) { r1 } else { r1 + r2 },
 		})
 		.seal(rng.split());
 
@@ -2496,7 +2528,47 @@ mod tests {
 		assert!(parsed.unwrap().has_registered_intra_tx_spend());
 		let mut ledger = default_storage::<DefaultDB>().arena.alloc(Ledger::new(state));
 		ledger.persist();
-		let key = api.tagged_serialize(&ledger.as_typed_key()).unwrap();
+		(api.tagged_serialize(&ledger.as_typed_key()).unwrap(), tx)
+	}
+
+	/// Both the mempool and the v3 `pre_dispatch` paths get `well_formed`'s `refusal`, not the
+	/// intra-tx spend check's.
+	fn assert_well_formed_refuses_first(seed: u64, spoil: Spoil, refusal: types::MalformedError) {
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+		let (key, tx) = registered_intra_tx_spend(seed, spoil);
+		let refusal = LedgerApiError::Transaction(types::TransactionError::Malformed(refusal));
+		let mut test_ext = sp_io::TestExternalities::default();
+		let mut ext = test_ext.ext();
+		let bc = BlockContext::default;
+
+		let validated =
+			TestBridge::validate_transaction(&mut ext, &key, &tx, bc(), 1, 1, false, true);
+		assert_eq!(validated.err(), Some(refusal.clone()), "mempool");
+		let (skew_tblock, check_utxos, reject_intra_tx_spend) = (false, true, true);
+		let dispatched = TestBridge::validate_guaranteed_execution(
+			&mut ext,
+			&key,
+			&tx,
+			bc(),
+			1,
+			skew_tblock,
+			check_utxos,
+			reject_intra_tx_spend,
+		);
+		assert_eq!(dispatched.err(), Some(refusal), "v3 pre_dispatch");
+	}
+
+	/// The same chained spend with a DUST registration in intent 1 is kept out of the mempool
+	/// and rejected by `pre_dispatch` from `validate_guaranteed_execution` v3; v2 and apply
+	/// are unchanged.
+	#[test]
+	fn mempool_and_pre_dispatch_v3_exclude_a_registered_intra_tx_spend() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+		let (key, tx) = registered_intra_tx_spend(0x4e35_3201, Spoil::Nothing);
 		let mut test_ext = sp_io::TestExternalities::default();
 		let mut ext = test_ext.ext();
 		let bc = BlockContext::default;
@@ -2521,5 +2593,75 @@ mod tests {
 			TestBridge::apply_transaction(&mut ext, &key, &tx, bc(), true, true, 1, false)
 				.expect("apply is unchanged");
 		assert!(applied.all_applied);
+	}
+
+	/// The intra-tx spend check runs only on a transaction `well_formed` accepts, so a
+	/// malformed one is refused by the ledger first, on both the mempool and the v3
+	/// `pre_dispatch` paths.
+	#[test]
+	fn intra_tx_spend_check_runs_after_well_formed() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		assert_well_formed_refuses_first(
+			0x4e35_3202,
+			Spoil::Binding,
+			types::MalformedError::PedersenCheckFailure,
+		);
+	}
+
+	/// `well_formed` caches a success before the intra-tx spend check runs, so a transaction
+	/// the check refuses must leave neither cache holding it.
+	#[test]
+	fn refused_intra_tx_spend_leaves_no_cache_entry() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+		let (key, tx) = registered_intra_tx_spend(0x4e35_3203, Spoil::Nothing);
+		let mut test_ext = sp_io::TestExternalities::default();
+		let mut ext = test_ext.ext();
+		let bc = BlockContext::default;
+		let tx_hash = TestBridge::tx_validation_cache_key(1, &tx);
+		let ledger = TestBridge::get_ledger(&api::new(), &key).unwrap();
+		let strict_key = |skew| strict_cache_key(&ledger, &bc(), &tx_hash, skew);
+		let soft_key = SoftTxValidationKey { tx_hash: tx_hash.0 };
+
+		let validated =
+			TestBridge::validate_transaction(&mut ext, &key, &tx, bc(), 1, 1, false, true);
+		assert_eq!(validated.err(), Some(LedgerApiError::HostApiError));
+		assert!(SOFT_TX_VALIDATION_CACHE.get(&soft_key).is_none(), "mempool: soft cache");
+		assert!(STRICT_TX_VALIDATION_CACHE.get(&strict_key(false)).is_none(), "mempool: strict");
+
+		let dispatched = TestBridge::validate_guaranteed_execution(
+			&mut ext,
+			&key,
+			&tx,
+			bc(),
+			1,
+			false,
+			true,
+			true,
+		);
+		assert_eq!(dispatched.err(), Some(LedgerApiError::HostApiError));
+		assert!(SOFT_TX_VALIDATION_CACHE.get(&soft_key).is_none(), "v3: soft cache");
+		assert!(STRICT_TX_VALIDATION_CACHE.get(&strict_key(false)).is_none(), "v3: strict");
+	}
+
+	/// `well_formed` refuses a repeated DUST registration before the intra-tx spend check
+	/// runs.
+	#[test]
+	fn repeated_registration_is_refused_by_well_formed() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		assert_well_formed_refuses_first(
+			0x4e35_3204,
+			Spoil::RepeatedRegistration,
+			types::MalformedError::RepeatedDustRegistration,
+		);
 	}
 }
