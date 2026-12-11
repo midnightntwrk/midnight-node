@@ -8,5 +8,4 @@ the mempool path and the v3 `pre_dispatch` path.
 
 A transaction must pass every check, so the order changes which error a bad transaction
 gets, not whether it is accepted: block validity is unchanged and the runtime is not
-touched. A transaction the check refuses is removed again from the validation caches it
-passed through.
+touched. A transaction the check refuses is not left in the validation caches.

@@ -155,6 +155,9 @@ pub struct StrictTxValidationKey {
 #[derive(PartialEq, Eq, Hash)]
 pub struct SoftTxValidationKey {
 	tx_hash: Hash,
+	/// On-chain validation skips the intra-tx spend check; its successes must not stand in
+	/// for an off-chain validation that runs it.
+	reject_registered_intra_tx_spend: bool,
 }
 
 /// Set this high to ensure that even large mempool sizes don't cause performance issues due to
@@ -784,23 +787,11 @@ where
 			&block_context,
 			&wrapped_cache_key,
 			check_utxos,
+			// Off-chain only, so it holds before the runtime upgrade too. On-chain it is a
+			// `pre_dispatch` rule from `validate_guaranteed_execution` v3, which old runtimes
+			// never bind.
+			!crate::ephemeral::is_onchain(externalities),
 		)?;
-
-		// Off-chain only, so it holds before the runtime upgrade too. On-chain it is a
-		// `pre_dispatch` rule from `validate_guaranteed_execution` v3, which old runtimes never bind.
-		if !crate::ephemeral::is_onchain(externalities) && tx.has_registered_intra_tx_spend() {
-			log::warn!(
-				target: LOG_TARGET,
-				"🚫 Rejected transaction {} from mempool: unshielded UTXO integrity",
-				hex::encode(tx.hash())
-			);
-			// Validation cached it as a success; a refused tx must not hold cache slots.
-			let strict_key = strict_cache_key(&ledger, &block_context, &wrapped_cache_key, false);
-			STRICT_TX_VALIDATION_CACHE.invalidate(&strict_key);
-			SOFT_TX_VALIDATION_CACHE
-				.invalidate(&SoftTxValidationKey { tx_hash: wrapped_cache_key.0 });
-			return Err(LedgerApiError::HostApiError);
-		}
 
 		let tx_details = if get_tx_details {
 			let tx_gas_cost =
@@ -877,20 +868,8 @@ where
 			&cache_key,
 			skew_tblock,
 			check_utxos,
+			reject_registered_intra_tx_spend,
 		)?;
-
-		// After `well_formed`, as on the mempool path. Both checks must pass, so the order
-		// leaves the verdict, and so block validity, unchanged.
-		if reject_registered_intra_tx_spend && tx.has_registered_intra_tx_spend() {
-			log::warn!(
-				target: LOG_TARGET,
-				"🚫 Rejecting transaction {} at pre-dispatch: unshielded UTXO integrity",
-				hex::encode(tx.hash())
-			);
-			let strict_key = strict_cache_key(&ledger, &block_context, &cache_key, skew_tblock);
-			STRICT_TX_VALIDATION_CACHE.invalidate(&strict_key);
-			return Err(LedgerApiError::HostApiError);
-		}
 
 		// Write Prometheus metrics
 		if let Some(metrics) = externalities.extension::<LedgerMetricsExt>() {
@@ -1355,11 +1334,12 @@ where
 		block_context: &BlockContext,
 		tx_hash: &WrappedHash,
 		check_utxos: bool,
+		reject_registered_intra_tx_spend: bool,
 	) -> Result<bool, LedgerApiError>
 	where
 		VerifiedTransaction<D>: Send + Sync + 'static,
 	{
-		let soft_key = SoftTxValidationKey { tx_hash: tx_hash.0 };
+		let soft_key = SoftTxValidationKey { tx_hash: tx_hash.0, reject_registered_intra_tx_spend };
 
 		// Check soft cache first (quick tx_hash-only lookup for mempool revalidation)
 		if let Some(cached) = SOFT_TX_VALIDATION_CACHE.get(&soft_key) {
@@ -1380,6 +1360,9 @@ where
 					return Err(e);
 				},
 			};
+		if reject_registered_intra_tx_spend {
+			Self::ensure_no_registered_intra_tx_spend(tx, ledger, block_context, tx_hash, false)?;
+		}
 
 		// Dry-run the guaranteed segment against the current state.
 		let ctx = ledger.get_transaction_context(block_context.clone())?;
@@ -1427,12 +1410,17 @@ where
 		tx_hash: &WrappedHash,
 		skew_tblock: bool,
 		check_utxos: bool,
+		reject_registered_intra_tx_spend: bool,
 	) -> Result<bool, LedgerApiError>
 	where
 		VerifiedTransaction<D>: Send + Sync + 'static,
 	{
 		// Invalidate soft cache — tx must re-validate after a block authoring attempt
-		SOFT_TX_VALIDATION_CACHE.invalidate(&SoftTxValidationKey { tx_hash: tx_hash.0 });
+		for reject_registered_intra_tx_spend in [false, true] {
+			let soft_key =
+				SoftTxValidationKey { tx_hash: tx_hash.0, reject_registered_intra_tx_spend };
+			SOFT_TX_VALIDATION_CACHE.invalidate(&soft_key);
+		}
 
 		// Check strict cache to determine if this is a cache hit
 		let strict_key = strict_cache_key(ledger, block_context, tx_hash, skew_tblock);
@@ -1440,6 +1428,15 @@ where
 
 		let verified_tx =
 			Self::get_verified_transaction(ledger, tx, block_context, tx_hash, skew_tblock)?;
+		if reject_registered_intra_tx_spend {
+			Self::ensure_no_registered_intra_tx_spend(
+				tx,
+				ledger,
+				block_context,
+				tx_hash,
+				skew_tblock,
+			)?;
+		}
 
 		let ctx = ledger.get_transaction_context(block_context.clone())?;
 
@@ -1460,6 +1457,30 @@ where
 				Err(LedgerApiError::Transaction(types::TransactionError::Invalid(reason.into())))
 			},
 		}
+	}
+
+	/// Refuses a guaranteed input spending a NIGHT output that an intent of the same tx
+	/// creates and registers for DUST. Call only after `well_formed` accepted `tx`: the
+	/// check walks every registration and guaranteed UTXO. `well_formed` cached `tx` in the
+	/// strict cache; a refused tx must not hold that slot.
+	fn ensure_no_registered_intra_tx_spend(
+		tx: &Transaction<S, D>,
+		ledger: &Ledger<D>,
+		block_context: &BlockContext,
+		tx_hash: &WrappedHash,
+		skew_tblock: bool,
+	) -> Result<(), LedgerApiError> {
+		if tx.has_registered_intra_tx_spend() {
+			log::warn!(
+				target: LOG_TARGET,
+				"🚫 Rejected transaction {}: unshielded UTXO integrity",
+				hex::encode(tx.hash())
+			);
+			let strict_key = strict_cache_key(ledger, block_context, tx_hash, skew_tblock);
+			STRICT_TX_VALIDATION_CACHE.invalidate(&strict_key);
+			return Err(LedgerApiError::HostApiError);
+		}
+		Ok(())
 	}
 
 	pub fn construct_cnight_generates_dust_event(
@@ -2620,7 +2641,8 @@ mod tests {
 		let tx_hash = TestBridge::tx_validation_cache_key(1, &tx);
 		let ledger = TestBridge::get_ledger(&api::new(), &key).unwrap();
 		let strict_key = |skew| strict_cache_key(&ledger, &bc(), &tx_hash, skew);
-		let soft_key = SoftTxValidationKey { tx_hash: tx_hash.0 };
+		let soft_key =
+			SoftTxValidationKey { tx_hash: tx_hash.0, reject_registered_intra_tx_spend: true };
 
 		let validated =
 			TestBridge::validate_transaction(&mut ext, &key, &tx, bc(), 1, 1, false, true);
@@ -2639,7 +2661,39 @@ mod tests {
 			true,
 		);
 		assert_eq!(dispatched.err(), Some(LedgerApiError::HostApiError));
+		assert!(SOFT_TX_VALIDATION_CACHE.get(&soft_key).is_none(), "v3: soft cache");
 		assert!(STRICT_TX_VALIDATION_CACHE.get(&strict_key(false)).is_none(), "v3: strict");
+	}
+
+	/// On-chain validation skips the intra-tx spend check, so the soft-cache entry it writes
+	/// must not let a later off-chain validation of the same tx skip it.
+	#[test]
+	fn unchecked_validation_does_not_vouch_for_the_intra_tx_spend_check() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+		let (key, tx) = registered_intra_tx_spend(0x4e35_3205, Spoil::Nothing);
+		let api = api::new();
+		let ledger = TestBridge::get_ledger(&api, &key).unwrap();
+		let parsed = api.tagged_deserialize::<Transaction<TransactionSignature, DefaultDB>>(&tx);
+		let parsed = parsed.unwrap();
+		let tx_hash = TestBridge::tx_validation_cache_key(1, &tx);
+		let validate = |reject_intra_tx_spend| {
+			let bc = BlockContext::default();
+			TestBridge::do_validate_transaction(
+				&ledger,
+				&parsed,
+				&bc,
+				&tx_hash,
+				true,
+				reject_intra_tx_spend,
+			)
+		};
+
+		assert_eq!(validate(false), Ok(false), "unchecked: admitted and cached");
+		assert_eq!(validate(true), Err(LedgerApiError::HostApiError), "checked: still refused");
 	}
 
 	/// `well_formed` refuses a repeated DUST registration before the intra-tx spend check
