@@ -10,8 +10,8 @@ re-run it off-chain.
 
 `TxApplied` is unchanged. This is a breaking metadata change for decoders of `TxPartialSuccess`.
 
-The runtime calls the new `apply_transaction` host function v4, so nodes must upgrade before
-this runtime is enacted. Versions 1–3 are unchanged, so historical blocks still replay.
+The ledger-10 `apply_transaction` host function now returns the failed segment ids. Its return
+type changes in place, without a new host-function version, as no network runs ledger 10 yet.
 
 PR: https://github.com/midnightntwrk/midnight-node/pull/2492
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2491

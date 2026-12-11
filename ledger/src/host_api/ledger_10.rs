@@ -15,7 +15,7 @@
 use crate::ledger_10::Bridge;
 use crate::{
 	boundary::types::{
-		GasCost, Hash, SystemTransactionAppliedStateRoot, TransactionAppliedStateRoot, Tx,
+		GasCost, Hash, SystemTransactionAppliedStateRoot, TransactionAppliedStateRootV2, Tx,
 	},
 	ledger_10::{BlockContext, types::LedgerApiError},
 };
@@ -116,7 +116,7 @@ fn apply_transaction_inner(
 	runtime_version: u32,
 	filter_only_failed_segments: bool,
 	net_intra_tx_utxos: bool,
-) -> Result<TransactionAppliedStateRoot, LedgerApiError> {
+) -> Result<TransactionAppliedStateRootV2, LedgerApiError> {
 	with_bridge!(
 		Bridge<Signature>,
 		ext,
@@ -247,7 +247,7 @@ pub trait Ledger10Bridge {
 	 *
 	 * Behaves as `Ledger9Bridge::apply_transaction` v3: contract events are withheld only for
 	 * failed segments, and a UTXO created and spent within the tx is netted out before the
-	 * integrity check.
+	 * integrity check. It returns the ids of failed segments in place of `all_applied`.
 	 */
 	fn apply_transaction(
 		&mut self,
@@ -255,7 +255,7 @@ pub trait Ledger10Bridge {
 		tx: PassFatPointerAndRead<&[u8]>,
 		block_context: PassFatPointerAndDecode<BlockContext>,
 		runtime_version: u32,
-	) -> AllocateAndReturnByCodec<Result<TransactionAppliedStateRoot, LedgerApiError>> {
+	) -> AllocateAndReturnByCodec<Result<TransactionAppliedStateRootV2, LedgerApiError>> {
 		apply_transaction_inner(
 			*self,
 			state_key,

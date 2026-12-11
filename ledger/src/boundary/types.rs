@@ -44,7 +44,7 @@ pub struct TransactionAppliedStateRoot {
 	pub unshielded_utxos_spent: Vec<UtxoInfo>,
 }
 
-/// Returned by `apply_transaction` v4+. `failed_segments` is empty iff every segment applied.
+/// Returned by ledger-10 `apply_transaction`. `failed_segments` is empty iff every segment applied.
 #[derive(Encode, Decode, DecodeWithMemTracking)]
 pub struct TransactionAppliedStateRootV2 {
 	pub state_root: Vec<u8>,
@@ -56,22 +56,6 @@ pub struct TransactionAppliedStateRootV2 {
 	pub claim_rewards: Vec<u128>,
 	pub unshielded_utxos_created: Vec<UtxoInfo>,
 	pub unshielded_utxos_spent: Vec<UtxoInfo>,
-}
-
-impl From<TransactionAppliedStateRootV2> for TransactionAppliedStateRoot {
-	fn from(v2: TransactionAppliedStateRootV2) -> Self {
-		Self {
-			state_root: v2.state_root,
-			tx_hash: v2.tx_hash,
-			all_applied: v2.failed_segments.is_empty(),
-			call_addresses: v2.call_addresses,
-			deploy_addresses: v2.deploy_addresses,
-			maintain_addresses: v2.maintain_addresses,
-			claim_rewards: v2.claim_rewards,
-			unshielded_utxos_created: v2.unshielded_utxos_created,
-			unshielded_utxos_spent: v2.unshielded_utxos_spent,
-		}
-	}
 }
 
 #[derive(Encode, Decode, DecodeWithMemTracking)]
