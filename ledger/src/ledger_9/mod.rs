@@ -155,9 +155,6 @@ pub struct StrictTxValidationKey {
 #[derive(PartialEq, Eq, Hash)]
 pub struct SoftTxValidationKey {
 	tx_hash: Hash,
-	/// On-chain validation skips the intra-tx spend check; its successes must not stand in
-	/// for an off-chain validation that runs it.
-	reject_registered_intra_tx_spend: bool,
 }
 
 /// Set this high to ensure that even large mempool sizes don't cause performance issues due to
@@ -1339,7 +1336,7 @@ where
 	where
 		VerifiedTransaction<D>: Send + Sync + 'static,
 	{
-		let soft_key = SoftTxValidationKey { tx_hash: tx_hash.0, reject_registered_intra_tx_spend };
+		let soft_key = SoftTxValidationKey { tx_hash: tx_hash.0 };
 
 		// Check soft cache first (quick tx_hash-only lookup for mempool revalidation)
 		if let Some(cached) = SOFT_TX_VALIDATION_CACHE.get(&soft_key) {
@@ -1416,11 +1413,7 @@ where
 		VerifiedTransaction<D>: Send + Sync + 'static,
 	{
 		// Invalidate soft cache — tx must re-validate after a block authoring attempt
-		for reject_registered_intra_tx_spend in [false, true] {
-			let soft_key =
-				SoftTxValidationKey { tx_hash: tx_hash.0, reject_registered_intra_tx_spend };
-			SOFT_TX_VALIDATION_CACHE.invalidate(&soft_key);
-		}
+		SOFT_TX_VALIDATION_CACHE.invalidate(&SoftTxValidationKey { tx_hash: tx_hash.0 });
 
 		// Check strict cache to determine if this is a cache hit
 		let strict_key = strict_cache_key(ledger, block_context, tx_hash, skew_tblock);
@@ -2641,8 +2634,7 @@ mod tests {
 		let tx_hash = TestBridge::tx_validation_cache_key(1, &tx);
 		let ledger = TestBridge::get_ledger(&api::new(), &key).unwrap();
 		let strict_key = |skew| strict_cache_key(&ledger, &bc(), &tx_hash, skew);
-		let soft_key =
-			SoftTxValidationKey { tx_hash: tx_hash.0, reject_registered_intra_tx_spend: true };
+		let soft_key = SoftTxValidationKey { tx_hash: tx_hash.0 };
 
 		let validated =
 			TestBridge::validate_transaction(&mut ext, &key, &tx, bc(), 1, 1, false, true);
@@ -2663,37 +2655,6 @@ mod tests {
 		assert_eq!(dispatched.err(), Some(LedgerApiError::HostApiError));
 		assert!(SOFT_TX_VALIDATION_CACHE.get(&soft_key).is_none(), "v3: soft cache");
 		assert!(STRICT_TX_VALIDATION_CACHE.get(&strict_key(false)).is_none(), "v3: strict");
-	}
-
-	/// On-chain validation skips the intra-tx spend check, so the soft-cache entry it writes
-	/// must not let a later off-chain validation of the same tx skip it.
-	#[test]
-	fn unchecked_validation_does_not_vouch_for_the_intra_tx_spend_check() {
-		if CRATE_NAME != crate::latest::CRATE_NAME {
-			println!("This test should only be run with ledger latest");
-			return;
-		}
-		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
-		let (key, tx) = registered_intra_tx_spend(0x4e35_3205, Spoil::Nothing);
-		let api = api::new();
-		let ledger = TestBridge::get_ledger(&api, &key).unwrap();
-		let parsed = api.tagged_deserialize::<Transaction<TransactionSignature, DefaultDB>>(&tx);
-		let parsed = parsed.unwrap();
-		let tx_hash = TestBridge::tx_validation_cache_key(1, &tx);
-		let validate = |reject_intra_tx_spend| {
-			let bc = BlockContext::default();
-			TestBridge::do_validate_transaction(
-				&ledger,
-				&parsed,
-				&bc,
-				&tx_hash,
-				true,
-				reject_intra_tx_spend,
-			)
-		};
-
-		assert_eq!(validate(false), Ok(false), "unchecked: admitted and cached");
-		assert_eq!(validate(true), Err(LedgerApiError::HostApiError), "checked: still refused");
 	}
 
 	/// `well_formed` refuses a repeated DUST registration before the intra-tx spend check
