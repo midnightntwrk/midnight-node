@@ -130,7 +130,7 @@ pub struct MidnightCfg {
 	#[serde(rename = "mc__slot_duration_millis")]
 	pub mc_slot_duration_millis: u64,
 
-	/// see partner-chains ConnectionConfig
+	/// Db-Sync Postgres connection string, e.g. `postgres://user:password@host:5432/cexplorer`
 	#[doc_tag(secret)]
 	pub db_sync_postgres_connection_string: Option<String>,
 

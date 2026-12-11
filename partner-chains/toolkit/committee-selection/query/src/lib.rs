@@ -1,7 +1,6 @@
 //! Queries for committee selection
 #![deny(missing_docs)]
 pub mod commands;
-pub mod get_registrations;
 pub mod types;
 
 use async_trait::async_trait;
@@ -11,10 +10,9 @@ use authority_selection_inherents::{
 use derive_new::new;
 use parity_scale_codec::{Decode, Encode};
 use sidechain_block_search::{FindSidechainBlock, SidechainInfo, predicates::AnyBlockInEpoch};
-use sidechain_domain::{McEpochNumber, ScEpochNumber, StakePoolPublicKey};
+use sidechain_domain::{McEpochNumber, ScEpochNumber};
 use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_blockchain::{HeaderBackend, Info};
-use sp_core::bytes::to_hex;
 use sp_runtime::traits::NumberFor;
 use sp_runtime::traits::{Block as BlockT, Zero};
 use sp_session_validator_management::{
@@ -36,16 +34,6 @@ pub type QueryResult<T> = Result<T, String>;
 pub trait SessionValidatorManagementQueryApi {
 	/// Returns the committee for given sidechain epoch. The order of the list represents the order of slot allocation.
 	fn get_epoch_committee(&self, epoch_number: u64) -> QueryResult<GetCommitteeResponse>;
-
-	///
-	/// returns: Last active and valid registration followed by all newer invalid registrations for mc_epoch_number and stake_pool_public_key.
-	/// Regardless of `mc_epoch_number` value, it always uses validation api from the latest sidechain block.
-	///
-	async fn get_registrations(
-		&self,
-		mc_epoch_number: McEpochNumber,
-		stake_pool_public_key: StakePoolPublicKey,
-	) -> QueryResult<Vec<CandidateRegistrationEntry>>;
 
 	/// Regardless of `epoch_number` value, all the candidates data validation is done based on the validation api from the latest sidechain block.
 	async fn get_ariadne_parameters(
@@ -197,23 +185,6 @@ where
 		}
 	}
 
-	async fn get_registrations(
-		&self,
-		mc_epoch_number: McEpochNumber,
-		mc_public_key: StakePoolPublicKey,
-	) -> QueryResult<Vec<CandidateRegistrationEntry>> {
-		let api = self.client.runtime_api();
-		let best_block = self.client.info().best_hash;
-		let scripts = api.get_main_chain_scripts(best_block).map_err(err_debug)?;
-		let mut registrations_map = self
-			.candidates_registrations_for_epoch(
-				mc_epoch_number,
-				scripts.committee_candidate_address,
-			)
-			.await?;
-		Ok(registrations_map.remove(&to_hex(&mc_public_key.0, false)).unwrap_or(vec![]))
-	}
-
 	async fn get_ariadne_parameters(
 		&self,
 		epoch_number: McEpochNumber,
@@ -231,9 +202,6 @@ where
 			.await
 			.map_err(err_debug)?;
 
-		let candidate_registrations = self
-			.candidates_registrations_for_epoch(epoch_number, scripts.committee_candidate_address)
-			.await?;
 		let validate_permissioned_candidate =
 			|candidate: &sidechain_domain::PermissionedCandidateData| {
 				api.validate_permissioned_candidate_data(best_block, candidate.clone())
@@ -259,7 +227,7 @@ where
 		Ok(AriadneParameters {
 			d_parameter: ariadne_parameters_response.d_parameter.into(),
 			permissioned_candidates,
-			candidate_registrations,
+			candidate_registrations: Default::default(),
 		})
 	}
 }

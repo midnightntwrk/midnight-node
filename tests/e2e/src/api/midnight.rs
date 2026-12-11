@@ -72,8 +72,6 @@ pub struct AriadneParametersResponse {
     pub d_parameter: DParameterResponse,
     /// List of permissioned candidates from Cardano Aiken contracts
     pub permissioned_candidates: Option<Vec<serde_json::Value>>,
-    /// Map of candidate registrations
-    pub candidate_registrations: serde_json::Value,
 }
 
 /// C-to-M bridge data from all `Bridge::handle_transfers` calls of one block.

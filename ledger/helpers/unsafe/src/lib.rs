@@ -80,16 +80,19 @@ pub struct DustFrontierRaw {
 pub struct UnshieldedUtxoRaw {
 	pub utxo: Vec<u8>,
 	pub ctime_secs: u64,
+	/// The indexer's `registeredForDustGeneration`.
+	pub backs_dust_generation: bool,
 }
 
 /// Struct to store serialized verifying key bytes
 /// To be deserialized when constructing ContractOperations
 pub struct ContractVerifyingKeyBytes(pub Vec<u8>);
 
+pub mod ledger_10;
 pub mod ledger_8;
 pub mod ledger_9;
 
-pub use ledger_9 as latest;
+pub use ledger_10 as latest;
 
 pub mod fork;
 

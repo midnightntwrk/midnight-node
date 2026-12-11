@@ -30,7 +30,6 @@ pub mod committee_membership;
 pub mod consensus_engine_dispatch;
 pub mod engine_digests;
 pub mod extensions;
-mod filtering_pool;
 pub mod genesis;
 pub mod inherent_data;
 #[cfg(target_os = "linux")]
@@ -46,6 +45,7 @@ pub mod peer_info_rpc;
 pub mod reference_hardware;
 pub mod rpc;
 pub mod service;
+pub mod session_key_check;
 pub mod sidechain_params_cmd;
 pub mod subscription_bounds;
 #[cfg(feature = "try-runtime")]

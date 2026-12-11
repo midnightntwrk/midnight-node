@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Ledger generation 9: the current ledger.
+//! Ledger generation 9: the ledger before the 9->10 hard fork.
 //!
 //! Every module under `ledger_9/` binds the v9 ledger crates through the
 //! `*_local` aliases declared below. Its `ledger_8/` counterpart is a separate
@@ -208,6 +208,23 @@ lazy_static! {
 			.time_to_idle(TX_VALIDATION_CACHE_TTI)
 			.time_to_live(SOFT_TX_VALIDATION_CACHE_TTL)
 			.build();
+}
+
+/// Empties the transaction validation caches, and drops what they held.
+///
+/// A cached `VerifiedTransaction` holds the ledger storage arena, so the ledger database cannot
+/// close while it is cached.
+#[cfg(feature = "std")]
+pub fn clear_tx_validation_caches() {
+	use moka::sync::ConcurrentCacheExt;
+	for (key, _) in STRICT_TX_VALIDATION_CACHE.iter() {
+		STRICT_TX_VALIDATION_CACHE.invalidate(&key);
+	}
+	for (key, _) in SOFT_TX_VALIDATION_CACHE.iter() {
+		SOFT_TX_VALIDATION_CACHE.invalidate(&key);
+	}
+	STRICT_TX_VALIDATION_CACHE.sync();
+	SOFT_TX_VALIDATION_CACHE.sync();
 }
 
 #[cfg(feature = "std")]
@@ -1227,8 +1244,7 @@ where
 		block_context: &BlockContext,
 		max_weight: u64,
 	) -> Result<GasCost, LedgerApiError> {
-		// Caller-controlled bytes, via `state_call` and the mempool's filtering pool: bound them
-		// before either arm deserializes.
+		// Caller-controlled bytes, via `state_call`: bound them before either arm deserializes.
 		let ledger = Self::get_ledger(&api::new(), state_key)?;
 		ensure_within_tx_byte_limit(ledger.state.parameters.limits.transaction_byte_limit, tx)?;
 
@@ -1426,7 +1442,12 @@ where
 			})?;
 
 		// Cache in strict cache (soft cache is managed by do_validate_transaction)
-		STRICT_TX_VALIDATION_CACHE.insert(strict_key, Arc::new(verified_tx.clone()));
+		let closed = crate::TX_VALIDATION_CACHES_CLOSED
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if !*closed {
+			STRICT_TX_VALIDATION_CACHE.insert(strict_key, Arc::new(verified_tx.clone()));
+		}
 
 		Ok(verified_tx)
 	}
@@ -1807,6 +1828,56 @@ fn scale_normalized_cost(normalized: &LedgerNormalizedCost, max_weight: u64) -> 
 	.expect("Hard-coded array should not be empty");
 
 	max_fp.into_atomic_units(max_weight as u128).min(max_weight as u128) as u64
+}
+
+/// Hooks for tests that run on [`crate::suite_storage`].
+#[cfg(feature = "suite-storage")]
+pub mod suite {
+	use super::*;
+	use crate::suite_storage::SuiteDb;
+
+	pub use ledger_storage_ledger_9 as arena_storage;
+
+	pub use super::clear_tx_validation_caches;
+
+	type Suite = Sp<Ledger<SuiteDb>, SuiteDb>;
+	type Hasher = <SuiteDb as DB>::Hasher;
+
+	/// The state key of a state [`LedgerStatesExt`](midnight_primitives_ledger::LedgerStatesExt)
+	/// holds.
+	pub fn held_key(state: &(dyn Any + Send)) -> Vec<u8> {
+		let state = state.downcast_ref::<Suite>().expect("a ledger 9 suite state");
+		api::new()
+			.tagged_serialize(&state.as_typed_key())
+			.expect("a state key serializes")
+	}
+
+	/// The arena root a state key names.
+	pub fn root(state_key: &[u8]) -> ArenaKey<Hasher> {
+		let key: TypedArenaKey<Ledger<SuiteDb>, Hasher> =
+			api::new().tagged_deserialize(state_key).expect("a ledger 9 state key");
+		key.into()
+	}
+
+	/// Persists `genesis_state` in the suite storage, flushed, and returns its state key.
+	pub fn genesis(genesis_state: &[u8]) -> Vec<u8> {
+		storage::alloc_with_initial_state::<TransactionSignature, SuiteDb>(genesis_state)
+	}
+
+	/// Persists the state at `state_key`: on-chain in the suite storage, off-chain in its ephemeral
+	/// storage.
+	pub fn persist(state_key: &[u8], onchain: bool) {
+		fn persist<D: DB<Hasher = Hasher>>(state_key: &[u8]) {
+			Bridge::<TransactionSignature, D>::get_ledger(&api::new(), state_key)
+				.expect("the model keeps every state")
+				.persist();
+		}
+		if onchain {
+			persist::<SuiteDb>(state_key)
+		} else {
+			persist::<crate::ephemeral::EphemeralDb<SuiteDb>>(state_key)
+		}
+	}
 }
 
 #[cfg(test)]

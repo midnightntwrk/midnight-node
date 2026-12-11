@@ -21,7 +21,7 @@ use backoff::ExponentialBackoff;
 use backoff::future::retry;
 use midnight_ledger_unsafe_helpers::{LedgerParameters, deserialize};
 use midnight_node_metadata::midnight_metadata_latest as mn_meta;
-use parity_scale_codec::Decode;
+use parity_scale_codec::DecodeAll;
 use subxt::config::HashFor;
 use subxt::rpcs::methods::legacy::{BlockNumber, SystemProperties};
 use subxt::utils::{AccountId32, MultiAddress, MultiSignature};
@@ -32,7 +32,7 @@ use subxt::{
 };
 use thiserror::Error;
 
-use crate::fetcher::runtimes::{RuntimeVersion, RuntimeVersionError};
+use crate::fetcher::runtimes::RuntimeVersionError;
 
 /// Maximum time to wait for a client connection before giving up.
 /// Set generously to handle rate-limiting (429) during concurrent connection attempts.
@@ -123,44 +123,30 @@ impl MidnightNodeClient {
 		Ok(network_id)
 	}
 
-	/// Fetch the Midnight state root via an existing at-block handle.
-	pub async fn state_root_from(
+	/// Read `Midnight.StateKey` at `at_block`. A Substrate storage read, so it works after the
+	/// ledger GC has released the block's ledger state. A missing or invalid value is an error,
+	/// never a skipped check.
+	pub async fn state_key_from(
 		at_block: &subxt::client::OnlineClientAtBlock<MidnightNodeClientConfig>,
-		runtime_version: RuntimeVersion,
-	) -> Result<Option<Vec<u8>>, ClientError> {
-		match runtime_version {
-			RuntimeVersion::V0_21_0 => {
-				// No `get_ledger_state_root` API, and `StateKey` hashes `Ledger<D>` (with
-				// `block_fullness`), not the bare `LedgerState<D>` that
-				// `LedgerContext::compute_state_root` compares against. Underivable, so
-				// skip verification.
-				Ok(None)
+	) -> Result<Vec<u8>, ClientError> {
+		let block = at_block.block_ref().hash();
+		let key =
+			[sp_crypto_hashing::twox_128(b"Midnight"), sp_crypto_hashing::twox_128(b"StateKey")]
+				.concat();
+		let raw = match at_block.storage().fetch_raw(key).await {
+			Ok(raw) => raw,
+			Err(subxt::error::StorageError::NoValueFound) => {
+				return Err(ClientError::StateKeyMissing(block));
 			},
-			// Raw call: the checked-in `midnight_metadata_<version>.scale` snapshots aren't
-			// faithful to the released runtimes, so subxt's codegen validation fails with
-			// `IncompatibleCodegen` against a real pre-fork node. The wire shape is stable.
-			_ => {
-				let raw = at_block
-					.runtime_apis()
-					.call_raw("MidnightRuntimeApi_get_ledger_state_root", None)
-					.await?;
-				// `Result<Vec<u8>, LedgerApiError>`, error decoded opaquely: its payload
-				// differs per runtime version.
-				//
-				// Never downgrade a failure to `None`: that skips
-				// `LedgerContext::verify_state_root` and would hide ledger divergence. Even
-				// the hardfork `set_code` block answers, as the ledger-9 accessors dispatch
-				// its still-v8 root back to the ledger-8 bridge.
-				match Result::<Vec<u8>, ()>::decode(&mut &raw[..]) {
-					Ok(Ok(root)) => Ok(Some(root)),
-					_ => Err(ClientError::LedgerApi(format!(
-						"get_ledger_state_root failed at block {:?} (raw: 0x{})",
-						at_block.block_ref().hash(),
-						hex::encode(&raw),
-					))),
-				}
-			},
+			Err(e) => return Err(e.into()),
+		};
+		let state_key = Vec::<u8>::decode_all(&mut &raw[..]).map_err(|e| {
+			ClientError::InvalidStateKey(block, format!("{e} (raw: 0x{})", hex::encode(&raw)))
+		})?;
+		if state_key.is_empty() {
+			return Err(ClientError::StateKeyMissing(block));
 		}
+		Ok(state_key)
 	}
 
 	pub async fn get_block_one_hash(
@@ -242,8 +228,10 @@ pub enum ClientError {
 	BlockError(#[from] subxt::error::BlockError),
 	#[error("runtime version error: {0}")]
 	RuntimeVersion(#[from] RuntimeVersionError),
-	#[error("ledger runtime API returned an error: {0}")]
-	LedgerApi(String),
+	#[error("node has no Midnight.StateKey at block {0:?}")]
+	StateKeyMissing(HashFor<MidnightNodeClientConfig>),
+	#[error("node returned an undecodable Midnight.StateKey at block {0:?}: {1}")]
+	InvalidStateKey(HashFor<MidnightNodeClientConfig>, String),
 	#[error("midnight node client received an unsupported network id")]
 	UnsupportedNetworkId(Vec<u8>),
 	#[error("failed to get block hash for block {0}")]
@@ -254,4 +242,11 @@ pub enum ClientError {
 	NoBestHeader,
 	#[error("Failed to deserialize ledger parameters: {0}")]
 	DeserializeLedgerParameters(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl ClientError {
+	/// The node's answer is final: retrying cannot change it.
+	pub fn is_definitive(&self) -> bool {
+		matches!(self, Self::StateKeyMissing(_) | Self::InvalidStateKey(..))
+	}
 }

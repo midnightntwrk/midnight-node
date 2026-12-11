@@ -118,7 +118,7 @@ pub fn get_root(state: &[u8], network_id: Option<&str>) -> Result<Vec<u8>, GetRo
 }
 
 #[cfg(feature = "std")]
-fn alloc_with_initial_state<S: SignatureKind<D>, D: DB>(initial_state: &[u8]) -> Vec<u8>
+pub(crate) fn alloc_with_initial_state<S: SignatureKind<D>, D: DB>(initial_state: &[u8]) -> Vec<u8>
 where
 	Transaction<S, ProofMarker, PureGeneratorPedersen, D>: Tagged,
 {
@@ -235,6 +235,18 @@ mod tests {
 	#[test]
 	fn get_root_reproduces_the_genesis_state_key() {
 		let state_key = get_root(UNDEPLOYED_GENESIS, Some("undeployed")).expect("get_root failed");
+		assert_eq!(hex::encode(state_key), UNDEPLOYED_GENESIS_STATE_KEY);
+	}
+
+	#[test]
+	fn helpers_block_end_state_key_reproduces_the_genesis_state_key() {
+		use crate::ledger_9::ledger_storage_local::DefaultDB;
+
+		let state: crate::ledger_9::mn_ledger_local::structure::LedgerState<DefaultDB> =
+			crate::ledger_9::midnight_serialize_local::tagged_deserialize(UNDEPLOYED_GENESIS)
+				.expect("genesis state deserializes");
+		let state_key = crate::ledger_9::helpers_local::block_end_state_key(&state)
+			.expect("block_end_state_key failed");
 		assert_eq!(hex::encode(state_key), UNDEPLOYED_GENESIS_STATE_KEY);
 	}
 }

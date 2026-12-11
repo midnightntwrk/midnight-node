@@ -7,7 +7,7 @@ use jsonrpsee::{
 	proc_macros::rpc,
 	types::{ErrorObject, ErrorObjectOwned},
 };
-use sidechain_domain::{McEpochNumber, StakePoolPublicKey};
+use sidechain_domain::McEpochNumber;
 use sp_session_validator_management_query::SessionValidatorManagementQueryApi;
 use sp_session_validator_management_query::types::*;
 use std::sync::Arc;
@@ -17,17 +17,6 @@ pub trait SessionValidatorManagementRpcApi {
 	/// Returns the committee for given sidechain epoch. The order of the list represents the order of slot allocation.
 	#[method(name = "getEpochCommittee")]
 	fn get_epoch_committee(&self, epoch_number: u64) -> RpcResult<GetCommitteeResponse>;
-
-	///
-	/// returns: Last active and valid registration followed by all newer invalid registrations for mc_epoch_number and mc_public_key.
-	/// Regardless of `mc_epoch_number` value, it always uses validation api from the latest sidechain block.
-	///
-	#[method(name = "getRegistrations")]
-	async fn get_registrations(
-		&self,
-		mc_epoch_number: McEpochNumber,
-		#[argument(rename = "mc_public_key")] stake_pool_public_key: StakePoolPublicKey,
-	) -> RpcResult<Vec<CandidateRegistrationEntry>>;
 
 	/// Regardless of `epoch_number` value, all the candidates data validation is done based on the validation api from the latest sidechain block.
 	#[method(name = "getAriadneParameters")]
@@ -50,17 +39,6 @@ where
 {
 	fn get_epoch_committee(&self, epoch_number: u64) -> RpcResult<GetCommitteeResponse> {
 		self.query_api.get_epoch_committee(epoch_number).map_err(error_object_from_str)
-	}
-
-	async fn get_registrations(
-		&self,
-		mc_epoch_number: McEpochNumber,
-		stake_pool_public_key: StakePoolPublicKey,
-	) -> RpcResult<Vec<CandidateRegistrationEntry>> {
-		self.query_api
-			.get_registrations(mc_epoch_number, stake_pool_public_key)
-			.await
-			.map_err(error_object_from_str)
 	}
 
 	async fn get_ariadne_parameters(

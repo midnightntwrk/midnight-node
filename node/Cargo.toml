@@ -87,7 +87,10 @@ substrate-frame-rpc-system.workspace = true
 
 # These dependencies are used for runtime benchmarking
 frame-benchmarking = {workspace = true, optional = true}
-frame-benchmarking-cli = {workspace = true, default-features = true }
+frame-benchmarking-cli = { workspace = true, default-features = true, optional = true }
+# Not used in code. `frame-benchmarking-cli` pulls it in transitively, and its `try-runtime`
+# feature must be on whenever `pallet-session`'s is, or it fails to compile. Enabled together
+# with `frame-benchmarking-cli` by `runtime-benchmarks`.
 pallet-staking = { workspace = true, features = ["std"], optional = true }
 
 # Local Dependencies
@@ -123,7 +126,7 @@ authority-selection-inherents.workspace = true
 sp-crypto-hashing.workspace = true
 sp-sidechain.workspace = true
 sp-session-validator-management.workspace = true
-partner-chains-db-sync-data-sources = { workspace = true, features = ["block-source", "candidate-source", "mc-hash", "sidechain-rpc", "bridge"] }
+partner-chains-db-sync-data-sources = { workspace = true, features = ["block-source", "mc-hash", "sidechain-rpc", "bridge"] }
 partner-chains-mock-data-sources = { workspace = true, features = ["block-source", "candidate-source", "mc-hash", "sidechain-rpc", "bridge"] }
 pallet-session-validator-management-rpc.workspace = true
 pallet-sidechain-rpc.workspace = true
@@ -161,8 +164,6 @@ tokio.workspace = true
 rustls.workspace = true
 blake2b_simd = "1.0"
 
-# FilteringTransactionPool feature dependency
-sp-transaction-pool.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Linux binaries use jemalloc as the global allocator, as polkadot does.
@@ -172,6 +173,7 @@ landlock.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+libc = "0.2"
 yamux = "0.13"
 tokio-util = { version = "0.7", features = ["compat"] }
 # Enable the `std`-gated `testing` module (MemoryKeystore) for unit tests.
@@ -189,13 +191,15 @@ default = []
 runtime-benchmarks = [
     "midnight-node-runtime/runtime-benchmarks",
     "frame-benchmarking/runtime-benchmarks",
+    "dep:frame-benchmarking-cli",
+    "dep:pallet-staking",
     "frame-benchmarking-cli/runtime-benchmarks",
 ]
 # Enable features that allow the runtime to be tried and debugged. Name might be subject to change
 # in the near future.
 try-runtime = [
     "midnight-node-runtime/try-runtime",
-    "pallet-staking/try-runtime",
+    "pallet-staking?/try-runtime",
     "frame-try-runtime",
     "tempfile",
 ]
@@ -203,3 +207,12 @@ experimental = []
 # Builds jemalloc with heap profiling support (Linux only). Profiling stays off until enabled
 # at run time through `MALLOC_CONF`; see docs/operations/heap-profiling.md.
 jemalloc-profiling = ["tikv-jemallocator/profiling"]
+
+[package.metadata.cargo-shear]
+ignored = ["pallet-staking"]
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false

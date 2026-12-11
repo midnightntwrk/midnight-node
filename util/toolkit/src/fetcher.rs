@@ -61,19 +61,19 @@ const MAX_TIP_CHASE_ROUNDS: usize = 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
-	#[error("subxt error while fetching")]
+	#[error("subxt error while fetching: {0}")]
 	SubxtError(#[from] subxt::Error),
-	#[error("subxt rpc error while fetching")]
+	#[error("subxt rpc error while fetching: {0}")]
 	SubxtRpcError(#[from] rpcs::Error),
-	#[error("error creating client")]
+	#[error("error creating client: {0}")]
 	NodeClientError(#[from] ClientError),
 	#[error("block hash missing for block number {0}")]
 	BlockHashMissing(u64),
 	#[error("block missing {0}")]
 	BlockMissing(u64),
-	#[error("fetch task error")]
+	#[error("fetch task error: {0}")]
 	FetchTaskError(#[from] FetchTaskError),
-	#[error("compute task error")]
+	#[error("compute task error: {0}")]
 	ComputeTaskError(#[from] ComputeError),
 	#[error("worker thread panicked")]
 	WorkerPanic(String),
@@ -356,6 +356,9 @@ pub async fn fetch_from_rpc(
 							)
 							.await;
 						result.map_err(|e| {
+							if e.is_definitive() {
+								return backoff::Error::permanent(FetchError::from(e));
+							}
 							*guard = None;
 							backoff::Error::transient(FetchError::from(e))
 						})

@@ -209,6 +209,23 @@ lazy_static! {
 			.build();
 }
 
+/// Empties the transaction validation caches, and drops what they held.
+///
+/// A cached `VerifiedTransaction` holds the ledger storage arena, so the ledger database cannot
+/// close while it is cached.
+#[cfg(feature = "std")]
+pub fn clear_tx_validation_caches() {
+	use moka::sync::ConcurrentCacheExt;
+	for (key, _) in STRICT_TX_VALIDATION_CACHE.iter() {
+		STRICT_TX_VALIDATION_CACHE.invalidate(&key);
+	}
+	for (key, _) in SOFT_TX_VALIDATION_CACHE.iter() {
+		SOFT_TX_VALIDATION_CACHE.invalidate(&key);
+	}
+	STRICT_TX_VALIDATION_CACHE.sync();
+	SOFT_TX_VALIDATION_CACHE.sync();
+}
+
 #[cfg(feature = "std")]
 pub struct Bridge<S: SignatureKind<D>, D: DB> {
 	_phantom: core::marker::PhantomData<(S, D)>,
@@ -1206,8 +1223,7 @@ where
 		block_context: &BlockContext,
 		max_weight: u64,
 	) -> Result<GasCost, LedgerApiError> {
-		// Caller-controlled bytes, via `state_call` and the mempool's filtering pool: bound them
-		// before either arm deserializes.
+		// Caller-controlled bytes, via `state_call`: bound them before either arm deserializes.
 		let ledger = Self::get_ledger(&api::new(), state_key)?;
 		ensure_within_tx_byte_limit(ledger.state.parameters.limits.transaction_byte_limit, tx)?;
 
@@ -1410,7 +1426,12 @@ where
 		};
 
 		// Cache in strict cache (soft cache is managed by do_validate_transaction)
-		STRICT_TX_VALIDATION_CACHE.insert(strict_key, Arc::new(verified_tx.clone()));
+		let closed = crate::TX_VALIDATION_CACHES_CLOSED
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if !*closed {
+			STRICT_TX_VALIDATION_CACHE.insert(strict_key, Arc::new(verified_tx.clone()));
+		}
 
 		Ok(verified_tx)
 	}

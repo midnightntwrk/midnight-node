@@ -6,4 +6,7 @@
 	url = https://github.com/midnightntwrk/midnight-reserve-contracts
 [submodule "compact"]
 	path = compact
-	url = https://github.com/LFDT-Minokawa/compact.git
+	url = https://github.com/gilescope/compact.git
+[submodule "compact-js"]
+	path = compact-js
+	url = https://github.com/midnightntwrk/compact-js
