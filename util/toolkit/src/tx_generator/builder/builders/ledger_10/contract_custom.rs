@@ -289,7 +289,7 @@ where
 		.map_or(GUARANTEED_SEGMENT, |effect| effect.segment)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Imbalance {
 	Shortfall(u128),
 	Surplus(u128),
@@ -310,7 +310,7 @@ fn shielded_imbalances<C: BuilderContext<DefaultDB>>(
 	for input in inputs {
 		add_shielded_token_value(&mut covered, input.token_type(), input.value())?;
 	}
-	// Mints only cover outputs in their own segment.
+	// Mirrors the ledger's balance check, which nets contract effects per segment.
 	for effect in effects.iter().filter(|e| e.segment == segment) {
 		for entry in effect.effects.shielded_mints.iter() {
 			let (domain_sep, value) = &*entry;
@@ -319,6 +319,17 @@ fn shielded_imbalances<C: BuilderContext<DefaultDB>>(
 				effect.address.custom_shielded_token_type(**domain_sep),
 				u128::from(**value),
 			)?;
+		}
+		// Keyed by `TokenType`, so a contract's balance can also take and release shielded tokens.
+		for (totals, flows) in [
+			(&mut owed, &effect.effects.unshielded_inputs),
+			(&mut covered, &effect.effects.unshielded_outputs),
+		] {
+			for (token_type, value) in flows.clone() {
+				if let TokenType::Shielded(token_type) = token_type {
+					add_shielded_token_value(totals, token_type, value)?;
+				}
+			}
 		}
 	}
 
@@ -677,12 +688,7 @@ impl<C: BuilderContext<DefaultDB>> BuildTxs for CustomContractBuilder<C> {
 		let balancing_segments: BTreeSet<u16> = offers
 			.keys()
 			.copied()
-			.chain(
-				effects
-					.iter()
-					.filter(|effect| !effect.effects.shielded_mints.is_empty())
-					.map(|effect| effect.segment),
-			)
+			.chain(effects.iter().map(|effect| effect.segment))
 			.collect();
 
 		// Coins picked for one segment must not be picked again for another.
@@ -824,5 +830,49 @@ impl<D: DB + Clone, C: BuilderContext<D>> BuildOutput<D, C> for SegmentedFunding
 			)
 			.expect("failed to construct funding change output")
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::ledger_helpers_local::LedgerContext;
+	use super::*;
+
+	const ADDRESS: ContractAddress = ContractAddress(HashOutput([1; 32]));
+	const DOMAIN_SEP: HashOutput = HashOutput([2; 32]);
+
+	fn imbalances(minted: u64, taken: u128, released: u128) -> Vec<Imbalance> {
+		let token_type = TokenType::Shielded(ADDRESS.custom_shielded_token_type(DOMAIN_SEP));
+		let mut effects = ContractEffects::<DefaultDB>::default();
+		effects.shielded_mints = effects.shielded_mints.insert(DOMAIN_SEP, minted);
+		effects.unshielded_inputs = effects.unshielded_inputs.insert(token_type, taken);
+		effects.unshielded_outputs = effects.unshielded_outputs.insert(token_type, released);
+		let effects = [SegmentedEffects { segment: GUARANTEED_SEGMENT, address: ADDRESS, effects }];
+
+		shielded_imbalances::<LedgerContext<DefaultDB>>(GUARANTEED_SEGMENT, &[], &[], &effects)
+			.unwrap()
+			.into_iter()
+			.map(|(_, imbalance)| imbalance)
+			.collect()
+	}
+
+	#[test]
+	fn mint_taken_by_the_contract_is_balanced() {
+		assert_eq!(imbalances(1000, 1000, 0), []);
+	}
+
+	#[test]
+	fn unclaimed_mint_is_a_surplus() {
+		assert_eq!(imbalances(1000, 0, 0), [Imbalance::Surplus(1000)]);
+	}
+
+	#[test]
+	fn value_taken_by_the_contract_is_a_shortfall() {
+		assert_eq!(imbalances(0, 1000, 0), [Imbalance::Shortfall(1000)]);
+	}
+
+	#[test]
+	fn value_released_by_the_contract_is_a_surplus() {
+		assert_eq!(imbalances(0, 0, 1000), [Imbalance::Surplus(1000)]);
 	}
 }
