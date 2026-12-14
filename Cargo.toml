@@ -122,7 +122,7 @@ zswap-ledger-9 = { version = "=9.0.1", package = "midnight-zswap" }
 coin-structure-ledger-9 = { version = "=3.0.1", package = "midnight-coin-structure" }
 # 3.1.0: ledger 10 reads ledger 9 verifier keys through `midnight-transient-crypto ^3.1.0`, and
 # the two must be one instance.
-transient-crypto-ledger-9 = { version = "=3.1.0", package = "midnight-transient-crypto" }
+transient-crypto-ledger-9 = { version = "=3.1.1", package = "midnight-transient-crypto" }
 
 # Ledger 10 (compatible with layout-v2; midnight-ledger-v10 crate)
 # Release candidates are not on crates.io: every entry below resolves through the
