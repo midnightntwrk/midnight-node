@@ -121,7 +121,7 @@ transient-crypto-ledger-9 = { version = "=3.1.1", package = "midnight-transient-
 v8-to-v9-state-translation = { git = "https://github.com/midnightntwrk/midnight-ledger", tag = "state-translation-v8-v9-node-2.1.101" }
 
 # Storage core v2 layout
-midnight-storage-core = { version = "1.2.3", features = ["layout-v2", "gc-v1"] }
+midnight-storage-core = { version = "1.2.5", features = ["layout-v2", "gc-v1"] }
 
 # res can't currently dep on mn-ledger without it bringing in non-std deps (which annoys the runtime).
 midnight-serialize = { version = "=1.2.1", package = "midnight-serialize" }
@@ -469,16 +469,6 @@ zeroize = { opt-level = 3 }
 [patch.crates-io]
 yamux = { git = "https://github.com/midnightntwrk/rust-yamux", branch = "yamux-v0.12.2" }
 parity-db = { git = "https://github.com/midnightntwrk/parity-db.git", branch = "master" }
-# Ledger crates not on crates.io yet, each pinned to its per-crate `isolate` tag (path deps
-# rewritten to version deps; a workspace tag is mutable and drags the whole checkout along).
-# Everything else in the ledger family stays on crates.io and unifies onto these through its
-# caret requirements. `midnight-transient-crypto` is patched once per major: the 3.x entry
-# serves ledger 9, the renamed `-v2` entry serves ledger 8. `midnight-storage-core` is shared
-# by both (one arena).
-# Drop each entry once its version is published.
-midnight-storage-core        = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "storage-core-1.2.4-rc.0" }
-midnight-transient-crypto    = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "transient-crypto-3.1.1-rc.0" }
-midnight-transient-crypto-v2 = { git = "https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git", tag = "transient-crypto-2.2.1-rc.0", package = "midnight-transient-crypto" }
 
 [workspace.metadata.cargo-shear]
 ignored = []
