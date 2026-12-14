@@ -12,4 +12,4 @@ or `on_finalize` instead.
 - Federated authority: `reset_members` ignores duplicated members, like `create_inherent`,
   and is required whenever the inherent data holds a valid observation.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2604
