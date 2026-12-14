@@ -109,7 +109,7 @@ jobs:
 
       - name: Install Cosign
         if: ${{ !inputs.skip-attestation }}
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Install Syft
         id: syft
@@ -118,7 +118,7 @@ jobs:
       - name: Install Grype
         if: ${{ !inputs.skip-scan }}
         id: grype
-        uses: anchore/scan-action/download-grype@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
 
       - name: Add Syft to PATH
         run: |
