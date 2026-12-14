@@ -1,7 +1,9 @@
 # Runbook: AURA → BABE Consensus Migration
 
 Live migration of a running Midnight network from AURA to BABE block
-production. GRANDPA finality and BEEFY are unaffected.
+production. GRANDPA finality is unaffected. The same runtime upgrade disables
+BEEFY until governance re-enables it with `set_new_genesis` (see
+`runtime/src/migrations.rs`, module `beefy_genesis`).
 
 **Roles.** _Network operator_ — coordinates the phases, drives governance
 motions and runtime upgrades. _Validator operators_ — upgrade binaries,
@@ -219,6 +221,9 @@ From it on, runtime rejects any block from a non-upgraded author.
       AURA keys after the third rotation, or a missing member, mean the
       committee did not rotate onto the registered keys — do not schedule
       the flip.
+- [ ] Immediately before the Phase 3 motion: `babe.nextAuthorities()`
+      equals the registered BABE keys of the incoming committee. The flip
+      seeds BABE epoch 0 from this set, not from `babe.authorities()`.
 
 ---
 
@@ -243,8 +248,11 @@ it reaches with BABE authorities populated.
 - [ ] `MotionDispatched.motion_result` is success **and**
       `consensusEngine.engineState()` returns `ScheduledFlip` (the pallet
       emits no events — always re-read the state).
-- [ ] `babe.authorities()` is non-empty (otherwise the flip is postponed
+- [ ] `babe.nextAuthorities()` is non-empty (otherwise the flip is postponed
       epoch after epoch — see troubleshooting).
+- [ ] After every postponed flip (`Scheduled flip at last slot … postponed`
+      in the `consensus-engine` log), re-check `babe.nextAuthorities()`
+      against the registered BABE keys of the incoming committee.
 
 ---
 
