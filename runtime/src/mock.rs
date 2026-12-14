@@ -374,7 +374,8 @@ fn initialize_block_at(slot: u64) {
 pub fn finalize_block() {
 	if System::block_number() > 0 {
 		Session::on_finalize(System::block_number());
-		SessionCommitteeManagement::on_finalize(System::block_number());
+		// Not `SessionCommitteeManagement::on_finalize`: it asserts that the committee
+		// inherent ran, and these tests dispatch that inherent only in the blocks they choose.
 		Grandpa::on_finalize(System::block_number());
 		Babe::on_finalize(System::block_number());
 		Aura::on_finalize(System::block_number());

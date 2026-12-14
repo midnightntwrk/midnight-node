@@ -49,8 +49,9 @@ mod benchmarks {
 		#[extrinsic_call]
 		_(RawOrigin::Root, num_permissioned, num_registered);
 
-		// Verify the storage was updated
-		let (stored_permissioned, stored_registered) = pallet::DParameterStorage::<T>::get();
+		// Verify the update was queued for the end of the block
+		let (stored_permissioned, stored_registered) =
+			pallet::PendingDParameter::<T>::get().expect("update_d_parameter queues the value");
 		assert_eq!(stored_permissioned, num_permissioned);
 		assert_eq!(stored_registered, num_registered);
 

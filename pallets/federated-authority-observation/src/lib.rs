@@ -262,6 +262,7 @@ pub mod pallet {
 					target: "federated-authority-observation",
 					"Council has duplicated members"
 				);
+				return early_return();
 			}
 
 			if council_mainchain_members.is_empty() {
@@ -286,6 +287,7 @@ pub mod pallet {
 					target: "federated-authority-observation",
 					"Technical Committee has duplicated members"
 				);
+				return early_return();
 			}
 
 			if technical_committee_mainchain_members.is_empty() {
@@ -501,6 +503,15 @@ pub mod pallet {
 
 		fn is_inherent(call: &Self::Call) -> bool {
 			matches!(call, Call::reset_members { .. })
+		}
+
+		/// Required whenever an honest author would include it: the inherent data holds a
+		/// valid observation. Depends on the inherent data only, so the verifier, which runs
+		/// this on the parent state, reaches the same answer as the author.
+		fn is_inherent_required(
+			data: &sp_inherents::InherentData,
+		) -> Result<Option<Self::Error>, Self::Error> {
+			Ok(Self::create_inherent(data).map(|_| InherentError::InherentRequired))
 		}
 
 		fn check_inherent(

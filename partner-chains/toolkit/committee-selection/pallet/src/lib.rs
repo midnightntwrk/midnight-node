@@ -255,6 +255,16 @@ pub mod pallet {
 				Weight::zero()
 			}
 		}
+
+		// Replaces `is_inherent_required`, which runs on the parent state: a rotation in
+		// this block's `on_initialize` takes [`NextCommittee`], so only here does the check
+		// see the state the author built the inherent on.
+		fn on_finalize(_n: BlockNumberFor<T>) {
+			assert!(
+				NextCommittee::<T>::exists(),
+				"The committee inherent must store the next committee in every block that lacks one"
+			);
+		}
 	}
 
 	#[pallet::inherent]
@@ -263,81 +273,74 @@ pub mod pallet {
 		type Error = InherentError;
 		const INHERENT_IDENTIFIER: InherentIdentifier = INHERENT_IDENTIFIER;
 
-		/// Responsible for calling [Call::set] on each block by the block author, if the validator list changed
+		/// Stores the next committee in every block that lacks one: [Call::set] with the
+		/// committee selected from the inherent data, or [Call::keep_committee] when selection
+		/// is impossible.
 		fn create_inherent(data: &InherentData) -> Option<Self::Call> {
 			if NextCommittee::<T>::exists() {
-				None
-			} else {
-				let for_epoch_number = QueuedCommittee::<T>::get().epoch + One::one();
-				let (authority_selection_inputs, selection_inputs_hash) =
-					Self::inherent_data_to_authority_selection_inputs(data);
-				if let Some(validators) =
-					Self::select_non_empty_authorities(authority_selection_inputs, for_epoch_number)
-				{
+				return None;
+			}
+			let for_epoch_number = QueuedCommittee::<T>::get().epoch + One::one();
+			let (authority_selection_inputs, selection_inputs_hash) =
+				Self::inherent_data_to_authority_selection_inputs(data);
+			match Self::select_non_empty_authorities(authority_selection_inputs, for_epoch_number) {
+				Some(validators) => {
 					Some(Call::set { validators, for_epoch_number, selection_inputs_hash })
-				} else {
-					let queued_committee = QueuedCommittee::<T>::get();
-					let queued_committee_epoch = queued_committee.epoch;
+				},
+				None => {
 					warn!(
-						"Committee for epoch {for_epoch_number} is the same as for epoch {queued_committee_epoch}"
+						"No committee can be selected for epoch {for_epoch_number}; keeping the queued committee"
 					);
-					let validators = queued_committee.committee;
-					Some(Call::set { validators, for_epoch_number, selection_inputs_hash })
-				}
+					Some(Call::keep_committee { for_epoch_number, selection_inputs_hash })
+				},
 			}
 		}
 
-		// TODO make this call run by every full node, so it can be relied upon for ensuring that the block is correct
+		/// Checks the call against the inherent data only.
+		///
+		/// The verifier runs this on the parent state, before the block's `on_initialize`,
+		/// while the author built the call after it, so anything that depends on chain state
+		/// is checked by the dispatch instead: the epoch, that no next committee is stored
+		/// yet, and which committee [Call::keep_committee] keeps.
 		fn check_inherent(call: &Self::Call, data: &InherentData) -> Result<(), Self::Error> {
-			let (validators_param, for_epoch_number_param, call_selection_inputs_hash) = match call
-			{
-				Call::set { validators, for_epoch_number, selection_inputs_hash } => {
-					(validators, for_epoch_number, selection_inputs_hash)
-				},
-				_ => return Ok(()),
-			};
-
 			let (authority_selection_inputs, computed_selection_inputs_hash) =
 				Self::inherent_data_to_authority_selection_inputs(data);
-			let validators = Self::select_non_empty_authorities(
-				authority_selection_inputs,
-				*for_epoch_number_param,
-			)
-			.unwrap_or_else(|| {
-				// Proposed block should keep the same committee if calculation of new one was impossible.
-				// This is code is executed before the committee rotation, so the NextCommittee should be used.
-				let committee_info = NextCommittee::<T>::get()
-					// Needed only for verification of the block no 1, before any `set` call is executed.
-					.unwrap_or_else(QueuedCommittee::<T>::get);
-				committee_info.committee
-			});
-
-			if *validators_param != validators {
-				if *call_selection_inputs_hash == computed_selection_inputs_hash {
-					return Err(InherentError::InvalidValidatorsMatchingHash(
-						computed_selection_inputs_hash,
-					));
-				} else {
-					return Err(InherentError::InvalidValidatorsHashMismatch(
-						computed_selection_inputs_hash,
-						call_selection_inputs_hash.clone(),
-					));
-				}
+			match call {
+				Call::set { validators, for_epoch_number, selection_inputs_hash } => {
+					let selected = Self::select_non_empty_authorities(
+						authority_selection_inputs,
+						*for_epoch_number,
+					);
+					if selected.as_ref() == Some(validators) {
+						Ok(())
+					} else if *selection_inputs_hash == computed_selection_inputs_hash {
+						Err(InherentError::InvalidValidatorsMatchingHash(
+							computed_selection_inputs_hash,
+						))
+					} else {
+						Err(InherentError::InvalidValidatorsHashMismatch(
+							computed_selection_inputs_hash,
+							selection_inputs_hash.clone(),
+						))
+					}
+				},
+				Call::keep_committee { for_epoch_number, .. } => {
+					match Self::select_non_empty_authorities(
+						authority_selection_inputs,
+						*for_epoch_number,
+					) {
+						None => Ok(()),
+						Some(_) => {
+							Err(InherentError::CommitteeSelectable(computed_selection_inputs_hash))
+						},
+					}
+				},
+				_ => Ok(()),
 			}
-
-			Ok(())
 		}
 
 		fn is_inherent(call: &Self::Call) -> bool {
-			matches!(call, Call::set { .. })
-		}
-
-		fn is_inherent_required(_: &InherentData) -> Result<Option<Self::Error>, Self::Error> {
-			if !NextCommittee::<T>::exists() {
-				Ok(Some(InherentError::CommitteeNeedsToBeStoredOneEpochInAdvance)) // change error
-			} else {
-				Ok(None)
-			}
+			matches!(call, Call::set { .. } | Call::keep_committee { .. })
 		}
 	}
 
@@ -360,21 +363,27 @@ pub mod pallet {
 			selection_inputs_hash: SizedByteString<32>,
 		) -> DispatchResult {
 			ensure_none(origin)?;
-			let expected_epoch_number = QueuedCommittee::<T>::get().epoch + One::one();
-			ensure!(for_epoch_number == expected_epoch_number, Error::<T>::InvalidEpoch);
-			ensure!(!NextCommittee::<T>::exists(), Error::<T>::NextCommitteeAlreadySet);
-			// GRANDPA does not accept an empty authority set.
-			ensure!(!validators.is_empty(), Error::<T>::EmptyCommittee);
-			let len = validators.len();
-			info!(
-				"💼 Storing committee of size {len} for epoch {for_epoch_number}, input data hash: {}",
-				selection_inputs_hash.to_hex_string()
-			);
-			NextCommittee::<T>::put(CommitteeInfo {
-				epoch: for_epoch_number,
-				committee: validators,
-			});
-			Ok(())
+			Self::store_next_committee(validators, for_epoch_number, selection_inputs_hash)
+		}
+
+		/// Stores the queued committee as the next committee, for an epoch in which no
+		/// committee can be selected from the inherent data.
+		///
+		/// The kept committee is read here, during block execution, so the author and every
+		/// verifier take it from the same state.
+		#[pallet::call_index(2)]
+		#[pallet::weight((
+		T::WeightInfo::set(T::MaxValidators::get()),
+		DispatchClass::Mandatory
+		))]
+		pub fn keep_committee(
+			origin: OriginFor<T>,
+			for_epoch_number: T::ScEpochNumber,
+			selection_inputs_hash: SizedByteString<32>,
+		) -> DispatchResult {
+			ensure_none(origin)?;
+			let validators = QueuedCommittee::<T>::get().committee;
+			Self::store_next_committee(validators, for_epoch_number, selection_inputs_hash)
 		}
 
 		/// Changes the main chain scripts used for committee rotation.
@@ -400,6 +409,28 @@ pub mod pallet {
 	}
 
 	impl<T: Config> Pallet<T> {
+		fn store_next_committee(
+			validators: BoundedVec<T::CommitteeMember, T::MaxValidators>,
+			for_epoch_number: T::ScEpochNumber,
+			selection_inputs_hash: SizedByteString<32>,
+		) -> DispatchResult {
+			let expected_epoch_number = QueuedCommittee::<T>::get().epoch + One::one();
+			ensure!(for_epoch_number == expected_epoch_number, Error::<T>::InvalidEpoch);
+			ensure!(!NextCommittee::<T>::exists(), Error::<T>::NextCommitteeAlreadySet);
+			// GRANDPA does not accept an empty authority set.
+			ensure!(!validators.is_empty(), Error::<T>::EmptyCommittee);
+			let len = validators.len();
+			info!(
+				"💼 Storing committee of size {len} for epoch {for_epoch_number}, input data hash: {}",
+				selection_inputs_hash.to_hex_string()
+			);
+			NextCommittee::<T>::put(CommitteeInfo {
+				epoch: for_epoch_number,
+				committee: validators,
+			});
+			Ok(())
+		}
+
 		/// Returns epoch number for which next committee hasn't been set yet.
 		pub fn get_next_unset_epoch_number() -> T::ScEpochNumber {
 			NextCommittee::<T>::get()

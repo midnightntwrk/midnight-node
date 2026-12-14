@@ -47,6 +47,12 @@ pub enum InherentError {
 	)]
 	/// The validators and input data hash in the block do not match the calculated values.
 	InvalidValidatorsHashMismatch(SizedByteString<32>, SizedByteString<32>),
+	#[cfg_attr(
+		feature = "std",
+		error("The block keeps the queued committee, but a committee can be selected from the inherent data. Input data hash: {}", .0.to_hex_string())
+	)]
+	/// The block keeps the queued committee, but a committee can be selected from the inherent data.
+	CommitteeSelectable(SizedByteString<32>),
 }
 
 impl IsFatalError for InherentError {

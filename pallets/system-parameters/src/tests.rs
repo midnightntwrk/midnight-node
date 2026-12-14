@@ -18,7 +18,7 @@ use crate::{
 	mock::*,
 	pallet::{DEFAULT_TERMS_AND_CONDITIONS_HASH_BYTES, DEFAULT_TERMS_AND_CONDITIONS_URL},
 };
-use frame_support::{assert_noop, assert_ok};
+use frame_support::{assert_noop, assert_ok, traits::Hooks};
 use sidechain_domain::DParameter;
 use sp_core::H256;
 
@@ -91,6 +91,7 @@ fn update_d_parameter_works_with_root() {
 			num_permissioned,
 			num_registered
 		));
+		end_block();
 
 		let stored = SystemParameters::get_d_parameter();
 		assert_eq!(stored.num_permissioned_candidates, num_permissioned);
@@ -266,6 +267,7 @@ fn can_update_d_parameter_multiple_times() {
 	new_test_ext().execute_with(|| {
 		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 5, 3));
 		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 10, 8));
+		end_block();
 
 		let stored = SystemParameters::get_d_parameter();
 		assert_eq!(stored.num_permissioned_candidates, 10);
@@ -295,6 +297,7 @@ fn get_terms_and_conditions_helper_works() {
 fn get_d_parameter_helper_works() {
 	new_test_ext().execute_with(|| {
 		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 7, 4));
+		end_block();
 
 		let stored = SystemParameters::get_d_parameter();
 		assert_eq!(stored.num_permissioned_candidates, 7);
@@ -326,5 +329,32 @@ fn genesis_succeeds_with_terms_and_conditions_without_d_parameter() {
 		let stored = SystemParameters::terms_and_conditions().expect("Should have terms");
 		assert_eq!(stored.hash, hash);
 		assert_eq!(stored.url.to_vec(), url.as_bytes().to_vec());
+	});
+}
+
+fn end_block() {
+	SystemParameters::on_finalize(System::block_number());
+}
+
+#[test]
+fn d_parameter_update_takes_effect_at_end_of_block() {
+	new_test_ext().execute_with(|| {
+		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 5, 3));
+		end_block();
+
+		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 9, 1));
+		let unchanged = SystemParameters::get_d_parameter();
+		assert_eq!(
+			(unchanged.num_permissioned_candidates, unchanged.num_registered_candidates),
+			(5, 3)
+		);
+
+		end_block();
+		let updated = SystemParameters::get_d_parameter();
+		assert_eq!(
+			(updated.num_permissioned_candidates, updated.num_registered_candidates),
+			(9, 1)
+		);
+		assert!(crate::PendingDParameter::<Test>::get().is_none());
 	});
 }

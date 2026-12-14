@@ -68,11 +68,11 @@ mod inherent_tests {
 			let (inherent_data, _) = create_inherent_data(&[]);
 			let call =
 				<SessionCommitteeManagement as ProvideInherent>::create_inherent(&inherent_data)
-					.expect("create_inherent should fall back to the queued committee");
-			let pallet::Call::set { validators, .. } = &call else {
-				panic!("expected a set call, got {call:?}");
-			};
-			assert_eq!(*validators, queued_committee);
+					.expect("create_inherent should keep the queued committee");
+			assert!(
+				matches!(call, pallet::Call::keep_committee { .. }),
+				"expected a keep_committee call, got {call:?}"
+			);
 			assert_ok!(<SessionCommitteeManagement as ProvideInherent>::check_inherent(
 				&call,
 				&inherent_data
@@ -137,55 +137,108 @@ mod inherent_tests {
 	}
 
 	#[test]
-	fn check_inherent_uses_next_committee_if_cannot_calculate_from_data() {
-		// This is for the case NextCommittee was set already and committee cannot be selected from inherent data.
-		// Block proposer has just rotated NextCommittee to CurrentCommittee and call is to "set" the NextCommittee.
-		// Because committee could not be selected from the inherent data, it proposed its CurrentCommittee (after rotation).
-		// From block verifier's perspective, it should be its NextCommittee, because it will rotate committee after checking inherents.
+	fn check_inherent_rejects_set_when_no_committee_can_be_selected() {
+		// Whatever the chain state, `set` claims a selected committee, so inherent data
+		// from which none can be selected rejects it.
 		new_test_ext().execute_with(|| {
-			// Make sure that the CurrentCommittee is different to the NextCommittee.
-			pallet::CurrentCommittee::<Test>::put(CommitteeInfo {
-				committee: ids_and_keys_fn(&[CHARLIE, DAVE]),
-				epoch: 42,
-			});
 			pallet::NextCommittee::<Test>::put(CommitteeInfo {
 				committee: ids_and_keys_fn(&[ALICE, BOB]),
 				epoch: 43,
 			});
-			let (inherent_data_from_which_committee_cannot_be_selected, selection_inputs_hash) =
-				create_inherent_data(&[]);
-			let set_call = pallet::Call::set {
+			let (inherent_data, selection_inputs_hash) = create_inherent_data(&[]);
+			let call = pallet::Call::set {
 				validators: ids_and_keys_fn(&[ALICE, BOB]),
 				for_epoch_number: 43,
 				selection_inputs_hash,
 			};
-			assert_ok!(<SessionCommitteeManagement as ProvideInherent>::check_inherent(
-				&set_call,
-				&inherent_data_from_which_committee_cannot_be_selected
-			));
+			assert!(
+				<SessionCommitteeManagement as ProvideInherent>::check_inherent(
+					&call,
+					&inherent_data
+				)
+				.is_err()
+			);
 		});
 	}
 
 	#[test]
-	fn check_inherent_uses_current_committee_when_cannot_calculate_from_data_and_next_committee_is_not_set()
-	 {
-		// This case if for `check_inherent` verifying block number 1 when committee cannot be calculated from the inherent data.
-		// It is the only situation when NextCommittee is not set.
+	fn check_inherent_rejects_keep_committee_when_a_committee_can_be_selected() {
+		new_test_ext().execute_with(|| {
+			let (inherent_data, selection_inputs_hash) = create_inherent_data(&[ALICE, BOB]);
+			let call = pallet::Call::keep_committee {
+				for_epoch_number: pallet::QueuedCommittee::<Test>::get().epoch + 1,
+				selection_inputs_hash: selection_inputs_hash.clone(),
+			};
+			assert_eq!(
+				<SessionCommitteeManagement as ProvideInherent>::check_inherent(
+					&call,
+					&inherent_data
+				),
+				Err(InherentError::CommitteeSelectable(selection_inputs_hash))
+			);
+		});
+	}
+
+	#[test]
+	fn keep_committee_stores_the_queued_committee_read_at_dispatch() {
+		// The kept committee comes from the state the call is dispatched on, so it is the
+		// same for the author and every verifier.
 		let genesis_validators = [ALICE, BOB];
 		new_test_ext_with_genesis_initial_authorities(&genesis_validators).execute_with(|| {
-			assert!(pallet::NextCommittee::<Test>::get().is_none());
-			let (inherent_data_from_which_committee_cannot_be_selected, selection_inputs_hash) =
-				create_inherent_data(&[]);
-			let call = pallet::Call::set {
-				validators: ids_and_keys_fn(&genesis_validators),
-				for_epoch_number: 43,
-				selection_inputs_hash,
+			let queued = pallet::QueuedCommittee::<Test>::get();
+			let (_, selection_inputs_hash) = create_inherent_data(&[]);
+			assert_ok!(
+				pallet::Call::<Test>::keep_committee {
+					for_epoch_number: queued.epoch + 1,
+					selection_inputs_hash,
+				}
+				.dispatch_bypass_filter(RuntimeOrigin::none())
+			);
+			let next = pallet::NextCommittee::<Test>::get().expect("next committee stored");
+			assert_eq!(next.epoch, queued.epoch + 1);
+			assert_eq!(next.committee, queued.committee);
+		});
+	}
+
+	#[test]
+	fn keep_committee_rejects_wrong_epoch_and_second_call() {
+		new_test_ext_with_genesis_initial_authorities(&[ALICE, BOB]).execute_with(|| {
+			let epoch = pallet::QueuedCommittee::<Test>::get().epoch;
+			let (_, hash) = create_inherent_data(&[]);
+			let call = |for_epoch_number| pallet::Call::<Test>::keep_committee {
+				for_epoch_number,
+				selection_inputs_hash: hash.clone(),
 			};
-			// Should be Ok, because check_inherent should use CurrentCommittee value.
-			assert_ok!(<SessionCommitteeManagement as ProvideInherent>::check_inherent(
-				&call,
-				&inherent_data_from_which_committee_cannot_be_selected
-			));
+			assert_err!(
+				call(epoch + 2)
+					.dispatch_bypass_filter(RuntimeOrigin::none())
+					.map_err(|e| e.error),
+				DispatchError::from(Error::<Test>::InvalidEpoch)
+			);
+			assert_ok!(call(epoch + 1).dispatch_bypass_filter(RuntimeOrigin::none()));
+			assert_err!(
+				call(epoch + 1)
+					.dispatch_bypass_filter(RuntimeOrigin::none())
+					.map_err(|e| e.error),
+				DispatchError::from(Error::<Test>::NextCommitteeAlreadySet)
+			);
+		});
+	}
+
+	#[test]
+	#[should_panic(expected = "must store the next committee")]
+	fn block_without_next_committee_panics_on_finalize() {
+		new_test_ext().execute_with(|| {
+			assert!(pallet::NextCommittee::<Test>::get().is_none());
+			SessionCommitteeManagement::on_finalize(System::block_number());
+		});
+	}
+
+	#[test]
+	fn block_with_next_committee_finalizes() {
+		new_test_ext().execute_with(|| {
+			set_validators_directly(&[ALICE, BOB], 1).expect("set succeeds");
+			SessionCommitteeManagement::on_finalize(System::block_number());
 		});
 	}
 
