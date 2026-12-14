@@ -48,6 +48,11 @@ use testcontainers::{
 	runners::AsyncRunner,
 };
 
+/// Lets the node under test take ledger-8 transactions off-chain, as steps 3 and 3b of
+/// `hardfork_single_tx` need: it runs a ledger-8 runtime live until step 4. Remove with the
+/// node's switch once that test starts from ledger 9.
+const LEDGER_8_OFFCHAIN_TRANSACTIONS: &str = "MIDNIGHT_LEDGER_8_OFFCHAIN_TRANSACTIONS";
+
 /// Genesis-funded dev wallet the test transacts from.
 const SOURCE_SEED: &str = "0000000000000000000000000000000000000000000000000000000000000001";
 
@@ -176,19 +181,23 @@ async fn start_node(
 	binary: Option<&str>,
 	chainspec: String,
 	tempdir: &Path,
+	ledger_8_offchain_transactions: bool,
 ) -> (NodeUnderTest, String) {
+	let switch = ledger_8_offchain_transactions.then_some((LEDGER_8_OFFCHAIN_TRANSACTIONS, "1"));
 	let Some(binary) = binary else {
 		let (name, tag) = test_image("midnight-node");
-		let container = GenericImage::new(name, tag)
+		let image = GenericImage::new(name, tag)
 			.with_wait_for(WaitFor::message_on_stderr("Running JSON-RPC server"))
 			.with_exposed_port(ContainerPort::Tcp(9944))
 			.with_env_var("CFG_PRESET", "dev")
 			.with_env_var("CHAIN", "/chainspec/chainspec.json")
 			.with_env_var("APPEND_ARGS", RPC_MAX_CONNECTIONS_ARG)
-			.with_copy_to("/chainspec/chainspec.json", chainspec.into_bytes())
-			.start()
-			.await
-			.expect("failed to start midnight-node container");
+			.with_copy_to("/chainspec/chainspec.json", chainspec.into_bytes());
+		let image = match switch {
+			Some((name, value)) => image.with_env_var(name, value),
+			None => image,
+		};
+		let container = image.start().await.expect("failed to start midnight-node container");
 		let port = container.get_host_port_ipv4(9944).await.expect("failed to get node RPC port");
 		return (
 			NodeUnderTest::Container { _container: container },
@@ -206,6 +215,7 @@ async fn start_node(
 	let child = Command::new(node_binary_path(binary))
 		.current_dir(REPO_ROOT)
 		.env("CFG_PRESET", "dev")
+		.envs(switch)
 		.env("CHAIN", &chainspec_path)
 		.env("BASE_PATH", tempdir.join("chain"))
 		.env(
@@ -431,6 +441,105 @@ async fn assert_ledger_state_readable(rpc: &RpcClient, height: u64, label: &str)
 	eprintln!("[hardfork_e2e] ledger state readable at {label} (#{height})");
 }
 
+/// SCALE `Vec<u8>` of four bytes that are not a transaction.
+const NOT_A_TRANSACTION: &str = "0x10deadbeef";
+
+/// `Err(LedgerApiError::HostApiError)`, SCALE-encoded: the host declined the call.
+const HOST_REFUSED: &str = "0x0109";
+
+/// `Err(LedgerApiError::Deserialization(Transaction))`: a ledger parsed the bytes.
+const NOT_DECODABLE: &str = "0x010001";
+
+async fn transaction_call(rpc: &RpcClient, api: &str, height: u64) -> String {
+	let hash = block_hash_at(rpc, height).await;
+	rpc.request("state_call", rpc_params![api, NOT_A_TRANSACTION, &hash])
+		.await
+		.unwrap_or_else(|e| panic!("{api} failed at #{height} ({hash}): {e}"))
+}
+
+/// The old ledger takes no transaction from a caller: such a call at a pre-fork block is
+/// refused by the host, while at a block the new ledger owns it is served.
+///
+/// The block that applied the new code is not probed: there the new runtime rejects bytes
+/// that are not a transaction before any host call, so this cannot tell which ledger would
+/// have parsed them.
+async fn assert_old_ledger_takes_no_transactions(rpc: &RpcClient, applied: u64) {
+	for api in
+		["MidnightRuntimeApi_get_transaction_cost", "MidnightRuntimeApi_get_decoded_transaction"]
+	{
+		let pre_fork = transaction_call(rpc, api, applied - 1).await;
+		assert_eq!(pre_fork, HOST_REFUSED, "{api} ran at the pre-fork block #{}", applied - 1);
+
+		let post_migration = transaction_call(rpc, api, applied + 1).await;
+		assert_eq!(post_migration, NOT_DECODABLE, "{api} was not served at #{}", applied + 1);
+	}
+
+	eprintln!("[hardfork_e2e] old ledger takes no transactions before #{applied}");
+}
+
+/// Apply the node under test's own runtime to the chain at `url`, and return a raw RPC client
+/// with the height of the block that applied the new code, once the block after it is final.
+async fn upgrade_runtime(node_binary: Option<&str>, tempdir: &Path, url: &str) -> (RpcClient, u64) {
+	let wasm_path = tempdir.join("runtime.wasm");
+	std::fs::write(&wasm_path, runtime_wasm(node_binary)).expect("write wasm");
+
+	run_cli(&[
+		"runtime-upgrade",
+		"--wasm-file",
+		wasm_path.to_str().unwrap(),
+		"-c",
+		"//Dave",
+		"-c",
+		"//Eve",
+		"-t",
+		"//Alice",
+		"-t",
+		"//Bob",
+		"--rpc-url",
+		url,
+		"--signer-key",
+		"//Alice",
+	])
+	.await;
+
+	let rpc = RpcClient::from_insecure_url(url).await.expect("failed to open raw RPC client");
+	let pre_fork_spec = {
+		let hash = block_hash_at(&rpc, 1).await;
+		spec_version_at(&rpc, &hash).await
+	};
+	let head = finalized_height(&rpc).await;
+	let applied = find_code_applied_block(&rpc, head, pre_fork_spec).await;
+	eprintln!(
+		"[hardfork_e2e] new runtime code applied at #{applied} \
+		 (pre-fork spec {pre_fork_spec}, finalized head #{head})"
+	);
+	assert!(applied > 1, "expected the code-applying block to be past #1, got #{applied}");
+	assert!(applied < head, "expected the code-applying block to be below the finalized head");
+
+	// `runtime-upgrade` already waits for finality to pass `applied`, but the
+	// assertion below needs `applied + 1` to exist regardless.
+	wait_for_finalized_block(url, applied + 1, Duration::from_secs(60)).await;
+
+	(rpc, applied)
+}
+
+/// A node that has not been told otherwise gives ledger 8 no transaction off-chain, at any
+/// block around the fork, while the upgrade itself (no ledger transaction) goes through.
+#[test_log::test(tokio::test)]
+async fn hardfork_old_ledger_takes_no_transactions() {
+	let (old_name, old_tag) = test_image("midnight-node-fork-from");
+	let chainspec_json = generate_chainspec(&old_name, &old_tag);
+	let tempdir = tempfile::tempdir().expect("failed to create tempdir");
+	let node_binary = std::env::var("NODE_BINARY").ok();
+	let (_node, url) =
+		start_node(node_binary.as_deref(), chainspec_json, tempdir.path(), false).await;
+	wait_for_finalized_block(&url, 1, Duration::from_secs(60)).await;
+
+	let (rpc, applied) = upgrade_runtime(node_binary.as_deref(), tempdir.path(), &url).await;
+	assert_ledger_state_readable(&rpc, applied - 1, "pre-fork").await;
+	assert_old_ledger_takes_no_transactions(&rpc, applied).await;
+}
+
 #[test_log::test(tokio::test)]
 async fn hardfork_single_tx() {
 	// 1. Generate chain-spec from fork-from node
@@ -441,7 +550,8 @@ async fn hardfork_single_tx() {
 
 	// 2. Start new node with fork-from chain-spec
 	let node_binary = std::env::var("NODE_BINARY").ok();
-	let (_node, url) = start_node(node_binary.as_deref(), chainspec_json, tempdir.path()).await;
+	let (_node, url) =
+		start_node(node_binary.as_deref(), chainspec_json, tempdir.path(), true).await;
 
 	// Wait for finality. The toolkit CLI calls get_block_one_hash on
 	// transaction-generating commands, which fails with OnlyGenesisFinalized
@@ -520,50 +630,12 @@ async fn hardfork_single_tx() {
 	);
 
 	// 4. Runtime upgrade: take the new WASM from the node under test and apply it
-	let wasm_path = tempdir.path().join("runtime.wasm");
-	std::fs::write(&wasm_path, runtime_wasm(node_binary.as_deref())).expect("write wasm");
-
-	run_cli(&[
-		"runtime-upgrade",
-		"--wasm-file",
-		wasm_path.to_str().unwrap(),
-		"-c",
-		"//Dave",
-		"-c",
-		"//Eve",
-		"-t",
-		"//Alice",
-		"-t",
-		"//Bob",
-		"--rpc-url",
-		&url,
-		"--signer-key",
-		"//Alice",
-	])
-	.await;
-
 	// 5. GH #1959: the whole fork boundary must stay readable. The block that
 	//    applied the new code carries a ledger-8 `StateKey` under ledger-9 `:code`,
 	//    so the ledger-9 host API has to detect that and serve the read from the
 	//    ledger-8 bridge; the block after it is already translated to v9 and must
 	//    keep taking the ordinary ledger-9 path.
-	let rpc = RpcClient::from_insecure_url(&url).await.expect("failed to open raw RPC client");
-	let pre_fork_spec = {
-		let hash = block_hash_at(&rpc, 1).await;
-		spec_version_at(&rpc, &hash).await
-	};
-	let head = finalized_height(&rpc).await;
-	let applied = find_code_applied_block(&rpc, head, pre_fork_spec).await;
-	eprintln!(
-		"[hardfork_e2e] new runtime code applied at #{applied} \
-		 (pre-fork spec {pre_fork_spec}, finalized head #{head})"
-	);
-	assert!(applied > 1, "expected the code-applying block to be past #1, got #{applied}");
-	assert!(applied < head, "expected the code-applying block to be below the finalized head");
-
-	// `runtime-upgrade` already waits for finality to pass `applied`, but the
-	// assertion below needs `applied + 1` to exist regardless.
-	wait_for_finalized_block(&url, applied + 1, Duration::from_secs(60)).await;
+	let (rpc, applied) = upgrade_runtime(node_binary.as_deref(), tempdir.path(), &url).await;
 
 	assert_ledger_state_readable(&rpc, applied - 1, "pre-fork").await;
 	assert_ledger_state_readable(&rpc, applied, "code-applied block").await;

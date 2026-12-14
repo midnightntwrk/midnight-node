@@ -125,7 +125,7 @@ fn validate_transaction_inner(
 	.map(|(hash, _)| hash)
 }
 
-/// Shared body of both `validate_guaranteed_execution` host-function versions.
+/// Shared body of every `validate_guaranteed_execution` host-function version.
 #[cfg(feature = "std")]
 fn validate_guaranteed_execution_inner(
 	ext: &mut dyn Externalities,
@@ -134,6 +134,7 @@ fn validate_guaranteed_execution_inner(
 	block_context: BlockContext,
 	runtime_version: u32,
 	check_utxos: bool,
+	reject_registered_intra_tx_spend: bool,
 ) -> Result<(), LedgerApiError> {
 	with_bridge!(
 		Bridge<Signature>,
@@ -147,6 +148,7 @@ fn validate_guaranteed_execution_inner(
 			runtime_version,
 			/* skew_tblock */ false,
 			check_utxos,
+			reject_registered_intra_tx_spend,
 		)
 	)
 }
@@ -171,6 +173,9 @@ fn as_ledger_9_error(error: crate::ledger_8::types::LedgerApiError) -> LedgerApi
 /// Serve a read-only ledger accessor from the ledger-8 bridge when `$state_key`
 /// is a ledger-8 arena root, by returning early from the enclosing host function.
 /// Falls through to the ledger-9 body otherwise.
+///
+/// For reads of ledger state only: never for a call that takes a caller-supplied
+/// transaction, which must not reach the ledger-8 parser from a ledger-9 runtime.
 ///
 /// For the ledger 8 -> 9 hard-fork, `system_version == 1` which means runtime code
 /// is applied during the upgrade block rather than queued to be applied in the next
@@ -434,6 +439,10 @@ pub trait Ledger9Bridge {
 	 * v2 also runs the guaranteed-segment UTXO integrity check. A pre_dispatch rejection
 	 * decides block validity, so this is consensus state like `apply_transaction` v3, and
 	 * runtimes bound to v1 keep their verdict on replay.
+	 *
+	 * v3 also rejects a guaranteed input spending a NIGHT output that an earlier intent of the
+	 * same tx creates and registers for DUST, which `validate_transaction` already keeps out
+	 * of the pool. Runtimes bound to v2 keep admitting it on replay.
 	 */
 	fn validate_guaranteed_execution(
 		&mut self,
@@ -449,6 +458,7 @@ pub trait Ledger9Bridge {
 			block_context,
 			runtime_version,
 			/* check_utxos */ false,
+			/* reject_registered_intra_tx_spend */ false,
 		)
 	}
 
@@ -467,6 +477,26 @@ pub trait Ledger9Bridge {
 			block_context,
 			runtime_version,
 			/* check_utxos */ true,
+			/* reject_registered_intra_tx_spend */ false,
+		)
+	}
+
+	#[version(3)]
+	fn validate_guaranteed_execution(
+		&mut self,
+		state_key: PassFatPointerAndRead<&[u8]>,
+		tx: PassFatPointerAndRead<&[u8]>,
+		block_context: PassFatPointerAndDecode<BlockContext>,
+		runtime_version: u32,
+	) -> AllocateAndReturnByCodec<Result<(), LedgerApiError>> {
+		validate_guaranteed_execution_inner(
+			*self,
+			state_key,
+			tx,
+			block_context,
+			runtime_version,
+			/* check_utxos */ true,
+			/* reject_registered_intra_tx_spend */ true,
 		)
 	}
 
@@ -517,6 +547,10 @@ pub trait Ledger9Bridge {
 	 * `transaction_byte_limit` before deserialization (so a future governance raise
 	 * isn't clamped by the v1 default), and caps decoded operations/identifiers at
 	 * `max_items` (the runtime's `MaxDecodedTxItems` pallet constant).
+	 *
+	 * No `serve_pre_migration_v8_read!` guard: it would hand the caller's bytes to the
+	 * ledger-8 parser. At the skew block a transaction is v9-format (see
+	 * `get_transaction_cost` below), so nothing decodable is lost.
 	 */
 	// Current Enabled Version
 	#[version(2)]
@@ -526,12 +560,6 @@ pub trait Ledger9Bridge {
 		transaction_bytes: PassFatPointerAndRead<&[u8]>,
 		max_items: u32,
 	) -> AllocateAndReturnByCodec<Result<Tx, LedgerApiError>> {
-		serve_pre_migration_v8_read!(
-			*self,
-			state_key,
-			get_decoded_transaction(state_key, transaction_bytes, max_items)
-		);
-
 		with_bridge!(
 			Bridge<Signature>,
 			*self,

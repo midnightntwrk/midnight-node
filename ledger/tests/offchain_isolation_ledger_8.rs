@@ -24,7 +24,7 @@ use ledger_storage_ledger_8::{
 use midnight_node_ledger::{
 	ephemeral::EphemeralDb,
 	host_api::ledger_8::ledger_8_bridge as host,
-	ledger_8::{BlockContext, api::ledger::Ledger},
+	ledger_8::{BlockContext, api::ledger::Ledger, types::LedgerApiError},
 };
 use midnight_primitives_ledger::{
 	LedgerEphemeralExt, LedgerMetrics, LedgerMetricsExt, LedgerOnchainExt,
@@ -87,7 +87,6 @@ fn externalities(onchain: bool) -> (BasicExternalities, Arc<Mutex<Option<LedgerM
 
 #[derive(Debug, PartialEq)]
 struct Outputs {
-	applied_system: Vec<u8>,
 	post_block: Vec<u8>,
 	apply_post_block: Vec<u8>,
 	ledger_state_root: Vec<u8>,
@@ -97,13 +96,10 @@ struct Outputs {
 	state_roots: Vec<Vec<u8>>,
 }
 
-fn run_block(genesis: &[u8], system_tx: &[u8], ctx: &BlockContext) -> Outputs {
-	let applied_system =
-		host::apply_cnight_system_transaction(genesis, system_tx, ctx.clone(), RUNTIME_VERSION)
-			.unwrap();
-	let post_block = host::post_block_update(&applied_system.state_root, ctx.clone()).unwrap();
-	let apply_post_block =
-		host::apply_post_block_update(&applied_system.state_root, ctx.clone()).unwrap();
+/// The state-producing calls that take no transaction, and the reads, from `root`.
+fn run_block(genesis: &[u8], root: &[u8], ctx: &BlockContext) -> Outputs {
+	let post_block = host::post_block_update(root, ctx.clone()).unwrap();
+	let apply_post_block = host::apply_post_block_update(root, ctx.clone()).unwrap();
 	host::flush_storage();
 
 	Outputs {
@@ -111,12 +107,7 @@ fn run_block(genesis: &[u8], system_tx: &[u8], ctx: &BlockContext) -> Outputs {
 		parameters: host::get_ledger_parameters(&apply_post_block).encode(),
 		dust: host::dust_generation_values(&apply_post_block, vec![NONCE]).encode(),
 		committed_parameters: host::get_ledger_parameters(genesis).encode(),
-		state_roots: vec![
-			applied_system.state_root.clone(),
-			post_block.clone(),
-			apply_post_block.clone(),
-		],
-		applied_system: applied_system.encode(),
+		state_roots: vec![post_block.clone(), apply_post_block.clone()],
 		post_block,
 		apply_post_block,
 	}
@@ -124,7 +115,8 @@ fn run_block(genesis: &[u8], system_tx: &[u8], ctx: &BlockContext) -> Outputs {
 
 /// The ledger-8 bridge behaves like the ledger-9 one: off-chain execution returns exactly what
 /// block execution returns, keeps its states out of the shared storage, and releases them with
-/// its extensions.
+/// its extensions. Unlike it, off-chain it takes no transaction, so the system transaction is
+/// applied in block execution only.
 #[test]
 fn ledger_8_offchain_calls_match_block_execution_without_touching_shared_storage() {
 	let dir = tempfile::tempdir().unwrap();
@@ -170,7 +162,14 @@ fn ledger_8_offchain_calls_match_block_execution_without_touching_shared_storage
 
 	let (mut offchain, offchain_metrics) = externalities(false);
 	let offchain_outputs = sp_externalities::set_and_run_with_externalities(&mut offchain, || {
-		let outputs = run_block(&genesis, &system_tx, &ctx);
+		let refused = host::apply_cnight_system_transaction(
+			&genesis,
+			&system_tx,
+			ctx.clone(),
+			RUNTIME_VERSION,
+		);
+		assert_eq!(refused.err(), Some(LedgerApiError::HostApiError));
+		let outputs = run_block(&genesis, &genesis, &ctx);
 		// Flushing the shared storage now must not include the held states.
 		default_storage::<Shared>().with_backend(|backend| backend.flush_all_changes_to_db());
 		outputs
@@ -194,15 +193,26 @@ fn ledger_8_offchain_calls_match_block_execution_without_touching_shared_storage
 	}
 
 	let (mut onchain, onchain_metrics) = externalities(true);
-	let onchain_outputs = sp_externalities::set_and_run_with_externalities(&mut onchain, || {
-		run_block(&genesis, &system_tx, &ctx)
-	});
+	let (onchain_outputs, applied) =
+		sp_externalities::set_and_run_with_externalities(&mut onchain, || {
+			let outputs = run_block(&genesis, &genesis, &ctx);
+			let applied = host::apply_cnight_system_transaction(
+				&genesis,
+				&system_tx,
+				ctx.clone(),
+				RUNTIME_VERSION,
+			)
+			.unwrap();
+			// The applied state is usable by a later block and by off-chain reads.
+			(outputs, run_block(&genesis, &applied.state_root, &ctx))
+		});
 	assert_eq!(offchain_outputs, onchain_outputs);
+	assert_ne!(applied.post_block, onchain_outputs.post_block);
 	for key in &produced {
 		assert!(in_shared(key).0, "block execution did not store its state");
 	}
 	let roots_after = default_storage::<Shared>().with_backend(|backend| backend.get_roots());
 	assert!(roots_after.len() > roots_before.len(), "block execution did not persist its states");
-	assert_eq!(flushes(&onchain_metrics), 1);
+	assert_eq!(flushes(&onchain_metrics), 2);
 	assert_eq!(held(&mut onchain), None);
 }

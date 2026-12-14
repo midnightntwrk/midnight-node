@@ -997,9 +997,9 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-rs"
-version = "1.17.0"
+version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ec2f1fc3ec205783a5da9a7e6c1509cc69dedf09a1949e412c1e18469326d00"
+checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
 dependencies = [
  "aws-lc-sys",
  "zeroize",
@@ -1007,14 +1007,15 @@ dependencies = [
 
 [[package]]
 name = "aws-lc-sys"
-version = "0.41.0"
+version = "0.47.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a2f9779ce85b93ab6170dd940ad0169b5766ff848247aff13bb788b832fe3f4"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
 dependencies = [
  "cc",
  "cmake",
  "dunce",
  "fs_extra",
+ "pkg-config",
 ]
 
 [[package]]
@@ -7802,7 +7803,7 @@ dependencies = [
  "midnight-base-crypto",
  "midnight-serialize",
  "midnight-storage-core",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "serde",
  "zeroize",
@@ -7819,7 +7820,7 @@ dependencies = [
  "midnight-base-crypto",
  "midnight-serialize",
  "midnight-storage-core",
- "midnight-transient-crypto 3.0.1",
+ "midnight-transient-crypto 3.1.1",
  "rand 0.8.5",
  "serde",
  "zeroize",
@@ -7903,7 +7904,7 @@ dependencies = [
  "midnight-onchain-runtime 3.1.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "midnight-zswap 8.1.3",
  "rand 0.8.5",
  "rayon",
@@ -7953,8 +7954,8 @@ dependencies = [
  "midnight-ledger-v9",
  "midnight-node-ledger-helpers",
  "midnight-serialize",
- "midnight-storage 3.0.0",
- "midnight-transient-crypto 2.2.0",
+ "midnight-storage 3.1.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "rayon",
  "serde",
@@ -7967,9 +7968,9 @@ dependencies = [
 
 [[package]]
 name = "midnight-ledger-v9"
-version = "1.0.1"
+version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dd8a21fcae84dc92c8edf7b31d40260d7a384b26695d1179311cafb28928b83"
+checksum = "1cada60eea42e69ba5ee0eae6cedd5dd1f46bb8682b4046b32fc64b06de94d8c"
 dependencies = [
  "anyhow",
  "derive-where",
@@ -7986,11 +7987,11 @@ dependencies = [
  "midnight-ledger-static 10.0.0",
  "midnight-onchain-runtime 4.0.1",
  "midnight-serialize",
- "midnight-storage 3.0.0",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.0.1",
+ "midnight-storage 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zkir 2.2.0",
- "midnight-zkir 3.2.0",
+ "midnight-zkir 3.2.1",
  "midnight-zswap 9.0.1",
  "rand 0.8.5",
  "rayon",
@@ -8005,7 +8006,7 @@ dependencies = [
 
 [[package]]
 name = "midnight-node"
-version = "2.1.101"
+version = "2.1.300"
 dependencies = [
  "async-trait",
  "authority-selection-inherents",
@@ -8189,10 +8190,10 @@ dependencies = [
  "midnight-primitives-ledger",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-storage 3.0.0",
+ "midnight-storage 3.1.0",
  "midnight-storage-core",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.0.1",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zswap 8.1.3",
  "midnight-zswap 9.0.1",
  "moka 0.11.3",
@@ -8234,9 +8235,9 @@ dependencies = [
  "midnight-onchain-runtime 4.0.1",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-storage 3.0.0",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.0.1",
+ "midnight-storage 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zkir 2.2.0",
  "midnight-zswap 8.1.3",
  "midnight-zswap 9.0.1",
@@ -8256,7 +8257,7 @@ dependencies = [
 
 [[package]]
 name = "midnight-node-metadata"
-version = "2.1.100"
+version = "2.1.300"
 dependencies = [
  "subxt 0.50.0",
  "walkdir",
@@ -8286,7 +8287,7 @@ dependencies = [
 
 [[package]]
 name = "midnight-node-runtime"
-version = "2.1.100"
+version = "2.1.300"
 dependencies = [
  "authority-selection-inherents",
  "binary-merkle-tree",
@@ -8363,7 +8364,7 @@ dependencies = [
 
 [[package]]
 name = "midnight-node-toolkit"
-version = "2.1.101"
+version = "2.1.300"
 dependencies = [
  "anyhow",
  "assert_matches",
@@ -8416,7 +8417,7 @@ dependencies = [
  "trycmd",
  "whisky",
  "zeroize",
- "zstd 0.13.3",
+ "zstd 0.14.3",
 ]
 
 [[package]]
@@ -8438,7 +8439,7 @@ dependencies = [
  "midnight-onchain-vm 3.1.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "serde",
  "serde_bytes",
@@ -8463,8 +8464,8 @@ dependencies = [
  "midnight-onchain-state 4.0.1",
  "midnight-onchain-vm 4.0.1",
  "midnight-serialize",
- "midnight-storage 3.0.0",
- "midnight-transient-crypto 3.0.1",
+ "midnight-storage 3.1.0",
+ "midnight-transient-crypto 3.1.1",
  "rand 0.8.5",
  "serde",
  "serde_bytes",
@@ -8484,7 +8485,7 @@ dependencies = [
  "midnight-coin-structure 2.0.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "serde",
  "serde_bytes",
@@ -8502,9 +8503,9 @@ dependencies = [
  "midnight-base-crypto",
  "midnight-coin-structure 3.0.1",
  "midnight-serialize",
- "midnight-storage 3.0.0",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.0.1",
+ "midnight-storage 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "rand 0.8.5",
  "serde",
  "serde_bytes",
@@ -8525,7 +8526,7 @@ dependencies = [
  "midnight-onchain-state 3.0.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "rpds",
  "serde",
@@ -8546,8 +8547,8 @@ dependencies = [
  "midnight-coin-structure 3.0.1",
  "midnight-onchain-state 4.0.1",
  "midnight-serialize",
- "midnight-storage 3.0.0",
- "midnight-transient-crypto 3.0.1",
+ "midnight-storage 3.1.0",
+ "midnight-transient-crypto 3.1.1",
  "rand 0.8.5",
  "rpds",
  "serde",
@@ -8776,9 +8777,9 @@ dependencies = [
 
 [[package]]
 name = "midnight-storage"
-version = "3.0.0"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ed12a8b715ff879a11c9a45819f66594a3d8019f8ad9a3421b3fd3a9d6d9838"
+checksum = "4dc34b5e07c91b3a0fa6de295c76586a1264786e45802e3bf0e99814c4f07a7c"
 dependencies = [
  "crypto",
  "derive-where",
@@ -8788,6 +8789,7 @@ dependencies = [
  "midnight-storage-core",
  "parking_lot 0.12.5",
  "rand 0.8.5",
+ "scoped-tls",
  "serde",
  "sha2 0.10.9",
  "sysinfo 0.39.6",
@@ -8796,9 +8798,8 @@ dependencies = [
 
 [[package]]
 name = "midnight-storage-core"
-version = "1.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa4923fc43b6202934516e5b897983a9390d78076ca7059a46c2d17989dbe891"
+version = "1.2.4"
+source = "git+https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git?tag=storage-core-1.2.4-rc.0#8daa6e7e7ac4cf9970ef44ff8a781fd6b5175e1a"
 dependencies = [
  "archery",
  "crypto",
@@ -8835,9 +8836,8 @@ dependencies = [
 
 [[package]]
 name = "midnight-transient-crypto"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "363a7902e27e5c85ce833c0a4404cf9dfb75027e70ff54b3b4cfd4fa2c0c5ad0"
+version = "2.2.1"
+source = "git+https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git?tag=transient-crypto-2.2.1-rc.0#9b01705b359f7e9e20bed71f8bbbfa9c0aeb4305"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -8871,9 +8871,8 @@ dependencies = [
 
 [[package]]
 name = "midnight-transient-crypto"
-version = "3.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc5d811d8f66108b343bff0d8f5177c36911c39cb9c0565312ba2d089fe2bac2"
+version = "3.1.1"
+source = "git+https://github.com/shieldedtech/embargo-2026-11-midnight-ledger.git?tag=transient-crypto-3.1.1-rc.0#081c287e4ecd0121bc1ee6d6375145ee2041c55d"
 dependencies = [
  "anyhow",
  "blake2b_simd",
@@ -8968,8 +8967,8 @@ dependencies = [
  "midnight-proofs 0.7.2",
  "midnight-proofs 0.8.2",
  "midnight-serialize",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.0.1",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zk-stdlib 1.2.1",
  "midnight-zk-stdlib 2.4.0",
  "num-bigint",
@@ -8984,9 +8983,9 @@ dependencies = [
 
 [[package]]
 name = "midnight-zkir"
-version = "3.2.0"
+version = "3.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af98c3ac618f44a609df4963db4be69bed74123a3111b5475e22a81cec4ad857"
+checksum = "4aaeb48ea50efc4ee1dfdeed72ab6f38a64a6bb76b05d95851306a8f4cfd5202"
 dependencies = [
  "anyhow",
  "const-hex",
@@ -8997,7 +8996,7 @@ dependencies = [
  "midnight-curves 0.3.1",
  "midnight-proofs 0.8.2",
  "midnight-serialize",
- "midnight-transient-crypto 3.0.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zk-stdlib 2.4.0",
  "num-bigint",
  "num-traits",
@@ -9030,7 +9029,7 @@ dependencies = [
  "midnight-onchain-runtime 3.1.2",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-transient-crypto 2.2.0",
+ "midnight-transient-crypto 2.2.1",
  "rand 0.8.5",
  "serde",
  "tracing",
@@ -9055,9 +9054,9 @@ dependencies = [
  "midnight-ledger-static 10.0.0",
  "midnight-onchain-runtime 4.0.1",
  "midnight-serialize",
- "midnight-storage 3.0.0",
- "midnight-transient-crypto 2.2.0",
- "midnight-transient-crypto 3.0.1",
+ "midnight-storage 3.1.0",
+ "midnight-transient-crypto 2.2.1",
+ "midnight-transient-crypto 3.1.1",
  "midnight-zkir 2.2.0",
  "rand 0.8.5",
  "serde",
@@ -13790,16 +13789,16 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.37"
+version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "758025cb5fccfd3bc2fd74708fd4682be41d99e5dff73c377c0646c6012c73a4"
+checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
  "ring 0.17.14",
  "rustls-pki-types",
- "rustls-webpki 0.103.13",
+ "rustls-webpki 0.103.16",
  "subtle 2.6.1",
  "zeroize",
 ]
@@ -13849,7 +13848,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-platform-verifier-android",
- "rustls-webpki 0.103.13",
+ "rustls-webpki 0.103.16",
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs 0.26.11",
@@ -13870,7 +13869,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-platform-verifier-android",
- "rustls-webpki 0.103.13",
+ "rustls-webpki 0.103.16",
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs 1.0.6",
@@ -13895,9 +13894,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.13"
+version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c429a8649f110dddef65e2a5ad240f747e85f7758a6bccc7e5777bd33f756e"
+checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
  "aws-lc-rs",
  "ring 0.17.14",
@@ -15538,6 +15537,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "scoped-tls"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1cf6437eb19a8f4a6cc0f7dca544973b0b78843adbfeb3683d1a94a0024a294"
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -16160,6 +16165,7 @@ dependencies = [
 name = "sidechain-domain"
 version = "1.8.1"
 dependencies = [
+ "bech32 0.11.1",
  "blake2b_simd",
  "byte-string-derive",
  "derive-where",
@@ -19140,9 +19146,9 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "tokio"
-version = "1.52.3"
+version = "1.53.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fc7f01b389ac15039e4dc9531aa973a135d7a4135281b12d7c1bc79fd57fffe"
+checksum = "ce3335fa71841cda333a58d7615b03901380ecf09d59b3296d21f8bbac0dde4e"
 dependencies = [
  "bytes",
  "libc",
@@ -20038,7 +20044,7 @@ dependencies = [
  "midnight-onchain-state 4.0.1",
  "midnight-serialize",
  "midnight-storage 2.0.5",
- "midnight-storage 3.0.0",
+ "midnight-storage 3.1.0",
 ]
 
 [[package]]
@@ -21841,6 +21847,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "zstd"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db3ae9bf90af6e40197bef767eeefc46ad6397420fe873830bd85e5fbbfb3c70"
+dependencies = [
+ "zstd-safe 8.2.0",
+]
+
+[[package]]
 name = "zstd-safe"
 version = "6.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -21860,10 +21875,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "zstd-sys"
-version = "2.0.16+zstd.1.5.7"
+name = "zstd-safe"
+version = "8.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "91e19ebc2adc8f83e43039e79776e3fda8ca919132d68a1fed6a5faca2683748"
+checksum = "ded520f16b29e1a9b771c722221b2b0a0398c2316d9bb3c42b458a5414d7434b"
+dependencies = [
+ "zstd-sys",
+]
+
+[[package]]
+name = "zstd-sys"
+version = "2.1.2+zstd.1.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "481ada9c543b2323cbb7bbdbb5249177fbf0188ed959ed2c15e4b22421c84ed3"
 dependencies = [
  "cc",
  "pkg-config",
