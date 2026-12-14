@@ -105,7 +105,8 @@
 //! * **before `pallet-scheduler`** (or any hook that can dispatch
 //!   [`Pallet::schedule_flip`] during block initialization): `Aura` and
 //!   `ScheduledFlip` apply the same digest check, but a `schedule_flip` dispatched
-//!   before the guard would let the flip commit in the scheduling block itself.
+//!   before the guard would let the flip commit in the scheduling block itself,
+//!   skipping the on-chain `ScheduledFlip` state checked before the flip.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
