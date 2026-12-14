@@ -20,7 +20,7 @@ use frame_support::{
 	assert_ok,
 	dispatch::PostDispatchInfo,
 	inherent::ProvideInherent,
-	traits::{FindAuthor, Hooks, UnfilteredDispatchable, WhitelistedStorageKeys},
+	traits::{FindAuthor, UnfilteredDispatchable, WhitelistedStorageKeys},
 };
 use frame_system::RawOrigin;
 use midnight_primitives_consensus_engine::ActiveEngine;
@@ -513,7 +513,6 @@ fn check_overridden_d_param_committee_rotation() {
 
 		// Set initial D-parameter in SystemParameters pallet
 		assert_ok!(SystemParameters::update_d_parameter(RawOrigin::Root.into(), 1, 0));
-		SystemParameters::on_finalize(crate::System::block_number());
 
 		let authority_selection_inputs = create_authority_selection_inputs(
 			&permissioned_validators,
@@ -530,7 +529,6 @@ fn check_overridden_d_param_committee_rotation() {
 
 		// Override the D-parameter via SystemParameters pallet
 		assert_ok!(SystemParameters::update_d_parameter(RawOrigin::Root.into(), 20, 2));
-		SystemParameters::on_finalize(crate::System::block_number());
 
 		let selected_authorities_override = select_authorities_optionally_overriding(
 			authority_selection_inputs,
@@ -1240,7 +1238,7 @@ mod tx_pause_inherents {
 	fn whitelists_match_runtime_inherents() {
 		let calls = every_call();
 		let inherents = calls.iter().filter(|c| is_inherent(c)).count();
-		assert_eq!(inherents, 6, "inherent set changed, update `InherentCalls`");
+		assert_eq!(inherents, 5, "inherent set changed, update `InherentCalls`");
 		for call in &calls {
 			let CallMetadata { pallet_name, function_name } = call.get_call_metadata();
 			let expected = is_inherent(call);

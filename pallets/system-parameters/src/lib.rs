@@ -91,29 +91,6 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type DParameterStorage<T: Config> = StorageValue<_, (u16, u16), ValueQuery>;
 
-	/// D-Parameter set during this block, moved to [`DParameterStorage`] in `on_finalize`.
-	///
-	/// The committee inherent is built after the block's `on_initialize` but checked on the
-	/// parent state, so a change dispatched in `on_initialize` (e.g. by the scheduler) would
-	/// give the author and the verifier different D-Parameters.
-	#[pallet::storage]
-	pub type PendingDParameter<T: Config> = StorageValue<_, (u16, u16), OptionQuery>;
-
-	#[pallet::hooks]
-	impl<T: Config> Hooks<BlockNumberFor<T>> for Pallet<T> {
-		fn on_initialize(_n: BlockNumberFor<T>) -> Weight {
-			// `on_finalize` reads `PendingDParameter`; the writes it makes are charged to
-			// `update_d_parameter`.
-			T::DbWeight::get().reads(1)
-		}
-
-		fn on_finalize(_n: BlockNumberFor<T>) {
-			if let Some(d_parameter) = PendingDParameter::<T>::take() {
-				DParameterStorage::<T>::put(d_parameter);
-			}
-		}
-	}
-
 	// Genesis configuration
 
 	/// Genesis configuration for Terms and Conditions
@@ -217,7 +194,7 @@ pub mod pallet {
 			/// The new URL
 			url: BoundedVec<u8, ConstU32<MAX_URL_SIZE>>,
 		},
-		/// D-Parameter has been updated. It takes effect at the end of the block.
+		/// D-Parameter has been updated
 		DParameterUpdated {
 			/// Number of permissioned candidates
 			num_permissioned_candidates: u16,
@@ -280,12 +257,8 @@ pub mod pallet {
 		/// * `num_registered_candidates` - Expected number of registered candidates
 		///
 		/// The total seat count must be non-zero and at most `MaxCommitteeSize`.
-		///
-		/// The new value takes effect at the end of the block (see [`PendingDParameter`]).
 		#[pallet::call_index(1)]
-		#[pallet::weight(
-			T::WeightInfo::update_d_parameter().saturating_add(T::DbWeight::get().writes(2))
-		)]
+		#[pallet::weight(T::WeightInfo::update_d_parameter())]
 		pub fn update_d_parameter(
 			origin: OriginFor<T>,
 			num_permissioned_candidates: u16,
@@ -294,7 +267,7 @@ pub mod pallet {
 			T::SystemOrigin::ensure_origin(origin)?;
 			Self::ensure_valid_d_parameter(num_permissioned_candidates, num_registered_candidates)?;
 
-			PendingDParameter::<T>::put((num_permissioned_candidates, num_registered_candidates));
+			DParameterStorage::<T>::put((num_permissioned_candidates, num_registered_candidates));
 
 			Self::deposit_event(Event::DParameterUpdated {
 				num_permissioned_candidates,

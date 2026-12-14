@@ -506,8 +506,7 @@ pub mod pallet {
 		}
 
 		/// Required whenever an honest author would include it: the inherent data holds a
-		/// valid observation. Depends on the inherent data only, so the verifier, which runs
-		/// this on the parent state, reaches the same answer as the author.
+		/// valid observation.
 		fn is_inherent_required(
 			data: &sp_inherents::InherentData,
 		) -> Result<Option<Self::Error>, Self::Error> {

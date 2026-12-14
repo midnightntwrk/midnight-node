@@ -60,7 +60,6 @@ impl Contains<RuntimeCall> for InherentCalls {
 			RuntimeCall::Timestamp(pallet_timestamp::Call::set { .. })
 				| RuntimeCall::SessionCommitteeManagement(
 					pallet_session_validator_management::Call::set { .. }
-						| pallet_session_validator_management::Call::keep_committee { .. }
 				)
 				| RuntimeCall::CNightObservation(
 					pallet_cnight_observation::Call::process_tokens { .. }
@@ -79,7 +78,6 @@ impl Contains<RuntimeCallNameOf<Runtime>> for InherentCalls {
 		[
 			(Timestamp::name(), "set"),
 			(SessionCommitteeManagement::name(), "set"),
-			(SessionCommitteeManagement::name(), "keep_committee"),
 			(CNightObservation::name(), "process_tokens"),
 			(Bridge::name(), "handle_transfers"),
 			(FederatedAuthorityObservation::name(), "reset_members"),
