@@ -118,7 +118,7 @@ impl Display for ShowBlockJson {
 			self.timestamp_secs, self.timestamp_secs, self.timestamp_utc
 		)?;
 		writeln!(f, "  Parent Block Timestamp:       {}", self.last_block_time_secs,)?;
-		writeln!(f, "  State Root:      0x{}", hex::encode(&self.state_root))?;
+		writeln!(f, "  State Key:       0x{}", hex::encode(&self.state_root))?;
 		writeln!(f, "  Transactions:    {}", self.transactions.len())?;
 
 		for tx in &self.transactions {

@@ -382,6 +382,35 @@ impl<D: DB> From<StorableSyntheticCost<D>> for SyntheticCost {
 	}
 }
 
+/// Mirror of the node's `Ledger`: fields and tag must match it.
+#[derive(Storable)]
+#[derive_where(Clone)]
+#[storable(db = D)]
+struct BlockEndLedger<D: DB> {
+	state: crate::ledger_9::LedgerState<D>,
+	block_fullness: StorableSyntheticCost<D>,
+}
+
+impl<D: DB> Tagged for BlockEndLedger<D> {
+	fn tag() -> std::borrow::Cow<'static, str> {
+		<crate::ledger_9::LedgerState<D> as Tagged>::tag()
+	}
+
+	fn tag_unique_factor() -> String {
+		<crate::ledger_9::LedgerState<D> as Tagged>::tag_unique_factor()
+	}
+}
+
+/// The `StateKey` the node stores at the end of a block with ledger state `state`.
+pub fn block_end_state_key<D: DB>(
+	state: &crate::ledger_9::LedgerState<D>,
+) -> Result<Vec<u8>, std::io::Error> {
+	let ledger =
+		BlockEndLedger { state: state.clone(), block_fullness: StorableSyntheticCost::zero() };
+	let sp = crate::ledger_9::default_storage::<D>().arena.alloc(ledger);
+	crate::ledger_9::serialize(&sp.as_typed_key())
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TransactionWithContext<S: SignatureKind<D>, P: ProofKind<D>, D: DB>
 where

@@ -48,6 +48,14 @@ on:
         description: 'Skip SBOM attestation (e.g., for fork PRs)'
         default: false
         type: boolean
+      images-artifact:
+        description: >-
+          Artifact (from save-fork-images) holding `image`. When set, the image is loaded into
+          the local Docker daemon and scanned there instead of being pulled from a registry.
+          Fork PRs have no registry credentials, so this is their only route. Needs
+          skip-attestation: there is no registry copy to attest.
+        default: ''
+        type: string
       multi-arch-image:
         description: 'Multi-arch image to also attest SBOM against (e.g., registry/name:tag). Enables cosign verify-attestation on multi-arch tags.'
         default: ''
@@ -85,6 +93,19 @@ jobs:
           sparse-checkout: |
             .github/scripts
             .grype.yaml
+            .github/actions/load-fork-images
+
+      - name: Reject attestation of a local image
+        if: ${{ inputs.images-artifact != '' && !inputs.skip-attestation }}
+        run: |
+          echo "::error::images-artifact scans an image that exists only on this runner; set skip-attestation: true, since an attestation needs a registry digest"
+          exit 1
+
+      - name: Load image from artifact
+        if: ${{ inputs.images-artifact != '' }}
+        uses: ./.github/actions/load-fork-images # zizmor: ignore[self-repository] actionlint does not yet accept $/
+        with:
+          artifact-pattern: ${{ inputs.images-artifact }}
 
       - name: Install Cosign
         if: ${{ !inputs.skip-attestation }}
@@ -109,6 +130,7 @@ jobs:
           dirname "${{ steps.grype.outputs.cmd }}" >> "$GITHUB_PATH"
 
       - name: Login to GHCR
+        if: ${{ inputs.images-artifact == '' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 #v4.8.0
         with:
           registry: ghcr.io
@@ -119,15 +141,16 @@ jobs:
         # Pull-side rate-limit relief only; the scan works fine anonymously, so a bad or
         # missing credential must not take the job down with it.
         continue-on-error: true
-        if: ${{ github.actor != 'dependabot[bot]' && !github.event.pull_request.head.repo.fork }}
+        if: ${{ inputs.images-artifact == '' && github.actor != 'dependabot[bot]' && !github.event.pull_request.head.repo.fork }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 #v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_MIDNIGHTNTWRK_USER }}
           password: ${{ secrets.DOCKERHUB_MIDNIGHTNTWRK_TOKEN }}
 
+      # `docker:` reads the image from the local daemon and never falls back to a registry pull.
       - name: Generate SBOM
         env:
-          IMAGE: ${{ inputs.image }}
+          IMAGE: ${{ inputs.images-artifact != '' && 'docker:' || '' }}${{ inputs.image }}
           PLATFORM: ${{ inputs.platform }}
         run: |
           source .github/scripts/sbom-scan.sh
@@ -137,7 +160,7 @@ jobs:
         if: ${{ !inputs.skip-scan }}
         id: scan
         env:
-          IMAGE: ${{ inputs.image }}
+          IMAGE: ${{ inputs.images-artifact != '' && 'docker:' || '' }}${{ inputs.image }}
           SEVERITY_CUTOFF: ${{ inputs.severity-cutoff }}
           PLATFORM: ${{ inputs.platform }}
         run: |

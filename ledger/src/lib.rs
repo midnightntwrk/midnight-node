@@ -43,6 +43,11 @@ pub mod ledger_9;
 
 pub use ledger_10 as latest;
 
+/// Set by `shutdown_default_storage`; once set, validated transactions are no longer cached.
+#[cfg(feature = "std")]
+pub(crate) static TX_VALIDATION_CACHES_CLOSED: std::sync::RwLock<bool> =
+	std::sync::RwLock::new(false);
+
 #[cfg(feature = "std")]
 /// Drops all versioned default ledger storages.
 ///
@@ -50,9 +55,25 @@ pub use ledger_10 as latest;
 /// example after Tokio/node shutdown completes) to ensure DB-backed storage is
 /// released deterministically.
 pub fn drop_all_default_storage() {
+	// Cached transactions hold storage nodes, and dropping those needs the default storage.
+	ledger_8::clear_tx_validation_caches();
+	ledger_9::clear_tx_validation_caches();
+	ledger_10::clear_tx_validation_caches();
 	ledger_8::storage::drop_default_storage_if_exists();
 	ledger_9::storage::drop_default_storage_if_exists();
 	ledger_10::storage::drop_default_storage_if_exists();
+}
+
+/// Stops caching validated transactions, then drops all default ledger storages.
+///
+/// For process shutdown: validations still running on other threads would otherwise refill the
+/// caches after they are cleared, and the cached transactions would keep the database open.
+#[cfg(feature = "std")]
+pub fn shutdown_default_storage() {
+	*TX_VALIDATION_CACHES_CLOSED
+		.write()
+		.unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+	drop_all_default_storage();
 }
 
 /// Parse the `vNN` from a `ledger-state[vNN]` tag embedded in a tagged blob (a `StateKey` or a
