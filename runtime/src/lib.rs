@@ -422,6 +422,8 @@ impl frame_system::Config for Runtime {
 			pallet_session::migrations::v1::InitOffenceSeverity<Runtime>,
 		>,
 		migrations::bridge_reserve_validator::MigrateMainChainScripts,
+		// Caps a stored D-Parameter that requests more than `MaxCommitteeSize` seats.
+		migrations::cap_d_parameter::CapDParameterToMaxCommitteeSize,
 		// polkadot-stable2611 keys collective proposals by `hash((call, threshold))`; re-keys the
 		// active motions of both governance bodies (storage v4 -> v5).
 		pallet_collective::migrations::v5::MigrateToV5<Runtime, CouncilCollectiveInstance>,
@@ -630,7 +632,12 @@ impl pallet_scheduler::Config for Runtime {
 
 parameter_types! {
 	pub const MaxAuthorities: u32 = 10_000;
+	/// Largest committee the D-Parameter may request. Committee data for roughly 7,000 members
+	/// already exceeds 1 MiB.
+	pub const MaxCommitteeSize: u32 = 500;
 }
+
+const _: () = assert!(MaxCommitteeSize::get() <= MaxAuthorities::get());
 
 /// Select the next authorities using the D-parameter from the system-parameters pallet
 fn select_authorities_optionally_overriding(
@@ -968,7 +975,7 @@ impl pallet_federated_authority_observation::Config for Runtime {
 
 impl pallet_system_parameters::Config for Runtime {
 	type SystemOrigin = EnsureRoot<AccountId>;
-	type MaxCommitteeSize = MaxAuthorities;
+	type MaxCommitteeSize = MaxCommitteeSize;
 	type WeightInfo = weights::pallet_system_parameters::WeightInfo<Runtime>;
 }
 
