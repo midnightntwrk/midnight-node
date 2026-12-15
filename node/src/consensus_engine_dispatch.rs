@@ -78,7 +78,10 @@ use async_trait::async_trait;
 use midnight_primitives_consensus_engine::ActiveEngine;
 use parity_scale_codec::Encode;
 use sc_consensus::{BlockCheckParams, BlockImport, BlockImportParams, ImportResult, Verifier};
-use sc_consensus_babe::{BabeBlockWeight, aux_schema::block_weight_key};
+use sc_consensus_babe::{
+	BabeBlockWeight, BabeIntermediate, INTERMEDIATE_KEY, aux_schema::block_weight_key,
+	find_next_epoch_digest, find_pre_digest,
+};
 use sp_blockchain::HeaderBackend;
 use sp_consensus::{BlockOrigin, Error as ConsensusError};
 use sp_runtime::traits::{Block as BlockT, Header as _, NumberFor};
@@ -245,15 +248,58 @@ where
 
 /// [`BlockImport`] that hands each block to the AURA or BABE block import by the engine that
 /// authored it. Both must ultimately write to the same backend.
-pub struct EngineDispatchBlockImport<Block, Aura, Babe> {
+pub struct EngineDispatchBlockImport<Block: BlockT, Aura, Babe> {
 	aura: Aura,
 	babe: Babe,
+	parent_header: ParentHeader<Block>,
 	_phantom: PhantomData<Block>,
 }
 
-impl<Block, Aura, Babe> EngineDispatchBlockImport<Block, Aura, Babe> {
-	pub fn new(aura: Aura, babe: Babe) -> Self {
-		Self { aura, babe, _phantom: PhantomData }
+impl<Block: BlockT, Aura, Babe> EngineDispatchBlockImport<Block, Aura, Babe> {
+	pub fn new(parent_header: ParentHeader<Block>, aura: Aura, babe: Babe) -> Self {
+		Self { aura, babe, parent_header, _phantom: PhantomData }
+	}
+
+	/// The slot and epoch-announcement rules of BABE's block import, checked before the BABE side,
+	/// whose Partner Chains inherent check can wait minutes for Cardano data.
+	///
+	/// Uses the same inputs as BABE's import: the parent's slot and the epoch descriptor the BABE
+	/// verifier attached. Skipped where the BABE verifier skipped verification (no descriptor) and
+	/// for an unknown parent; BABE's import handles both.
+	fn check_babe_import_rules(&self, block: &BlockImportParams<Block>) -> Result<(), String> {
+		let Ok(intermediate) = block.get_intermediate::<BabeIntermediate<Block>>(INTERMEDIATE_KEY)
+		else {
+			return Ok(());
+		};
+		let Some(parent) = (self.parent_header)(*block.header.parent_hash())? else {
+			return Ok(());
+		};
+		let number = *block.header.number();
+		let slot_of = |header: &Block::Header| -> Result<u64, String> {
+			Ok(find_pre_digest::<Block>(header)
+				.map_err(|e| format!("BABE block #{number:?}: {e}"))?
+				.slot()
+				.into())
+		};
+		let (slot, parent_slot) = (slot_of(&block.header)?, slot_of(&parent)?);
+		if slot <= parent_slot {
+			return Err(format!(
+				"BABE block #{number:?}: slot {slot} does not increase on its parent's slot {parent_slot}"
+			));
+		}
+		let first_in_epoch = parent_slot < u64::from(intermediate.epoch_descriptor.start_slot());
+		let announces_next_epoch = find_next_epoch_digest::<Block>(&block.header)
+			.map_err(|e| format!("BABE block #{number:?}: {e}"))?
+			.is_some();
+		match (first_in_epoch, announces_next_epoch) {
+			(true, false) => Err(format!(
+				"BABE block #{number:?}: first block of its epoch does not announce the next epoch"
+			)),
+			(false, true) => Err(format!(
+				"BABE block #{number:?}: announces an epoch change outside the first block of its epoch"
+			)),
+			_ => Ok(()),
+		}
 	}
 }
 
@@ -282,7 +328,10 @@ where
 	) -> Result<ImportResult, Self::Error> {
 		match route::<Block>(&block.header) {
 			ActiveEngine::Aura => self.aura.import_block(block).await,
-			ActiveEngine::Babe => self.babe.import_block(block).await,
+			ActiveEngine::Babe => {
+				self.check_babe_import_rules(&block).map_err(ConsensusError::ClientImport)?;
+				self.babe.import_block(block).await
+			},
 		}
 	}
 }
@@ -378,11 +427,21 @@ mod tests {
 			Self {
 				verifier: EngineDispatchVerifier::new(
 					Arc::new(seeder.clone()),
-					Arc::new(move |hash| Ok(parents.get(&hash).cloned())),
+					Arc::new({
+						let parents = parents.clone();
+						move |hash| Ok(parents.get(&hash).cloned())
+					}),
 					aura.clone(),
 					babe.clone(),
 				),
-				block_import: EngineDispatchBlockImport::new(aura.clone(), babe.clone()),
+				block_import: EngineDispatchBlockImport::new(
+					Arc::new({
+						let parents = parents.clone();
+						move |hash| Ok(parents.get(&hash).cloned())
+					}),
+					aura.clone(),
+					babe.clone(),
+				),
 				aura,
 				babe,
 				seeder,
@@ -633,6 +692,94 @@ mod tests {
 		h.verify(babe_child(&babe, 51, false));
 		h.verify(babe_child(&flip, 52, false));
 		assert_eq!(h.babe.seen(), vec![1, 51, 52]);
+	}
+
+	/// `child` as the BABE verifier leaves it: with an epoch descriptor starting at `epoch_start`.
+	fn verified(child: Header, epoch_start: u64) -> BlockImportParams<Block> {
+		let mut block = params(child);
+		block.insert_intermediate(
+			INTERMEDIATE_KEY,
+			BabeIntermediate::<Block> {
+				epoch_descriptor: sc_consensus_epochs::ViableEpochDescriptor::UnimportedGenesis(
+					epoch_start.into(),
+				),
+			},
+		);
+		block
+	}
+
+	/// `child` with its BABE pre-digest slot set to `slot`.
+	fn with_slot(mut child: Header, slot: u64) -> Header {
+		use sc_consensus_babe::CompatibleDigestItem;
+		use sp_consensus_babe::digests::{PreDigest, SecondaryPlainPreDigest};
+		for log in child.digest_mut().logs.iter_mut() {
+			if log.as_babe_pre_digest().is_some() {
+				*log = DigestItem::babe_pre_digest(PreDigest::SecondaryPlain(
+					SecondaryPlainPreDigest { authority_index: 0, slot: slot.into() },
+				));
+			}
+		}
+		child
+	}
+
+	/// `child` announcing the next epoch.
+	fn announcing_next_epoch(mut child: Header) -> Header {
+		use sp_consensus_babe::{ConsensusLog, digests::NextEpochDescriptor};
+		child.digest_mut().push(DigestItem::Consensus(
+			BABE_ENGINE_ID,
+			ConsensusLog::NextEpochData(NextEpochDescriptor {
+				authorities: Vec::new(),
+				randomness: [0; 32],
+			})
+			.encode(),
+		));
+		child
+	}
+
+	fn genesis() -> Header {
+		Header::new(0, Default::default(), Default::default(), H256::zero(), Default::default())
+	}
+
+	#[test]
+	fn block_import_rejects_a_babe_slot_that_does_not_increase_before_the_babe_side() {
+		let parent = babe_child(&genesis(), 50, false);
+		let h = Harness::with_parents(vec![parent.clone()]);
+		for slot in [49, 50] {
+			let child = with_slot(babe_child(&parent, 51, false), slot);
+			let result = block_on(h.block_import.import_block(verified(child, 0)));
+			assert!(matches!(result, Err(ConsensusError::ClientImport(_))), "slot {slot}");
+		}
+		assert!(h.babe.seen().is_empty());
+		block_on(h.block_import.import_block(verified(babe_child(&parent, 51, false), 0))).unwrap();
+		assert_eq!(h.babe.seen(), vec![51]);
+	}
+
+	#[test]
+	fn block_import_requires_the_epoch_announcement_exactly_in_the_first_block_of_an_epoch() {
+		let parent = babe_child(&genesis(), 50, false);
+		let h = Harness::with_parents(vec![parent.clone()]);
+		let import = |child, epoch_start| {
+			block_on(h.block_import.import_block(verified(child, epoch_start)))
+		};
+		// An epoch starting at slot 51 makes the child at slot 51 its first block.
+		assert!(import(babe_child(&parent, 51, false), 51).is_err());
+		assert!(import(announcing_next_epoch(babe_child(&parent, 51, false)), 10).is_err());
+		assert!(h.babe.seen().is_empty());
+		import(announcing_next_epoch(babe_child(&parent, 51, false)), 51).unwrap();
+		import(babe_child(&parent, 51, false), 10).unwrap();
+		assert_eq!(h.babe.seen(), vec![51, 51]);
+	}
+
+	#[test]
+	fn block_import_leaves_unverified_blocks_and_unknown_parents_to_babe() {
+		let parent = babe_child(&genesis(), 50, false);
+		let h = Harness::with_parents(vec![parent.clone()]);
+		// No descriptor: the BABE verifier skipped verification (warp sync, state, block gap).
+		h.import(with_slot(babe_child(&parent, 51, false), 50));
+		// Unknown parent.
+		let orphan = with_slot(babe_child(&babe_child(&genesis(), 60, false), 61, false), 1);
+		block_on(h.block_import.import_block(verified(orphan, 0))).unwrap();
+		assert_eq!(h.babe.seen(), vec![51, 61]);
 	}
 
 	#[test]

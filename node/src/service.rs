@@ -568,6 +568,10 @@ pub fn new_partial(
 		),
 		Box::new(crate::warp_ledger_sync::block_import::GatedBlockImport::new(
 			EngineDispatchBlockImport::new(
+				{
+					let client = client.clone();
+					Arc::new(move |hash| client.header(hash).map_err(|e| e.to_string()))
+				},
 				AuraWeightBlockImport::new(
 					grandpa_block_import.clone(),
 					in_block_gap(client.clone()),
