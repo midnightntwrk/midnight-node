@@ -21,6 +21,7 @@ extern crate alloc;
 // Re-export pallet items so that they can be accessed from the crate namespace.
 pub use pallet::*;
 
+pub mod extensions;
 pub mod migrations;
 
 mod runtime_api;
@@ -46,7 +47,7 @@ mod benchmarking;
 #[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
 pub mod pallet {
 	use crate::alloc::string::ToString;
-	use frame_support::dispatch::GetDispatchInfo;
+	use frame_support::dispatch::{DispatchInfo, GetDispatchInfo};
 	use frame_support::{ensure, pallet_prelude::*, sp_runtime::traits::UniqueSaturatedInto};
 	use frame_system::pallet_prelude::*;
 	use midnight_primitives::LedgerBlockContextProvider;
@@ -143,6 +144,25 @@ pub mod pallet {
 		/// `get_decoded_transaction` will materialize from a transaction.
 		#[pallet::constant]
 		type MaxDecodedTxItems: Get<u32>;
+
+		// The aggregated origin which the dispatch will take.
+		type RuntimeOrigin: OriginTrait<PalletsOrigin = Self::PalletsOrigin>
+			+ From<Self::PalletsOrigin>
+			+ IsType<<Self as frame_system::Config>::RuntimeOrigin>;
+
+		// The caller origin, overarching type of all pallets origins.
+		type PalletsOrigin: From<Origin> + TryInto<Origin, Error = Self::PalletsOrigin>;
+
+		/// Authorized Origin
+		type AuthorizedOrigin: EnsureOrigin<<Self as frame_system::Config>::RuntimeOrigin, Success = ()>;
+	}
+
+	#[pallet::origin]
+	#[derive(
+		Clone, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo,
+	)]
+	pub enum Origin {
+		Authorized,
 	}
 
 	// The pallet's runtime storage items.
@@ -403,7 +423,9 @@ pub mod pallet {
 	impl<T: Config> Pallet<T> {
 		#[pallet::call_index(0)]
 		#[pallet::weight(Pallet::<T>::get_tx_weight(midnight_tx))]
-		pub fn send_mn_transaction(_origin: OriginFor<T>, midnight_tx: Vec<u8>) -> DispatchResult {
+		pub fn send_mn_transaction(origin: OriginFor<T>, midnight_tx: Vec<u8>) -> DispatchResult {
+			T::AuthorizedOrigin::ensure_origin(origin)?;
+
 			let state_key = StateKey::<T>::get();
 			let block_context = Self::get_block_context();
 			let runtime_version = <frame_system::Pallet<T>>::runtime_version().spec_version;
@@ -483,58 +505,6 @@ pub mod pallet {
 		}
 	}
 
-	#[pallet::validate_unsigned]
-	#[allow(deprecated)]
-	impl<T: Config> ValidateUnsigned for Pallet<T> {
-		type Call = Call<T>;
-		fn validate_unsigned(_source: TransactionSource, call: &Self::Call) -> TransactionValidity {
-			let mut block_context = Self::get_block_context();
-			let slot_duration: u64 = T::SlotDuration::get().unique_saturated_into();
-			let slot_duration_secs = slot_duration.saturating_div(1000);
-
-			// Simulate the expected next block time during validation.
-			// This is needed to avoid potential `OutOfDustValidityWindow` tx validation errors where `ctime > tblock`.
-			// During transaction pool validation, the stored Timestamp still corresponds to the last produced block.
-			// Validity is increased by `slot_duration_secs * MaxSkippedSlots` to prevent the node
-			// from rejecting potentially valid transactions if an AURA block production slots are skipped.
-			let skipped_slots_margin =
-				slot_duration_secs.saturating_mul(MaxSkippedSlots::<T>::get() as u64);
-			block_context.tblock = block_context
-				.tblock
-				.saturating_add(slot_duration_secs)
-				.saturating_add(skipped_slots_margin);
-
-			Self::validate_unsigned(call, block_context)
-		}
-
-		fn pre_dispatch(call: &Self::Call) -> Result<(), TransactionValidityError> {
-			let Call::send_mn_transaction { midnight_tx } = call else {
-				return Err(Self::invalid_transaction(Default::default()));
-			};
-
-			// Substrate's Bare extrinsic path runs pallet pre_dispatch before the
-			// CheckWeight extension, so we pre-check here to avoid expensive ledger
-			// validation for txs that won't fit in the block.
-			Self::check_weight(call)?;
-
-			let block_context = Self::get_block_context();
-			let state_key = StateKey::<T>::get();
-			let runtime_version = <frame_system::Pallet<T>>::runtime_version().spec_version;
-
-			Self::ensure_declared_nodes_within_limit(midnight_tx)
-				.map_err(|e| Self::invalid_transaction(e.into()))?;
-
-			LedgerApi::validate_guaranteed_execution(
-				&state_key,
-				midnight_tx,
-				block_context,
-				runtime_version,
-			)
-			.map_err(|e| Self::invalid_transaction(e.into()))?;
-			Ok(())
-		}
-	}
-
 	// grcov-excl-start
 	impl<T: Config> Pallet<T> {
 		pub fn initialize_state(network_id: &str, state_key: &[u8]) {
@@ -558,7 +528,7 @@ pub mod pallet {
 		/// Refuse a payload declaring more structure than any real transaction has, before
 		/// the ledger deserializes it. Reachable with arbitrary bytes over the runtime API
 		/// and, via `validate_unsigned`, once per submitted extrinsic ahead of any fee.
-		fn ensure_declared_nodes_within_limit(tx: &[u8]) -> Result<(), LedgerApiError> {
+		pub fn ensure_declared_nodes_within_limit(tx: &[u8]) -> Result<(), LedgerApiError> {
 			match LedgerTypes::declared_node_count(tx) {
 				Ok(nodes) if nodes > MaxTransactionNodes::<T>::get() => {
 					Err(LedgerApiError::Transaction(TransactionError::Malformed(
@@ -610,8 +580,8 @@ pub mod pallet {
 		/// Assumes that Dispatch class has both max_total and reserved limits set.
 		/// Assumes that `frame_system::extensions::check_weight::calculate_consumed_weight` is
 		/// called later
-		fn check_weight(call: &Call<T>) -> Result<(), TransactionValidityError> {
-			let info = call.get_dispatch_info();
+		pub fn check_weight(info: &DispatchInfo) -> Result<(), TransactionValidityError> {
+			// let info = call.get_dispatch_info();
 			let maximum_weight = T::BlockWeights::get();
 			let mut all_weight = <frame_system::Pallet<T>>::block_weight();
 
@@ -636,41 +606,6 @@ pub mod pallet {
 
 			ensure!(!class_limit_hit && !block_limit_hit, InvalidTransaction::ExhaustsResources);
 			Ok(())
-		}
-
-		//todo annotate with exclude for non test runs
-		fn invalid_transaction(error_code: u8) -> TransactionValidityError {
-			TransactionValidityError::Invalid(InvalidTransaction::Custom(error_code))
-		}
-
-		fn validate_unsigned(call: &Call<T>, block_context: BlockContext) -> TransactionValidity {
-			if let Call::send_mn_transaction { midnight_tx } = call {
-				let state_key = StateKey::<T>::get();
-				let runtime_version = <frame_system::Pallet<T>>::runtime_version().spec_version;
-				let max_weight = T::BlockWeights::get().max_block.ref_time();
-
-				Self::ensure_declared_nodes_within_limit(midnight_tx)
-					.map_err(|e| Self::invalid_transaction(e.into()))?;
-
-				let tx_hash = LedgerApi::validate_transaction(
-					&state_key,
-					midnight_tx,
-					block_context,
-					runtime_version,
-					max_weight,
-				)
-				.map_err(|e| Self::invalid_transaction(e.into()))?;
-
-				ValidTransaction::with_tag_prefix("Midnight")
-					// Transactions can live in the pool for max 600 blocks before they must be revalidated
-					.longevity(600)
-					.and_provides(tx_hash)
-					.build()
-			} else {
-				// grcov-excl-start
-				Err(Self::invalid_transaction(Default::default()))
-				// grcov-excl-stop
-			}
 		}
 
 		pub fn get_unclaimed_amount(beneficiary: &[u8]) -> Result<u128, LedgerApiError> {

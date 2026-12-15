@@ -16,16 +16,18 @@
 
 use super::*;
 use crate::{
-	Call as MidnightCall, mock,
-	mock::{RuntimeOrigin, Test},
+	Call as MidnightCall,
+	extensions::AuthorizeTransaction,
+	mock::{self, RuntimeOrigin, Test},
 };
 use assert_matches::assert_matches;
 use frame_support::{
 	assert_err, assert_ok,
+	dispatch::{GetDispatchInfo as _, PostDispatchInfo},
 	pallet_prelude::Weight,
-	traits::{OnFinalize, OnInitialize},
+	traits::{EnsureOrigin, OnFinalize, OnInitialize, PalletInfoAccess},
 };
-use frame_system::RawOrigin;
+use frame_system::{RawOrigin, offchain::CreateTransaction};
 use midnight_node_ledger::types::active_version::{
 	BlockContext, DeserializationError, LedgerApiError, MalformedError, TransactionError,
 };
@@ -35,8 +37,14 @@ use midnight_node_res::{
 		CHECK_TX, CONTRACT_ADDR, DEPLOY_TX, MAINTENANCE_TX, STORE_TX, ZSWAP_TX,
 	},
 };
+use parity_scale_codec::Encode as _;
 use sp_runtime::{
-	traits::ValidateUnsigned,
+	ApplyExtrinsicResultWithInfo, ModuleInvalidity,
+	generic::UncheckedExtrinsic,
+	traits::{
+		BlindCheckable, Checkable, CheckedConversion, DispatchTransaction as _,
+		TransactionExtension, TxBaseImplication, ValidateUnsigned,
+	},
 	transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
 };
 use test_log::test;
@@ -77,10 +85,6 @@ fn begin_block(block_number: u64, parent_ts: u64, block_ts: u64) {
 /// tests in that crate.
 const TBLOCK_CORRECTION_OFFSET_SECS: u64 = 12;
 
-fn send_mn_transaction(tx: Vec<u8>) -> sp_runtime::DispatchResult {
-	mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), tx)
-}
-
 /// A block timestamp shortly after `block_context`'s, distinct on every call.
 ///
 /// The strict transaction-validation cache is a process-global static keyed by
@@ -94,6 +98,22 @@ fn uncached_block_ts(block_context: &BlockContext) -> u64 {
 	block_context.tblock + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+fn apply_midnight_tx(midnight_tx: Vec<u8>) -> ApplyExtrinsicResultWithInfo<PostDispatchInfo> {
+	let tx_ext = crate::extensions::AuthorizeTransaction::<Test>::default();
+
+	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
+	let info = call.get_dispatch_info();
+	let len = call.encoded_size();
+	tx_ext.dispatch_transaction(RuntimeOrigin::none(), call, &info, len, 0)
+}
+
+fn module_invalidity(error: LedgerApiError) -> TransactionValidityError {
+	TransactionValidityError::Invalid(InvalidTransaction::Module(ModuleInvalidity {
+		index: <Pallet<Test> as PalletInfoAccess>::index() as u8,
+		error: u8::from(error).into(),
+	}))
+}
+
 #[test]
 fn test_send_mn_transaction() {
 	mock::new_test_ext().execute_with(|| {
@@ -101,7 +121,7 @@ fn test_send_mn_transaction() {
 			midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
 		init_ledger_state(block_context.into());
 
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), tx));
+		assert_matches!(apply_midnight_tx(tx), Ok(Ok(_)));
 
 		// Check emitted events
 		let events = mock::midnight_events();
@@ -116,12 +136,9 @@ fn test_send_mn_transaction_malformed_tx() {
 		init_ledger_state(BlockContext::default());
 
 		let bytes = vec![1, 2, 3];
-		let error: sp_runtime::DispatchError =
-			Error::<Test>::Deserialization(DeserializationError::Transaction).into();
-		assert_err!(
-			mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), bytes.clone()),
-			error
-		);
+		let err =
+			module_invalidity(LedgerApiError::Deserialization(DeserializationError::Transaction));
+		assert_err!(apply_midnight_tx(bytes.clone()), err);
 
 		// Check emitted events
 		assert!(mock::midnight_events().is_empty());
@@ -135,11 +152,8 @@ fn test_send_mn_transaction_invalid_tx() {
 			midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(STORE_TX);
 		init_ledger_state(block_context.into());
 
-		let error: sp_runtime::DispatchError = Error::<Test>::Transaction(
-			TransactionError::Malformed(MalformedError::ContractNotPresent),
-		)
-		.into();
-		assert_err!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), tx), error);
+		let err = module_invalidity(LedgerApiError::ContractNotPresent);
+		assert_err!(apply_midnight_tx(tx), err);
 
 		// Check emitted events
 		assert!(mock::midnight_events().is_empty());
@@ -160,16 +174,16 @@ fn test_get_contract_state() {
 
 		init_ledger_state(block_context_deploy.into());
 
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), tx_deploy));
+		assert_ok!(apply_midnight_tx(tx_deploy));
 		process_block(2, block_context_store.into());
 
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), tx_store));
+		assert_ok!(apply_midnight_tx(tx_store));
 		process_block(3, block_context_check.into());
 
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), tx_check));
+		assert_ok!(apply_midnight_tx(tx_check));
 		process_block(4, block_context_maintenance.into());
 
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), tx_maintenance));
+		assert_ok!(apply_midnight_tx(tx_maintenance));
 
 		let addr = hex::decode(CONTRACT_ADDR).expect("Address should be a valid hex code");
 
@@ -187,7 +201,7 @@ fn test_get_contract_state_not_present() {
 		let addr = hex::decode(CONTRACT_ADDR).expect("Address should be a valid hex code");
 
 		let result = mock::Midnight::get_contract_state(&addr);
-		assert_eq!(result, Err(LedgerApiError::ContractNotPresent));
+		assert_err!(result, LedgerApiError::ContractNotPresent);
 	})
 }
 
@@ -199,79 +213,107 @@ fn test_get_unclaimed_amount_beneficiary_not_found() {
 		// A 32-byte address that has never had any unclaimed rewards in the genesis state
 		let addr = [0u8; 32];
 		let result = mock::Midnight::get_unclaimed_amount(&addr);
-		assert_eq!(result, Err(LedgerApiError::BeneficiaryNotFound));
+		assert_err!(result, LedgerApiError::BeneficiaryNotFound);
 	})
 }
 
 #[test]
 fn test_validation_works() {
-	let (tx, block_context) =
+	let (midnight_tx, block_context) =
 		midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
 
-	let call = MidnightCall::send_mn_transaction { midnight_tx: tx };
+	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.into());
 
-		assert_ok!(<mock::Midnight as ValidateUnsigned>::validate_unsigned(
-			TransactionSource::External,
-			&call
-		));
+		let auth = AuthorizeTransaction::<Test>::default();
+		let (_valid_tx, _val, origin) = auth
+			.validate_only(
+				RuntimeOrigin::none(),
+				&call,
+				&call.get_dispatch_info(),
+				call.encoded_size(),
+				TransactionSource::External,
+				0,
+			)
+			.expect("validation failed");
+
+		mock::EnsureAuthorized::ensure_origin(origin).expect("origin != Authorized");
 	})
 }
 
 #[test]
 fn test_validation_fails() {
-	let call = MidnightCall::send_mn_transaction { midnight_tx: vec![1, 2, 3] };
+	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction {
+		midnight_tx: vec![1, 2, 3],
+	});
 
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(BlockContext::default());
 
-		assert_err!(
-			<mock::Midnight as ValidateUnsigned>::validate_unsigned(
-				TransactionSource::External,
-				&call
-			),
-			//todo here
-			TransactionValidityError::Invalid(InvalidTransaction::Custom(
-				LedgerApiError::Deserialization(DeserializationError::Transaction).into()
-			))
+		let auth = AuthorizeTransaction::<Test>::default();
+		let res = auth.validate_only(
+			RuntimeOrigin::none(),
+			&call,
+			&call.get_dispatch_info(),
+			call.encoded_size(),
+			TransactionSource::External,
+			0,
 		);
+
+		let expected_err =
+			module_invalidity(LedgerApiError::Deserialization(DeserializationError::Transaction));
+
+		assert_eq!(res.err(), Some(expected_err));
 	});
 }
 
 #[test]
-fn test_pre_dispatch_accepts_valid_transaction() {
-	let (tx, block_context) =
+fn test_prepare_accepts_valid_transaction() {
+	let (midnight_tx, block_context) =
 		midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
 
-	let call = MidnightCall::send_mn_transaction { midnight_tx: tx };
+	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.into());
 
-		// pre_dispatch should succeed for a valid transaction
-		assert_ok!(<mock::Midnight as ValidateUnsigned>::pre_dispatch(&call));
+		let auth = AuthorizeTransaction::<Test>::default();
+		let res = auth.prepare(
+			(),
+			&RuntimeOrigin::none(),
+			&call,
+			&call.get_dispatch_info(),
+			call.encoded_size(),
+		);
+
+		// prepare should succeed for a valid transaction
+		assert_ok!(res);
 	})
 }
 
 #[test]
-fn test_pre_dispatch_rejects_contract_not_present() {
+fn test_prepare_rejects_contract_not_present() {
 	// STORE_TX requires a deployed contract, so without DEPLOY_TX it will fail
 	// This tests the DDoS mitigation: transactions that would fail the guaranteed
 	// part are rejected at pre_dispatch time, before consuming blockspace.
-	let (tx, block_context) =
+	let (midnight_tx, block_context) =
 		midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(STORE_TX);
 
-	let call = MidnightCall::send_mn_transaction { midnight_tx: tx };
+	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.into());
 		// Note: DEPLOY_TX not applied - contract doesn't exist
 
-		// pre_dispatch should fail because the contract doesn't exist
-		let result = <mock::Midnight as ValidateUnsigned>::pre_dispatch(&call);
-		assert!(
-			result.is_err(),
-			"pre_dispatch should reject transaction with missing contract dependency"
+		let auth = AuthorizeTransaction::<Test>::default();
+		let res = auth.prepare(
+			(),
+			&RuntimeOrigin::none(),
+			&call,
+			&call.get_dispatch_info(),
+			call.encoded_size(),
 		);
+
+		assert!(res.is_err(), "prepare should reject transaction with missing contract dependency");
 	});
 }
 
@@ -565,8 +607,10 @@ fn test_tblock_correction_not_applied_by_the_current_runtime() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.clone());
 		begin_block(1, parent_ts, uncached_block_ts(&block_context));
+		let origin: RuntimeOrigin = crate::Origin::Authorized.into();
 
-		assert_ok!(send_mn_transaction(tx.clone()));
+		assert_ok!(mock::Midnight::send_mn_transaction(origin, tx));
+		//assert_ok!(send_mn_transaction(tx.clone()));
 	});
 }
 

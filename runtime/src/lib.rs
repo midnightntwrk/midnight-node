@@ -28,6 +28,7 @@ use authority_selection_inherents::{
 	RegistrationDataError, StakeError, select_authorities, validate_permissioned_candidate_data,
 };
 
+use frame_support::traits::EnsureOrigin;
 pub use frame_support::{
 	BoundedVec, PalletId, StorageValue,
 	genesis_builder_helper::{build_state, get_preset},
@@ -720,6 +721,24 @@ impl Get<BlockReward> for LedgerBlockReward {
 	}
 }
 
+/// Type that enables any pallet to ask for a coowner origin.
+pub struct EnsureAuthorized;
+impl EnsureOrigin<RuntimeOrigin> for EnsureAuthorized {
+	type Success = ();
+
+	fn try_origin(o: RuntimeOrigin) -> Result<Self::Success, RuntimeOrigin> {
+		match o.clone().into() {
+			Ok(pallet_midnight::Origin::Authorized) => Ok(()),
+			_ => Err(o),
+		}
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn try_successful_origin() -> Result<RuntimeOrigin, ()> {
+		unimplemented!()
+	}
+}
+
 /// Configure the pallet-midnight in pallets/midnight.
 impl pallet_midnight::Config for Runtime {
 	type BlockReward = LedgerBlockReward;
@@ -727,6 +746,9 @@ impl pallet_midnight::Config for Runtime {
 	// Bounds RPC response size, not work. Must exceed the operations `MaxTransactionNodes`
 	// admits, so the node cap binds first.
 	type MaxDecodedTxItems = ConstU32<4096>;
+	type RuntimeOrigin = RuntimeOrigin;
+	type PalletsOrigin = OriginCaller;
+	type AuthorizedOrigin = EnsureAuthorized;
 }
 
 /// Configure the pallet-midnight in pallets/midnight.
@@ -1225,6 +1247,7 @@ pub type TxExtension = (
 	frame_system::CheckWeight<Runtime>,
 	CheckCallFilter,
 	pallet_throttle::CheckThrottle<Runtime>,
+	pallet_midnight::extensions::AuthorizeTransaction<Runtime>,
 	frame_system::WeightReclaim<Runtime>,
 );
 

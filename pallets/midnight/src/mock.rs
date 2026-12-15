@@ -16,13 +16,14 @@ use crate as pallet_midnight;
 use frame_support::{
 	pallet_prelude::Weight,
 	parameter_types,
-	traits::{ConstU16, ConstU64},
+	traits::{ConstU16, ConstU64, EnsureOrigin},
 	weights::constants::WEIGHT_REF_TIME_PER_SECOND,
 };
 
 use sp_core::H256;
 use sp_runtime::{
 	BuildStorage, Perbill,
+	testing::TestXt,
 	traits::{BlakeTwo256, Get, IdentityLookup},
 };
 
@@ -37,6 +38,28 @@ frame_support::construct_runtime!(
 		Midnight: pallet_midnight = 5,
 	}
 );
+
+type TxExtension = crate::extensions::AuthorizeTransaction<Test>;
+pub type Extrinsic = TestXt<RuntimeCall, TxExtension>;
+
+impl<LocalCall> frame_system::offchain::CreateTransactionBase<LocalCall> for Test
+where
+	RuntimeCall: From<LocalCall>,
+{
+	type RuntimeCall = RuntimeCall;
+	type Extrinsic = Extrinsic;
+}
+
+impl<LocalCall> frame_system::offchain::CreateTransaction<LocalCall> for Test
+where
+	RuntimeCall: From<LocalCall>,
+{
+	type Extension = TxExtension;
+
+	fn create_transaction(call: RuntimeCall, extension: Self::Extension) -> Self::Extrinsic {
+		Extrinsic::new_transaction(call, extension)
+	}
+}
 
 impl frame_system::Config for Test {
 	type BaseCallFilter = frame_support::traits::Everything;
@@ -99,10 +122,29 @@ impl Get<BlockReward> for LedgerBlockReward {
 	}
 }
 
+pub struct EnsureAuthorized;
+impl EnsureOrigin<RuntimeOrigin> for EnsureAuthorized {
+	type Success = ();
+
+	fn try_origin(o: RuntimeOrigin) -> Result<Self::Success, RuntimeOrigin> {
+		match o.clone().into() {
+			Ok(crate::Origin::Authorized) => Ok(()),
+			_ => Err(o),
+		}
+	}
+}
+
 impl pallet_midnight::Config for Test {
 	type BlockReward = LedgerBlockReward;
 	type SlotDuration = ConstU64<SLOT_DURATION>;
 	type MaxDecodedTxItems = frame_support::traits::ConstU32<4096>;
+
+	type RuntimeOrigin = RuntimeOrigin;
+
+	type PalletsOrigin = OriginCaller;
+
+	#[doc = " Authorized Origin"]
+	type AuthorizedOrigin = EnsureAuthorized;
 }
 
 // Build genesis storage according to the mock runtime. Calls run as block execution.
