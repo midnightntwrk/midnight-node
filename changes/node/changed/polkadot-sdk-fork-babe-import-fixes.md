@@ -12,4 +12,4 @@ paritytech/polkadot-sdk#14305 and paritytech/polkadot-sdk#14325, cherry-picked f
 
 Both are node-only fixes: block validity does not change.
 
-PR: <link to PR>
+PR: https://github.com/midnightntwrk/midnight-node/pull/2624
