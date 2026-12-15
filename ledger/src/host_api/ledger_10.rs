@@ -114,7 +114,6 @@ fn apply_transaction_inner(
 	tx: &[u8],
 	block_context: BlockContext,
 	runtime_version: u32,
-	filter_only_failed_segments: bool,
 	net_intra_tx_utxos: bool,
 ) -> Result<TransactionAppliedStateRootV2, LedgerApiError> {
 	with_bridge!(
@@ -126,7 +125,6 @@ fn apply_transaction_inner(
 			state_key,
 			tx,
 			block_context,
-			filter_only_failed_segments,
 			net_intra_tx_utxos,
 			runtime_version,
 			/* skew_tblock */ false,
@@ -262,7 +260,6 @@ pub trait Ledger10Bridge {
 			tx,
 			block_context,
 			runtime_version,
-			/* filter_only_failed_segments */ true,
 			/* net_intra_tx_utxos */ true,
 		)
 	}

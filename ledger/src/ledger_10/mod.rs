@@ -95,7 +95,6 @@ use {
 	},
 	std::{
 		any::Any,
-		collections::BTreeMap,
 		sync::Arc,
 		time::{Duration, Instant},
 	},
@@ -403,7 +402,6 @@ where
 		state_key: &[u8],
 		tx_serialized: &[u8],
 		block_context: BlockContext,
-		filter_only_failed_segments: bool,
 		net_intra_tx_utxos: bool,
 		runtime_version: u32,
 		skew_tblock: bool,
@@ -473,15 +471,16 @@ where
 		);
 		let mut utxos = tx.unshielded_utxos();
 
-		let mut failed_segments = vec![];
-		let excluded_segments =
+		let failed_segments: Vec<u16> =
 			if let TransactionAppliedStage::PartialSuccess(segments) = applied_stage {
-				// Remove from `utxos` the `segments` that failed
 				utxos.remove_failed_segments(&segments);
-				failed_segments = segments_to_exclude(&segments, true);
-				Some(segments_to_exclude(&segments, filter_only_failed_segments))
+				segments
+					.iter()
+					.filter(|(_, result)| result.is_err())
+					.map(|(id, _)| *id)
+					.collect()
 			} else {
-				None
+				vec![]
 			};
 		log::trace!(
 			target: LOG_TARGET,
@@ -490,7 +489,7 @@ where
 			start_tx_processing_time.elapsed().as_millis()
 		);
 
-		let operations = tx.calls_and_deploys(excluded_segments);
+		let operations = tx.calls_and_deploys(Some(failed_segments.clone()));
 		log::trace!(
 			target: LOG_TARGET,
 			"⏱️  Ops built (elapsed_ms={})",
@@ -1777,19 +1776,6 @@ fn well_formed_tblock<D: DB>(
 	}
 }
 
-/// Segments whose contract actions are withheld from the emitted event.
-///
-/// `only_failed = false` is the v1 `apply_transaction` behaviour, kept for replaying old blocks:
-/// every attempted segment is excluded, succeeding ones included.
-#[cfg(feature = "std")]
-fn segments_to_exclude<E>(segments: &BTreeMap<u16, Result<(), E>>, only_failed: bool) -> Vec<u16> {
-	segments
-		.iter()
-		.filter(|(_, result)| !only_failed || result.is_err())
-		.map(|(segment_id, _)| *segment_id)
-		.collect()
-}
-
 /// Key for a `VerifiedTransaction` in the strict cache.
 ///
 /// Keyed on the timestamp [`well_formed_tblock`] resolves to rather than `block_context.tblock`,
@@ -2395,18 +2381,6 @@ mod tests {
 		}
 	}
 
-	#[test]
-	fn segments_to_exclude_v2_withholds_only_failed_segments() {
-		let segments: BTreeMap<u16, Result<(), ()>> =
-			[(0, Ok(())), (1, Err(())), (2, Ok(()))].into_iter().collect();
-
-		// v2: the guaranteed segment and the succeeding fallible segment keep their events.
-		assert_eq!(segments_to_exclude(&segments, true), vec![1]);
-
-		// v1 (historical replay): everything attempted is withheld.
-		assert_eq!(segments_to_exclude(&segments, false), vec![0, 1, 2]);
-	}
-
 	/// `validate_unsigned` and `pre_dispatch` reach these with caller bytes ahead of any fee,
 	/// and before `CheckWeight` can reject a bare extrinsic on length.
 	#[test]
@@ -2605,7 +2579,7 @@ mod tests {
 			(
 				TestBridge::validate_transaction(ext, &key, &tx, bc(), rv, 1, false, new),
 				TestBridge::validate_guaranteed_execution(ext, &key, &tx, bc(), rv, false, new),
-				TestBridge::apply_transaction(ext, &key, &tx, bc(), true, new, rv, false),
+				TestBridge::apply_transaction(ext, &key, &tx, bc(), new, rv, false),
 			)
 		};
 
@@ -2690,7 +2664,6 @@ mod tests {
 			&key,
 			&tx,
 			BlockContext::default(),
-			true,
 			true,
 			1,
 			false,
