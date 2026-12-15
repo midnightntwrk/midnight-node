@@ -2622,4 +2622,80 @@ mod tests {
 		dispatched.expect("old versions do not check at pre_dispatch");
 		assert_eq!(applied.err(), Some(LedgerApiError::HostApiError), "old verdict replays");
 	}
+
+	#[test]
+	fn apply_reports_only_the_failed_fallible_segments() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+		type TestIntent = Intent<TransactionSignature, ProofMarker, PedersenRandomness, DefaultDB>;
+		const NETWORK: &str = "undeployed";
+		const VALUE: u128 = 1_000_000;
+
+		let mut params = INITIAL_PARAMETERS;
+		params.fee_prices.overall_price = FixedPoint::ZERO;
+		let state = LedgerState::with_genesis_settings(NETWORK, params, 0, MAX_SUPPLY, 0).unwrap();
+
+		let mut rng = StdRng::seed_from_u64(0x5e6_f411);
+		let sk = SigningKey::Schnorr(schnorr::SigningKey::sample(&mut rng));
+		let vk = sk.verifying_key();
+		let (r1, r2) = (rng.r#gen(), rng.r#gen());
+		let offer = |inputs: Vec<UtxoSpend>, outputs: Vec<UtxoOutput>| {
+			let (inputs, outputs, signatures) = (inputs.into(), outputs.into(), vec![].into());
+			Some(Sp::new(UnshieldedOffer { inputs, outputs, signatures }))
+		};
+		let intent = |binding_commitment, fallible_unshielded_offer| TestIntent {
+			guaranteed_unshielded_offer: None,
+			fallible_unshielded_offer,
+			actions: vec![].into(),
+			dust_actions: None,
+			ttl: Timestamp::from_secs(0),
+			binding_commitment,
+		};
+
+		let output = UtxoOutput { owner: vk.clone().into(), type_: NIGHT, value: VALUE };
+		let succeeds = intent(r1, offer(vec![], vec![]));
+		// Spends an output of an intent that is never applied, so only apply rejects it.
+		let never_created = intent(r2, offer(vec![], vec![output])).erase_proofs();
+		let missing = UtxoSpend {
+			intent_hash: never_created.erase_signatures().intent_hash(0),
+			output_no: 0,
+			owner: vk,
+			type_: NIGHT,
+			value: VALUE,
+		};
+		let fails = intent(r2, offer(vec![missing], vec![]))
+			.sign(&mut rng, 2, &[], &[sk], &[])
+			.unwrap();
+		let tx = LedgerTransaction::Standard(StandardTransaction {
+			network_id: NETWORK.into(),
+			intents: [(1, succeeds), (2, fails)].into_iter().collect(),
+			guaranteed_coins: None,
+			fallible_coins: StorageHashMap::new(),
+			binding_randomness: r1 + r2,
+		})
+		.seal(rng.split());
+
+		let api = api::new();
+		let tx = api.tagged_serialize(&tx).unwrap();
+		let mut ledger = default_storage::<DefaultDB>().arena.alloc(Ledger::new(state));
+		ledger.persist();
+		let key = api.tagged_serialize(&ledger.as_typed_key()).unwrap();
+		let mut test_ext = sp_io::TestExternalities::default();
+
+		let applied = TestBridge::apply_transaction(
+			&mut test_ext.ext(),
+			&key,
+			&tx,
+			BlockContext::default(),
+			true,
+			true,
+			1,
+			false,
+		)
+		.expect("guaranteed segment applies");
+		assert_eq!(applied.failed_segments, vec![2]);
+	}
 }
