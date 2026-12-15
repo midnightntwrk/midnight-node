@@ -158,7 +158,9 @@ fn test_send_mn_transaction_invalid_tx() {
 			midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(STORE_TX);
 		init_ledger_state(block_context.into());
 
-		let err = module_invalidity(LedgerApiError::ContractNotPresent);
+		let err = module_invalidity(LedgerApiError::Transaction(TransactionError::Malformed(
+			MalformedError::ContractNotPresent,
+		)));
 		assert_err!(apply_midnight_tx(tx), err);
 
 		// Check emitted events
