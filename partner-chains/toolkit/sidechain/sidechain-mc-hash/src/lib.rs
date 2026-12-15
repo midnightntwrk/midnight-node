@@ -262,6 +262,20 @@ pub enum McHashInherentError {
 	AwaitingCardanoData(McBlockHash),
 }
 
+impl McHashInherentError {
+	/// Whether the block's Cardano reference itself is wrong, rather than our Cardano data being
+	/// unavailable or lagging. Such a block is invalid and its sender can be penalised.
+	pub fn is_invalid_reference(&self) -> bool {
+		matches!(
+			self,
+			Self::McStateReferenceInvalid(..)
+				| Self::McStateReferenceRegressed(..)
+				| Self::DigestError(_)
+				| Self::SlotTooBig
+		)
+	}
+}
+
 impl From<MainchainBlock> for McHashInherentDataProvider {
 	fn from(mc_block: MainchainBlock) -> Self {
 		Self { mc_block, previous_mc_block: None }

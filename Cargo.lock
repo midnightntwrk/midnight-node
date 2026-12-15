@@ -15448,6 +15448,8 @@ dependencies = [
  "sc-network",
  "sc-network-test",
  "sc-transaction-pool-api",
+ "sidechain-domain",
+ "sidechain-mc-hash",
  "sp-api",
  "sp-block-builder",
  "sp-blockchain",

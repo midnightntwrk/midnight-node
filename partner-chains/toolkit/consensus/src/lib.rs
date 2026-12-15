@@ -22,7 +22,6 @@ mod verifier;
 
 pub use block_import::{PartnerChainsBlockImport, PartnerChainsBodyRestore};
 pub use block_proposal::{PartnerChainsProposer, PartnerChainsProposerFactory};
-pub use inherent_check::InvalidBlockData;
 pub use sp_partner_chains_consensus::InherentDigest;
 pub use verifier::{PartnerChainsVerifier, SlotExtractor};
 

@@ -1,5 +1,5 @@
 use crate::InherentDigest;
-use crate::inherent_check::check_partner_chains_inherents;
+use crate::inherent_check::{InherentCheckError, check_partner_chains_inherents};
 use sc_consensus::block_import::BlockImportParams;
 use sc_consensus::import_queue::Verifier;
 use sp_api::{ApiExt, ProvideRuntimeApi};
@@ -98,7 +98,7 @@ where
 			block.post_hash(),
 		)
 		.await
-		.map_err(String::from)?;
+		.map_err(|(InherentCheckError::InvalidBlock(e) | InherentCheckError::Unavailable(e))| e)?;
 
 		Ok(block)
 	}

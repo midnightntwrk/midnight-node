@@ -172,9 +172,10 @@ where
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::InvalidBlockData;
 	use crate::test_support::*;
 	use sc_consensus::block_import::ForkChoiceStrategy;
+	use sidechain_domain::McBlockHash;
+	use sidechain_mc_hash::McHashInherentError;
 	use sp_api::CallContext;
 	use std::sync::Mutex;
 	use std::sync::atomic::{AtomicBool, Ordering};
@@ -330,14 +331,20 @@ mod tests {
 		_: <Block as BlockT>::Hash,
 		_: (Slot, u32),
 	) -> futures::future::Ready<Result<TestIDP, Box<dyn std::error::Error + Send + Sync>>> {
-		futures::future::ready(Err(Box::new(InvalidBlockData("unknown reference".into()))))
+		futures::future::ready(Err(Box::new(McHashInherentError::McStateReferenceInvalid(
+			McBlockHash([7; 32]),
+			Slot::from(1),
+			sp_timestamp::Timestamp::new(0),
+		))))
 	}
 
 	fn data_unavailable(
 		_: <Block as BlockT>::Hash,
 		_: (Slot, u32),
 	) -> futures::future::Ready<Result<TestIDP, Box<dyn std::error::Error + Send + Sync>>> {
-		futures::future::ready(Err("awaiting Cardano data".into()))
+		futures::future::ready(Err(Box::new(McHashInherentError::AwaitingCardanoData(
+			McBlockHash([7; 32]),
+		))))
 	}
 
 	#[tokio::test]
@@ -357,7 +364,7 @@ mod tests {
 		let result = sandwich.import.import_block(importable(Some(vec![]))).await;
 
 		assert!(
-			matches!(result, Err(ConsensusError::ClientImport(e)) if e.contains("awaiting Cardano data"))
+			matches!(result, Err(ConsensusError::ClientImport(e)) if e.contains("Awaiting fresh Cardano data"))
 		);
 		assert!(sandwich.terminal_received_body.lock().unwrap().is_none());
 	}

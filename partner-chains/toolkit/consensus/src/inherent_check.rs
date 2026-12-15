@@ -1,32 +1,14 @@
 use crate::{InherentDigest, SlotExtractor};
 use log::warn;
+use sidechain_mc_hash::McHashInherentError;
 use sp_api::{ApiExt, ProvideRuntimeApi};
 use sp_block_builder::{BlockBuilder as BlockBuilderApi, CheckInherentsError};
 use sp_consensus_slots::Slot;
 use sp_inherents::{CreateInherentDataProviders, InherentDataProvider};
 use sp_runtime::traits::{Block as BlockT, Header};
-use std::{error::Error, fmt, sync::Arc};
+use std::sync::Arc;
 
 const LOG_TARGET: &str = "partner-chains-consensus";
-
-/// Error an inherent data provider factory returns, boxed, when the block itself carries
-/// invalid data (e.g. a Cardano reference that a healthy Cardano view does not know), rather
-/// than when local data is unavailable. Such a block is rejected as bad and its sender
-/// penalised. Any other factory error is treated as local and transient.
-#[derive(Debug)]
-pub struct InvalidBlockData(pub Box<dyn Error + Send + Sync>);
-
-impl fmt::Display for InvalidBlockData {
-	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		self.0.fmt(f)
-	}
-}
-
-impl Error for InvalidBlockData {
-	fn source(&self) -> Option<&(dyn Error + 'static)> {
-		Some(self.0.as_ref())
-	}
-}
 
 /// Outcome of a failed [`check_partner_chains_inherents`].
 #[derive(Debug)]
@@ -35,20 +17,6 @@ pub(crate) enum InherentCheckError {
 	InvalidBlock(String),
 	/// The block could not be checked against local data; it may be valid.
 	Unavailable(String),
-}
-
-impl fmt::Display for InherentCheckError {
-	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		match self {
-			Self::InvalidBlock(e) | Self::Unavailable(e) => f.write_str(e),
-		}
-	}
-}
-
-impl From<InherentCheckError> for String {
-	fn from(e: InherentCheckError) -> String {
-		e.to_string()
-	}
 }
 
 /// The complete Partner Chains inherent check, shared by
@@ -95,7 +63,9 @@ where
 				.await
 				.map_err(|e| {
 					let msg = format!("Failed to create inherent data providers: {e}");
-					if e.downcast_ref::<InvalidBlockData>().is_some() {
+					if e.downcast_ref::<McHashInherentError>()
+						.is_some_and(|e| e.is_invalid_reference())
+					{
 						InherentCheckError::InvalidBlock(msg)
 					} else {
 						InherentCheckError::Unavailable(msg)

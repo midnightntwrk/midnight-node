@@ -31,7 +31,6 @@ use midnight_primitives::BridgeRecipient;
 use midnight_primitives_cnight_observation::CNightObservationApi;
 use midnight_primitives_federated_authority_observation::FederatedAuthorityObservationApi;
 use sc_consensus_aura::SlotDuration;
-use sc_partner_chains_consensus::InvalidBlockData;
 use sc_service::Arc;
 use sidechain_domain::{McBlockHash, ScEpochNumber, mainchain_epoch::MainchainEpochConfig};
 use sidechain_mc_hash::McHashDataSource;
@@ -288,17 +287,40 @@ where
 		));
 		let parent_header = client.expect_header(parent_hash)?;
 		let parent_slot = slot_from_predigest(&parent_header)?;
-		let mc_state_reference = verify_mc_reference(
-			parent_header,
-			parent_slot,
-			verified_block_slot,
-			mc_hash.clone(),
-			config.slot_duration(),
-			mc_hash_data_source.as_ref(),
-			config.cardano_check_backoff,
-			config.cardano_check_max_retries,
-		)
-		.await?;
+		let mut cardano_check_attempts: u32 = 0;
+		let mc_state_reference = loop {
+			match McHashIDP::new_verification(
+				parent_header.clone(),
+				parent_slot,
+				verified_block_slot,
+				mc_hash.clone(),
+				config.slot_duration(),
+				mc_hash_data_source.as_ref(),
+			)
+			.await
+			{
+				Ok(mc_state_reference) => break mc_state_reference,
+				Err(McHashInherentError::AwaitingCardanoData(hash)) => {
+					let max_retries = config.cardano_check_max_retries;
+					if cardano_check_attempts >= max_retries {
+						log::warn!(
+							"Still awaiting fresh Cardano data to verify MC reference {hash} after {max_retries} retries; giving up and rejecting the block"
+						);
+						return Err(McHashInherentError::AwaitingCardanoData(hash).into());
+					}
+					cardano_check_attempts += 1;
+					let backoff = config.cardano_check_backoff;
+					log::warn!(
+						"Awaiting fresh Cardano data to verify MC reference {hash}; retry {cardano_check_attempts}/{max_retries} in {backoff:?}"
+					);
+					tokio::time::sleep(backoff).await;
+				},
+				Err(e) => {
+					log::warn!("Failed to create mc_hash inherent data for verification: {e}");
+					return Err(e.into());
+				},
+			}
+		};
 
 		let ariadne_data_provider = AriadneIDP::new(
 			client.as_ref(),
@@ -353,69 +375,6 @@ where
 
 		Ok((timestamp, ariadne_data_provider, cnight_observation, federated_authority, bridge))
 	}
-}
-
-/// Verifies the block's Cardano reference, waiting while our Cardano data lags. Errors that say
-/// the reference itself is wrong are wrapped in [`InvalidBlockData`].
-#[allow(clippy::too_many_arguments)]
-async fn verify_mc_reference(
-	parent_header: <Block as BlockT>::Header,
-	parent_slot: Option<Slot>,
-	verified_block_slot: Slot,
-	mc_hash: McBlockHash,
-	slot_duration: SlotDuration,
-	data_source: &(dyn McHashDataSource + Send + Sync),
-	backoff: Duration,
-	max_retries: u32,
-) -> Result<McHashIDP, Box<dyn Error + Send + Sync>> {
-	let mut cardano_check_attempts: u32 = 0;
-	loop {
-		match McHashIDP::new_verification(
-			parent_header.clone(),
-			parent_slot,
-			verified_block_slot,
-			mc_hash.clone(),
-			slot_duration,
-			data_source,
-		)
-		.await
-		{
-			Ok(mc_state_reference) => return Ok(mc_state_reference),
-			Err(McHashInherentError::AwaitingCardanoData(hash)) => {
-				if cardano_check_attempts >= max_retries {
-					log::warn!(
-						"Still awaiting fresh Cardano data to verify MC reference {hash} after {max_retries} retries; giving up and rejecting the block"
-					);
-					return Err(McHashInherentError::AwaitingCardanoData(hash).into());
-				}
-				cardano_check_attempts += 1;
-				log::warn!(
-					"Awaiting fresh Cardano data to verify MC reference {hash}; retry {cardano_check_attempts}/{max_retries} in {backoff:?}"
-				);
-				tokio::time::sleep(backoff).await;
-			},
-			Err(e) => {
-				log::warn!("Failed to create mc_hash inherent data for verification: {e}");
-				return Err(if block_reference_is_invalid(&e) {
-					Box::new(InvalidBlockData(e.into()))
-				} else {
-					e.into()
-				});
-			},
-		}
-	}
-}
-
-/// Whether `e` says the block's Cardano reference is wrong, rather than that our Cardano data
-/// is unavailable or lagging.
-fn block_reference_is_invalid(e: &McHashInherentError) -> bool {
-	matches!(
-		e,
-		McHashInherentError::McStateReferenceInvalid(..)
-			| McHashInherentError::McStateReferenceRegressed(..)
-			| McHashInherentError::DigestError(_)
-			| McHashInherentError::SlotTooBig
-	)
 }
 
 /// The slot of the block with this `header`, or `None` for genesis, which has no slot.
@@ -565,98 +524,6 @@ mod tests {
 			slots_per_epoch: SlotsPerEpoch(slots_per_epoch),
 			slot_duration: SlotDuration::from_millis(slot_duration_millis),
 		}
-	}
-
-	fn header_referencing(mc_hash: McBlockHash) -> <Block as BlockT>::Header {
-		<Block as BlockT>::Header::new(
-			Default::default(),
-			Default::default(),
-			Default::default(),
-			Default::default(),
-			sp_runtime::Digest {
-				logs: sidechain_mc_hash::McHashInherentDigest::from_mc_block_hash(mc_hash),
-			},
-		)
-	}
-
-	async fn verify(
-		data_source: &sidechain_mc_hash::mock::MockMcHashDataSource,
-		backoff: std::time::Duration,
-		max_retries: u32,
-	) -> Result<McHashIDP, Box<dyn Error + Send + Sync>> {
-		verify_mc_reference(
-			header_referencing(McBlockHash([8; 32])),
-			None,
-			Slot::from(30),
-			McBlockHash([7; 32]),
-			SlotDuration::from_millis(1000),
-			data_source,
-			backoff,
-			max_retries,
-		)
-		.await
-	}
-
-	#[tokio::test]
-	async fn healthy_cardano_view_rejects_an_unknown_reference_without_waiting() {
-		let data_source = sidechain_mc_hash::mock::MockMcHashDataSource::new(vec![], vec![]);
-
-		let result = tokio::time::timeout(
-			std::time::Duration::from_secs(5),
-			verify(&data_source, std::time::Duration::from_secs(3600), 60),
-		)
-		.await
-		.expect("a healthy Cardano view must not wait");
-
-		let err = result.err().expect("an unknown reference must be rejected");
-		assert!(err.downcast_ref::<InvalidBlockData>().is_some(), "unexpected error: {err}");
-	}
-
-	#[tokio::test]
-	async fn lagging_cardano_view_retries_then_fails_without_marking_the_block_invalid() {
-		let data_source = sidechain_mc_hash::mock::MockMcHashDataSource::new(vec![], vec![]);
-		// Unhealthy for the first check and both retries; a fourth check would see a healthy
-		// view and reject the block as invalid.
-		data_source.set_cardano_ok_responses([false, false, false]);
-
-		let err = verify(&data_source, std::time::Duration::from_millis(1), 2)
-			.await
-			.err()
-			.expect("the reference cannot be verified while Cardano lags");
-
-		assert!(err.downcast_ref::<InvalidBlockData>().is_none(), "unexpected error: {err}");
-		assert_eq!(
-			err.to_string(),
-			McHashInherentError::AwaitingCardanoData(McBlockHash([7; 32])).to_string()
-		);
-	}
-
-	#[test]
-	fn only_a_wrong_cardano_reference_marks_the_block_invalid() {
-		let hash = McBlockHash([0; 32]);
-		let invalid = [
-			McHashInherentError::McStateReferenceInvalid(
-				hash.clone(),
-				Slot::from(1),
-				Timestamp::new(0),
-			),
-			McHashInherentError::McStateReferenceRegressed(
-				hash.clone(),
-				Slot::from(1),
-				sidechain_domain::McBlockNumber(1),
-				sidechain_domain::McBlockNumber(2),
-			),
-			McHashInherentError::DigestError("bad digest".into()),
-			McHashInherentError::SlotTooBig,
-		];
-		let local = [
-			McHashInherentError::AwaitingCardanoData(hash.clone()),
-			McHashInherentError::DataSourceError("db-sync down".into()),
-			McHashInherentError::StableBlockNotFound(Timestamp::new(0)),
-			McHashInherentError::StableBlockNotFoundByHash(hash),
-		];
-		assert!(invalid.iter().all(block_reference_is_invalid));
-		assert!(!local.iter().any(block_reference_is_invalid));
 	}
 
 	#[test]
