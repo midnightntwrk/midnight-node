@@ -6,3 +6,5 @@ reference that a healthy Cardano view rejects, or failing inherents), import now
 bad block, so sync drops the peer that sent it, as AURA's verifier already does. A block that
 cannot be checked because local Cardano data is unavailable is still only retried, with no
 penalty.
+
+PR: https://github.com/midnightntwrk/midnight-node/pull/2616
