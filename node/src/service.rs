@@ -56,6 +56,7 @@ use sp_consensus_beefy::ecdsa_crypto::AuthorityId as BeefyId;
 
 use crate::consensus_engine_dispatch::{
 	AuraWeightBlockImport, EngineDispatchBlockImport, EngineDispatchVerifier, in_block_gap,
+	in_chain,
 };
 use crate::engine_digests::EngineSlotExtractor;
 use crate::reference_hardware::MIDNIGHT_REFERENCE_HARDWARE;
@@ -572,6 +573,8 @@ pub fn new_partial(
 					let client = client.clone();
 					Arc::new(move |hash| client.header(hash).map_err(|e| e.to_string()))
 				},
+				in_chain(client.clone()),
+				in_block_gap(client.clone()),
 				AuraWeightBlockImport::new(
 					grandpa_block_import.clone(),
 					in_block_gap(client.clone()),

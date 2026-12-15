@@ -3,5 +3,5 @@
 
 A BABE block that BABE's import would reject from its header and its parent's (a slot that does not
 increase, or a missing or misplaced next-epoch announcement) is now rejected before the Partner
-Chains inherent check, which can wait for Cardano data. The rules and the import error are the same
-as in BABE's own import.
+Chains inherent check, which can wait for Cardano data. The rules, the cases they are skipped in and
+the import error variant are the same as in BABE's own import.

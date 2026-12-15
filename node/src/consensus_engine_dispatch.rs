@@ -252,25 +252,55 @@ pub struct EngineDispatchBlockImport<Block: BlockT, Aura, Babe> {
 	aura: Aura,
 	babe: Babe,
 	parent_header: ParentHeader<Block>,
+	in_chain: InChain<Block>,
+	in_block_gap: InBlockGap<Block>,
 	_phantom: PhantomData<Block>,
 }
 
+/// Whether a block is already in the chain.
+pub type InChain<Block> =
+	Arc<dyn Fn(<Block as BlockT>::Hash) -> Result<bool, String> + Send + Sync>;
+
+/// [`InChain`] answered from the client's block status.
+pub fn in_chain<Block, C>(client: Arc<C>) -> InChain<Block>
+where
+	Block: BlockT,
+	C: HeaderBackend<Block> + Send + Sync + 'static,
+{
+	Arc::new(move |hash| {
+		client
+			.status(hash)
+			.map(|status| status == sp_blockchain::BlockStatus::InChain)
+			.map_err(|e| e.to_string())
+	})
+}
+
 impl<Block: BlockT, Aura, Babe> EngineDispatchBlockImport<Block, Aura, Babe> {
-	pub fn new(parent_header: ParentHeader<Block>, aura: Aura, babe: Babe) -> Self {
-		Self { aura, babe, parent_header, _phantom: PhantomData }
+	pub fn new(
+		parent_header: ParentHeader<Block>,
+		in_chain: InChain<Block>,
+		in_block_gap: InBlockGap<Block>,
+		aura: Aura,
+		babe: Babe,
+	) -> Self {
+		Self { aura, babe, parent_header, in_chain, in_block_gap, _phantom: PhantomData }
 	}
 
 	/// The slot and epoch-announcement rules of BABE's block import, checked before the BABE side,
 	/// whose Partner Chains inherent check can wait minutes for Cardano data.
 	///
 	/// Uses the same inputs as BABE's import: the parent's slot and the epoch descriptor the BABE
-	/// verifier attached. Skipped where the BABE verifier skipped verification (no descriptor) and
-	/// for an unknown parent; BABE's import handles both.
+	/// verifier attached. Skipped wherever BABE's import skips these rules (a block already in the
+	/// chain or in the block gap) and where the BABE verifier attached no descriptor; an unknown
+	/// parent is left to BABE's import.
 	fn check_babe_import_rules(&self, block: &BlockImportParams<Block>) -> Result<(), String> {
 		let Ok(intermediate) = block.get_intermediate::<BabeIntermediate<Block>>(INTERMEDIATE_KEY)
 		else {
 			return Ok(());
 		};
+		if (self.in_block_gap)(*block.header.number()) || (self.in_chain)(block.post_hash())? {
+			return Ok(());
+		}
 		let Some(parent) = (self.parent_header)(*block.header.parent_hash())? else {
 			return Ok(());
 		};
@@ -404,6 +434,24 @@ mod tests {
 	}
 
 	/// Harness: a dispatching verifier and block import over recording AURA/BABE sides.
+	/// The block import over `parents`, where `in_chain` is the one block already in the chain
+	/// and `in_gap` puts every block number in the block gap.
+	fn block_import_with(
+		parents: std::collections::HashMap<H256, Header>,
+		aura: &Recorder,
+		babe: &Recorder,
+		in_chain: Option<H256>,
+		in_gap: bool,
+	) -> EngineDispatchBlockImport<Block, Recorder, Recorder> {
+		EngineDispatchBlockImport::new(
+			Arc::new(move |hash| Ok(parents.get(&hash).cloned())),
+			Arc::new(move |hash| Ok(Some(hash) == in_chain)),
+			Arc::new(move |_| in_gap),
+			aura.clone(),
+			babe.clone(),
+		)
+	}
+
 	struct Harness {
 		verifier: EngineDispatchVerifier<Block, Recorder, Recorder>,
 		block_import: EngineDispatchBlockImport<Block, Recorder, Recorder>,
@@ -434,14 +482,7 @@ mod tests {
 					aura.clone(),
 					babe.clone(),
 				),
-				block_import: EngineDispatchBlockImport::new(
-					Arc::new({
-						let parents = parents.clone();
-						move |hash| Ok(parents.get(&hash).cloned())
-					}),
-					aura.clone(),
-					babe.clone(),
-				),
+				block_import: block_import_with(parents.clone(), &aura, &babe, None, false),
 				aura,
 				babe,
 				seeder,
@@ -780,6 +821,35 @@ mod tests {
 		let orphan = with_slot(babe_child(&babe_child(&genesis(), 60, false), 61, false), 1);
 		block_on(h.block_import.import_block(verified(orphan, 0))).unwrap();
 		assert_eq!(h.babe.seen(), vec![51, 61]);
+	}
+
+	#[test]
+	fn block_import_skips_the_rules_where_babe_import_does() {
+		let parent = babe_child(&genesis(), 50, false);
+		let parents = std::collections::HashMap::from([(parent.hash(), parent.clone())]);
+		let stale = with_slot(babe_child(&parent, 51, false), 50);
+		for (in_chain, in_gap) in [(Some(stale.hash()), false), (None, true)] {
+			let babe = Recorder::default();
+			let import =
+				block_import_with(parents.clone(), &Recorder::default(), &babe, in_chain, in_gap);
+			block_on(import.import_block(verified(stale.clone(), 0))).unwrap();
+			assert_eq!(babe.seen(), vec![51]);
+		}
+	}
+
+	#[test]
+	fn block_import_reads_the_parent_slot_from_the_flip_block() {
+		// The flip block is AURA-authored and carries a BABE pre-digest; the epoch tree is seeded
+		// with an epoch starting after it, so its BABE child is the first block of that epoch.
+		let flip = babe_child(&genesis(), 50, true);
+		let h = Harness::with_parents(vec![flip.clone()]);
+		let import = |child, epoch_start| {
+			block_on(h.block_import.import_block(verified(child, epoch_start)))
+		};
+		assert!(import(with_slot(babe_child(&flip, 51, false), 50), 51).is_err());
+		assert!(import(babe_child(&flip, 51, false), 51).is_err());
+		import(announcing_next_epoch(babe_child(&flip, 51, false)), 51).unwrap();
+		assert_eq!(h.babe.seen(), vec![51]);
 	}
 
 	#[test]
