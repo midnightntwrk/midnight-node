@@ -12,5 +12,5 @@ compactc 0.38 compiles for ledger 9 unless given `--feature-ledger-10`, so every
 compile now passes it. The battleship, dao and minter test contracts move to the ledger 10 coin API:
 `ShieldedCoinInfo` cells written with `write`, `mergeCoin` and `sendShielded`.
 
-PR:
-Issue:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2623
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2465
