@@ -19,10 +19,6 @@ use crate::{Call, Config, MaxSkippedSlots, Origin, Pallet, StateKey};
 use midnight_node_ledger::{latest::api::LedgerApiError, types::active_ledger_bridge as LedgerApi};
 use midnight_primitives::LedgerBlockContextProvider;
 
-/// Helper struct to organize the data needed for signature verification of both parties involved.
-#[derive(Clone, Debug, Eq, PartialEq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
-pub struct AuthMarker;
-
 #[derive(Clone, Eq, PartialEq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 #[scale_info(skip_type_params(T))]
 pub struct AuthorizeTransaction<T> {
