@@ -168,6 +168,41 @@ fn test_send_mn_transaction_invalid_tx() {
 	})
 }
 
+/// The extension rejects these bytes before dispatch, so the call's own error path is only
+/// reachable by forging the origin the extension would have granted.
+#[test]
+fn test_send_mn_transaction_dispatch_error() {
+	mock::new_test_ext().execute_with(|| {
+		init_ledger_state(BlockContext::default());
+
+		let origin: RuntimeOrigin = crate::Origin::Authorized.into();
+		assert_err!(
+			mock::Midnight::send_mn_transaction(origin, vec![1, 2, 3]),
+			Error::<Test>::Deserialization(DeserializationError::Transaction)
+		);
+
+		assert!(mock::midnight_events().is_empty());
+	})
+}
+
+#[test]
+fn test_send_mn_transaction_requires_authorized_origin() {
+	mock::new_test_ext().execute_with(|| {
+		let (tx, block_context) =
+			midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
+		init_ledger_state(block_context.into());
+
+		for origin in [RuntimeOrigin::none(), RawOrigin::Root.into()] {
+			assert_err!(
+				mock::Midnight::send_mn_transaction(origin, tx.clone()),
+				sp_runtime::DispatchError::BadOrigin
+			);
+		}
+
+		assert!(mock::midnight_events().is_empty());
+	})
+}
+
 #[test]
 fn test_get_contract_state() {
 	mock::new_test_ext().execute_with(|| {
