@@ -817,7 +817,6 @@ mod tests {
 		let h = Harness::with_parents(vec![parent.clone()]);
 		// No descriptor: the BABE verifier skipped verification (warp sync, state, block gap).
 		h.import(with_slot(babe_child(&parent, 51, false), 50));
-		// Unknown parent.
 		let orphan = with_slot(babe_child(&babe_child(&genesis(), 60, false), 61, false), 1);
 		block_on(h.block_import.import_block(verified(orphan, 0))).unwrap();
 		assert_eq!(h.babe.seen(), vec![51, 61]);
