@@ -728,7 +728,6 @@ impl Get<BlockReward> for LedgerBlockReward {
 	}
 }
 
-/// Type that enables any pallet to ask for a coowner origin.
 pub struct EnsureAuthorized;
 impl EnsureOrigin<RuntimeOrigin> for EnsureAuthorized {
 	type Success = ();
@@ -1325,6 +1324,7 @@ where
 			frame_system::CheckWeight::<Runtime>::new(),
 			CheckCallFilter,
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
+			pallet_midnight::extensions::AuthorizeTransaction::<Runtime>::default(),
 			frame_system::WeightReclaim::<Runtime>::new(),
 		)
 	}
@@ -1362,6 +1362,7 @@ where
 			frame_system::CheckWeight::<Runtime>::new(),
 			CheckCallFilter,
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
+			pallet_midnight::extensions::AuthorizeTransaction::<Runtime>::default(),
 			frame_system::WeightReclaim::<Runtime>::new(),
 		);
 

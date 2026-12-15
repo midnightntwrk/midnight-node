@@ -109,8 +109,18 @@ impl Contains<RuntimeCall> for FederatedMotionCalls {
 	}
 }
 
-/// Nothing but Governance calls are allowed
-type CallFilter = GovernanceAuthorityCallFilter;
+/// Governance calls, plus the user-transaction entry point, which
+/// `pallet_midnight::extensions::AuthorizeTransaction` validates later in the pipeline.
+pub struct CallFilter;
+impl Contains<RuntimeCall> for CallFilter {
+	fn contains(call: &RuntimeCall) -> bool {
+		GovernanceAuthorityCallFilter::contains(call)
+			|| matches!(
+				call,
+				RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction { .. })
+			)
+	}
+}
 
 /// `TransactionExtension` that enforces the `CallFilter`` rules
 #[derive(Encode, Decode, Debug, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]

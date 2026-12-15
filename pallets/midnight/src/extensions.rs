@@ -15,8 +15,8 @@ use sp_runtime::{
 	transaction_validity::{InvalidTransaction, ValidTransaction},
 };
 
-use crate::{Call, Config, MaxSkippedSlots, Origin, Pallet, StateKey};
-use midnight_node_ledger::{latest::api::LedgerApiError, types::active_ledger_bridge as LedgerApi};
+use crate::{Call, Config, LedgerApiError, MaxSkippedSlots, Origin, Pallet, StateKey};
+use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
 use midnight_primitives::LedgerBlockContextProvider;
 
 #[derive(Clone, Eq, PartialEq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
@@ -61,7 +61,7 @@ where
 	type Pre = ();
 
 	fn weight(&self, _call: &T::RuntimeCall) -> sp_runtime::Weight {
-		// TODO: Does ledger expose validate_tx weights?
+		// `send_mn_transaction` call includes the full ledger-benchmarked weight, so weight is zero here
 		Weight::zero()
 	}
 

@@ -1280,3 +1280,47 @@ mod tx_pause_inherents {
 		});
 	}
 }
+
+mod midnight_tx_extension {
+	use crate::{Executive, Midnight, Runtime, RuntimeCall, UncheckedExtrinsic};
+	use frame_support::{pallet_prelude::TransactionSource, traits::PalletInfoAccess};
+	use frame_system::offchain::CreateAuthorizedTransaction;
+	use sp_runtime::{
+		BuildStorage,
+		transaction_validity::{InvalidTransaction, TransactionValidity, TransactionValidityError},
+	};
+
+	fn validate_general(call: RuntimeCall) -> TransactionValidity {
+		let ext = <Runtime as CreateAuthorizedTransaction<RuntimeCall>>::create_extension();
+		let xt = UncheckedExtrinsic::new_transaction(call, ext);
+		#[allow(clippy::unwrap_in_result)]
+		let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+		sp_io::TestExternalities::from(t).execute_with(|| {
+			Executive::validate_transaction(TransactionSource::External, xt, Default::default())
+		})
+	}
+
+	/// A rejection carrying the Midnight pallet index can only come from
+	/// `AuthorizeTransaction`, so the extensions ahead of it let the call through.
+	#[test]
+	fn general_send_mn_transaction_reaches_midnight_validation() {
+		let call = RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction {
+			midnight_tx: vec![0u8; 8],
+		});
+		match validate_general(call) {
+			Err(TransactionValidityError::Invalid(InvalidTransaction::Module(m))) => {
+				assert_eq!(m.index, Midnight::index() as u8)
+			},
+			other => panic!("expected a Midnight module invalidity, got {other:?}"),
+		}
+	}
+
+	#[test]
+	fn general_non_governance_call_is_still_filtered() {
+		let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+		assert_eq!(
+			validate_general(call),
+			Err(TransactionValidityError::Invalid(InvalidTransaction::Call))
+		);
+	}
+}
