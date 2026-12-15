@@ -317,7 +317,7 @@ rebuild-genesis-state:
     IF [ "$COMPILE_SIMPLE_MERKLE_TREE" = "true" ]
         COPY ledger/test-data/simple-merkle-tree.compact /tmp/simple-merkle-tree.compact
         WORKDIR /toolkit-js
-        RUN npx run-compactc /tmp/simple-merkle-tree.compact /test-static/simple-merkle-tree
+        RUN npx run-compactc --feature-ledger-10 /tmp/simple-merkle-tree.compact /test-static/simple-merkle-tree
         WORKDIR /
     ELSE
         COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
