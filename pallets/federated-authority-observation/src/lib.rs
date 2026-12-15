@@ -262,7 +262,6 @@ pub mod pallet {
 					target: "federated-authority-observation",
 					"Council has duplicated members"
 				);
-				return early_return();
 			}
 
 			if council_mainchain_members.is_empty() {
@@ -287,7 +286,6 @@ pub mod pallet {
 					target: "federated-authority-observation",
 					"Technical Committee has duplicated members"
 				);
-				return early_return();
 			}
 
 			if technical_committee_mainchain_members.is_empty() {
@@ -489,12 +487,11 @@ pub mod pallet {
 			)
 			.ok()?;
 
+			// Duplicated members are accepted, as by `reset_members`.
 			let has_empty_members =
 				council_authorities.is_empty() || technical_committee_authorities.is_empty();
-			let has_duplicated_members = Self::has_duplicated_members(council_authorities.clone())
-				|| Self::has_duplicated_members(technical_committee_authorities.clone());
 
-			if !has_empty_members && !has_duplicated_members {
+			if !has_empty_members {
 				Some(Call::reset_members { council_authorities, technical_committee_authorities })
 			} else {
 				None
