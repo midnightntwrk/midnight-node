@@ -94,7 +94,14 @@ where
 			Ok(()) => {},
 			// `KnownBad` makes sync drop the sending peer; an `Err` only restarts sync, which
 			// fetches the same block again.
-			Err(InherentCheckError::InvalidBlock(_)) => return Ok(ImportResult::KnownBad),
+			Err(InherentCheckError::InvalidBlock(e)) => {
+				log::warn!(
+					target: "partner-chains-consensus",
+					"Rejecting block {:?}: invalid Partner Chains data: {e}",
+					block.post_hash(),
+				);
+				return Ok(ImportResult::KnownBad);
+			},
 			Err(InherentCheckError::Unavailable(e)) => return Err(ConsensusError::ClientImport(e)),
 		}
 
