@@ -97,7 +97,8 @@ where
 			block.body.as_ref(),
 			block.post_hash(),
 		)
-		.await?;
+		.await
+		.map_err(String::from)?;
 
 		Ok(block)
 	}

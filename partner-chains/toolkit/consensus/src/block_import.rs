@@ -1,4 +1,4 @@
-use crate::inherent_check::check_partner_chains_inherents;
+use crate::inherent_check::{InherentCheckError, check_partner_chains_inherents};
 use crate::{InherentDigest, SlotExtractor};
 use sc_consensus::block_import::{BlockCheckParams, BlockImport, BlockImportParams, ImportResult};
 use sp_consensus::Error as ConsensusError;
@@ -82,7 +82,7 @@ where
 			return self.inner.import_block(block).await;
 		}
 
-		check_partner_chains_inherents::<B, C, CIDP, SE, ID>(
+		match check_partner_chains_inherents::<B, C, CIDP, SE, ID>(
 			&self.client,
 			&self.create_inherent_data_providers,
 			&block.header,
@@ -90,7 +90,13 @@ where
 			block.post_hash(),
 		)
 		.await
-		.map_err(ConsensusError::ClientImport)?;
+		{
+			Ok(()) => {},
+			// `KnownBad` makes sync drop the sending peer; an `Err` only restarts sync, which
+			// fetches the same block again.
+			Err(InherentCheckError::InvalidBlock(_)) => return Ok(ImportResult::KnownBad),
+			Err(InherentCheckError::Unavailable(e)) => return Err(ConsensusError::ClientImport(e)),
+		}
 
 		// Withhold the body from the wrapped consensus import so its body-gated inherent
 		// check — which would run against inherent data missing the Partner Chains
@@ -166,6 +172,7 @@ where
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use crate::InvalidBlockData;
 	use crate::test_support::*;
 	use sc_consensus::block_import::ForkChoiceStrategy;
 	use sp_api::CallContext;
@@ -244,6 +251,10 @@ mod tests {
 	/// Composes the documented chain:
 	/// `PartnerChainsBlockImport<Consensus<PartnerChainsBodyRestore<Terminal>>>`.
 	fn sandwich(fail_inherent_check: bool) -> Sandwich {
+		sandwich_with(fail_inherent_check, test_create_inherent_data_providers())
+	}
+
+	fn sandwich_with(fail_inherent_check: bool, cidp: TestCIDP) -> Sandwich {
 		let (client, check_inherents_called) = test_client(fail_inherent_check);
 		let consensus_saw_body = Arc::new(AtomicBool::new(false));
 		let terminal_received_body = Arc::new(Mutex::new(None));
@@ -253,11 +264,7 @@ mod tests {
 			inner: PartnerChainsBodyRestore::new(terminal),
 			saw_body: consensus_saw_body.clone(),
 		};
-		let import = PartnerChainsBlockImport::new(
-			consensus,
-			client.clone(),
-			test_create_inherent_data_providers(),
-		);
+		let import = PartnerChainsBlockImport::new(consensus, client.clone(), cidp);
 
 		Sandwich {
 			import,
@@ -310,13 +317,47 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn rejects_block_when_inherent_check_fails_without_importing() {
+	async fn reports_block_as_bad_when_inherent_check_fails_without_importing() {
 		let sandwich = sandwich(true);
 
 		let result = sandwich.import.import_block(importable(Some(vec![]))).await;
 
+		assert!(matches!(result, Ok(ImportResult::KnownBad)));
+		assert!(sandwich.terminal_received_body.lock().unwrap().is_none());
+	}
+
+	fn invalid_block_data(
+		_: <Block as BlockT>::Hash,
+		_: (Slot, u32),
+	) -> futures::future::Ready<Result<TestIDP, Box<dyn std::error::Error + Send + Sync>>> {
+		futures::future::ready(Err(Box::new(InvalidBlockData("unknown reference".into()))))
+	}
+
+	fn data_unavailable(
+		_: <Block as BlockT>::Hash,
+		_: (Slot, u32),
+	) -> futures::future::Ready<Result<TestIDP, Box<dyn std::error::Error + Send + Sync>>> {
+		futures::future::ready(Err("awaiting Cardano data".into()))
+	}
+
+	#[tokio::test]
+	async fn reports_block_as_bad_when_its_inherent_data_is_invalid() {
+		let sandwich = sandwich_with(false, invalid_block_data);
+
+		let result = sandwich.import.import_block(importable(Some(vec![]))).await;
+
+		assert!(matches!(result, Ok(ImportResult::KnownBad)));
+		assert!(sandwich.terminal_received_body.lock().unwrap().is_none());
+	}
+
+	#[tokio::test]
+	async fn fails_without_reporting_block_as_bad_when_local_data_is_unavailable() {
+		let sandwich = sandwich_with(false, data_unavailable);
+
+		let result = sandwich.import.import_block(importable(Some(vec![]))).await;
+
 		assert!(
-			matches!(result, Err(ConsensusError::ClientImport(e)) if e.contains("Inherent check failed"))
+			matches!(result, Err(ConsensusError::ClientImport(e)) if e.contains("awaiting Cardano data"))
 		);
 		assert!(sandwich.terminal_received_body.lock().unwrap().is_none());
 	}

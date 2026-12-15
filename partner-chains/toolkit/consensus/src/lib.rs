@@ -22,6 +22,7 @@ mod verifier;
 
 pub use block_import::{PartnerChainsBlockImport, PartnerChainsBodyRestore};
 pub use block_proposal::{PartnerChainsProposer, PartnerChainsProposerFactory};
+pub use inherent_check::InvalidBlockData;
 pub use sp_partner_chains_consensus::InherentDigest;
 pub use verifier::{PartnerChainsVerifier, SlotExtractor};
 
@@ -29,5 +30,7 @@ pub use verifier::{PartnerChainsVerifier, SlotExtractor};
 mod aura_verifier_contract;
 #[cfg(test)]
 mod babe_block_import_contract;
+#[cfg(test)]
+mod sync_penalty_contract;
 #[cfg(test)]
 mod test_support;
