@@ -211,47 +211,24 @@ From it on, runtime rejects any block from a non-upgraded author.
       keys; the registered BABE keys reach it two or three rotations after
       the upgrade.
 
-### 2.2 Check a BABE set against the committee
-
-Every committee rotation rebuilds both BABE sets from the session keys of
-the committee pallet: `babe.authorities()` from
-`sessionCommitteeManagement.currentCommittee`, `babe.nextAuthorities()` from
-`sessionCommitteeManagement.queuedCommittee` (the incoming committee;
-`nextCommittee` is the one after it and is not in any BABE set yet). One
-`[babeKey, 1]` entry per seat, in committee order: a candidate with two
-seats appears twice, and the weight is always `1`.
-
-1. Read `queuedCommittee()` (`currentCommittee()` for `babe.authorities()`):
-   `{ epoch, committee }`, each seat `Permissioned { id, keys: { aura,
-   grandpa, babe, beefy } }`; `id` is the candidate's sidechain public key.
-2. `babe.nextAuthorities()` has as many entries as `committee`, and entry
-   `i` is `[committee[i].keys.babe, 1]`. Otherwise the last rotation did
-   not hand this committee over (`aborting committee hand-off` in the log).
-3. No seat has `keys.babe` equal to its `keys.aura`: that is the
-   placeholder the upgrade copied, not a registered key.
-4. Each `keys.babe` is the registered key: take `mainchain.epoch` from
-   `sidechain_getStatus`, call
-   `systemParameters_getAriadneParameters(<epoch>)`, and find the
-   `permissionedCandidates` entry whose `sidechainPublicKey` is `id`. It
-   must have `isValid: true` and the same `keys.babe`. A list change
-   observed after this committee was selected shows here first and reaches
-   the BABE set with a later committee.
-5. Every member's validator reports `midnight_babe_key_registered == 1`.
-
 ### Phase 2 gate:
 
 - [ ] The activation block (the block that executed the runtime upgrade)
       is **finalized** by GRANDPA. The runtime cannot check this itself.
       Network operator has to verify it.
-- [ ] `babe.authorities()` passes [2.2](#22-check-a-babe-set-against-the-committee)
-      against `currentCommittee` (two or three committee rotations since
-      the upgrade). Copied AURA keys after the third rotation, or a missing
-      member, mean the committee did not rotate onto the registered keys —
-      do not schedule the flip.
+- [ ] `babe.authorities()` equals the registered BABE keys of the current
+      committee (two or three committee rotations since the upgrade). Copied
+      AURA keys after the third rotation, or a missing member, mean the
+      committee did not rotate onto the registered keys — do not schedule
+      the flip.
 - [ ] Immediately before the Phase 3 motion: `babe.nextAuthorities()`
-      passes [2.2](#22-check-a-babe-set-against-the-committee). The flip
+      equals the registered BABE keys of the incoming committee. The flip
       seeds BABE epoch 0 from this set, not from `babe.authorities()`. The
       set changes at every committee rotation, so Phase 3 checks it again.
+      To check a set: entry `i` of `babe.nextAuthorities()` is
+      `[queuedCommittee[i].keys.babe, 1]` from `sessionCommitteeManagement`
+      (`currentCommittee` for `babe.authorities()`), and no `keys.babe`
+      equals its `keys.aura`.
 
 ---
 
@@ -277,35 +254,18 @@ rotation due in that block.
 - [ ] `MotionDispatched.motion_result` is success **and**
       `consensusEngine.engineState()` returns `ScheduledFlip` (the pallet
       emits no events — always re-read the state).
-- [ ] Right after `MotionDispatched`: `babe.nextAuthorities()` passes
-      [2.2](#22-check-a-babe-set-against-the-committee).
-- [ ] After every epoch boundary that passes without the flip, repeat
-      [2.2](#22-check-a-babe-set-against-the-committee). A missed last slot
-      postpones the flip without a log line; an empty set or a due rotation
-      logs `Scheduled flip at last slot … postponed` (target
-      `consensus-engine`).
-- [ ] A failed check does not stop the flip: it commits with whatever
-      `babe.nextAuthorities()` holds. That set signs BABE epoch 0 only; the
-      rotation in the first BABE block announces epoch 1 from the committee
-      it queues, and every later rotation rebuilds the set from committee
-      keys. During epoch 0:
-  - copied AURA keys: validators still author, BABE signs with the AURA
-    key when the keystore holds no matching BABE key (WARN from
-    `aura-to-babe-migration-keystore`);
-  - keys no node holds: their secondary slots stay empty unless another
-    authority wins the slot as primary. Fewer blocks; GRANDPA votes with
-    its own keys and keeps finalizing;
-  - no key held by any node: no blocks, so no rotation and no governance.
-    BABE carries the epoch-0 set into the skipped epochs, so production
-    resumes only when validators load keys of that set (0.1). If those
-    keys do not exist, recovery is off-chain and outside this runbook.
-
-  A registered key nobody holds returns with every committee that selects
-  its candidate, until the operator loads it or a corrected list is
-  observed (0.2). A runtime upgrade does not help: nodes check blocks
-  against the sets already announced in `NextEpochData` digests, so the
-  running epoch and the announced next one cannot be changed on-chain, and
-  the motion itself needs blocks.
+- [ ] Right after `MotionDispatched`: `babe.nextAuthorities()` equals the
+      registered BABE keys of the incoming committee.
+- [ ] After every epoch boundary that passes without the flip, re-check
+      `babe.nextAuthorities()` against the registered BABE keys of the
+      incoming committee. A missed last slot postpones the flip without a
+      log line; an empty set or a due rotation logs `Scheduled flip at last
+      slot … postponed` (target `consensus-engine`).
+- [ ] On a mismatch the flip still commits with that set. It signs only
+      BABE epoch 0; later rotations rebuild it from committee keys. Copied
+      AURA keys still author; slots of keys no node holds stay empty. If no
+      node holds any key of the set, no blocks are produced and no runtime
+      upgrade can pass.
 
 ---
 
