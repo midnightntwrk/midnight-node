@@ -266,13 +266,16 @@ impl McHashInherentError {
 	/// Whether the block's Cardano reference itself is wrong, rather than our Cardano data being
 	/// unavailable or lagging. Such a block is invalid and its sender can be penalised.
 	pub fn is_invalid_reference(&self) -> bool {
-		matches!(
-			self,
+		match self {
 			Self::McStateReferenceInvalid(..)
-				| Self::McStateReferenceRegressed(..)
-				| Self::DigestError(_)
-				| Self::SlotTooBig
-		)
+			| Self::McStateReferenceRegressed(..)
+			| Self::DigestError(_)
+			| Self::SlotTooBig => true,
+			Self::DataSourceError(_)
+			| Self::StableBlockNotFound(_)
+			| Self::StableBlockNotFoundByHash(_)
+			| Self::AwaitingCardanoData(_) => false,
+		}
 	}
 }
 
