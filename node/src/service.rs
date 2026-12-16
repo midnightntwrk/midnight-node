@@ -231,7 +231,7 @@ pub type HostFunctions = (
 pub type RuntimeExecutor = LedgerContextExecutor<sc_executor::WasmExecutor<HostFunctions>>;
 
 pub(crate) type FullClient = sc_service::TFullClient<Block, RuntimeApi, RuntimeExecutor>;
-type FullBackend = sc_service::TFullBackend<Block>;
+pub(crate) type FullBackend = sc_service::TFullBackend<Block>;
 type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
 
 /// The minimum period of blocks on which justifications will be
@@ -369,6 +369,10 @@ pub fn new_partial(
 			false,
 		)?;
 	let client = Arc::new(client);
+
+	if storage_config.separation == StorageSeparation::Separate {
+		crate::ledger_head_repair::revert_blocks_missing_ledger_state(&client, &backend)?;
+	}
 
 	// Register Prometheus Ledger Metrics
 	let ledger_metrics =
