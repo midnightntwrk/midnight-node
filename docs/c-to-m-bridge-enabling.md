@@ -41,12 +41,22 @@ Check it in Polkadot-JS Apps → *Developer → Chain state* → query
 Switching the bridge on is a single Root-origin extrinsic:
 
 ```
-bridge.setMainChainScripts(newScripts, dataCheckpoint)
+bridge.setMainChainScripts(Some(newScripts), Some(dataCheckpoint))
 ```
 
-It writes both the Cardano scripts to observe **and** the initial checkpoint, in one
-call. It must run with Root origin — on a permissioned chain that means a
+Both arguments are optional and a `None` leaves the stored value as it is. To switch
+the bridge on, pass both: the Cardano scripts to observe **and** the initial
+checkpoint. It must run with Root origin — on a permissioned chain that means a
 Council + Technical Committee governance motion, not a direct submission.
+
+Observation stays off until the scripts carry **both** a non-empty
+`illiquid_circulation_supply_validator_address` and a non-empty
+`reserve_validator_address`, and a checkpoint is stored.
+
+To correct the scripts of a live bridge, pass `None` as the checkpoint. The live
+checkpoint advances every block that handles transfers, so a value fixed when the
+motion is proposed is stale by the time it executes: an earlier one replays
+transfers, a later one skips them.
 
 **`newScripts`** (`MainChainScripts`) — the Cardano side to observe. Its four fields
 come straight from the chain's `res/<network>/` config:
@@ -70,6 +80,13 @@ Cardano. One of:
 
 Pick a checkpoint at or before the first bridge transfer you want observed; anything
 locked *before* the checkpoint is not seen.
+
+A checkpoint that is not on Cardano at or before the stable Cardano block a Midnight
+block references keeps observation off: a `Tx` that is unknown or not yet stable, or
+a `Block` number above the reference. Every node logs an error naming the checkpoint
+and the chain keeps producing blocks. A checkpoint that is only not yet stable
+resumes on its own once the reference reaches it; one that never will has to be
+replaced by governance.
 
 ### Running the call
 

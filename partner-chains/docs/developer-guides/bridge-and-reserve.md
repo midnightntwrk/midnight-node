@@ -398,7 +398,7 @@ Objective: Update native token configuration if migration has already happened.
 
 **Warning:** The following steps need to be executed by the governance authority from the sudo account in the Polkadot UI.
 
-1. Run `set_main_chain_scripts` extrinsic on the bridge pallet via the Polkadot UI portal to set the native token `tokenPolicyId`, `tokenAssetName`, `IlliquidCirculationSupplyValidatorAddress`, and `dataCheckpoint`.
+1. Run `set_main_chain_scripts` extrinsic on the bridge pallet via the Polkadot UI portal to set the native token `tokenPolicyId`, `tokenAssetName`, `IlliquidCirculationSupplyValidatorAddress`, `ReserveValidatorAddress`, and `dataCheckpoint`. Leave `dataCheckpoint` as `None` when only correcting the scripts of a live bridge, so the checkpoint it has reached is kept.
 
 ![Polkadot UI portal](Polkadot-UI-portal-native-token-mgt.png)
 
