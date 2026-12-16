@@ -97,7 +97,7 @@ where
 			Err(InherentCheckError::InvalidBlock(e)) => {
 				log::warn!(
 					target: "partner-chains-consensus",
-					"Rejecting block {:?}: invalid Partner Chains data: {e}",
+					"Rejecting block {:?}: invalid inherent data: {e}",
 					block.post_hash(),
 				);
 				return Ok(ImportResult::KnownBad);

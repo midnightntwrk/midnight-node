@@ -1,5 +1,5 @@
 //! Contract ("canary") tests for the upstream sync behaviour [`PartnerChainsBlockImport`]
-//! relies on to penalise a peer that serves a block failing the Partner Chains check.
+//! relies on to penalise a peer that serves a block failing the inherent check.
 //!
 //! [`PartnerChainsBlockImport`] returns `Ok(ImportResult::KnownBad)` for a block whose own data
 //! is invalid and `Err` when local data is unavailable. Sync is expected to penalise the sending
