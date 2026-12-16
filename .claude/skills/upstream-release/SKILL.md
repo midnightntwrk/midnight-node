@@ -34,8 +34,9 @@ main commit.
    - **Is there an equivalent on `main` already?** Look for it in this order:
      - `git cherry -v origin/main origin/release/node-<version>`: a `-` line means a
        patch with the same content is already on main.
-     - Search by PR number or subject: `git log origin/main --grep='#NNNN'`. A backport
-       usually cites the PR it came from.
+     - Search by subject: `git log origin/main -i --grep='<distinctive words>'`. A
+       backport gets its own PR number, so the release subject's `#NNNN` is often not
+       the number on `main` (2.1.300: #2450 on the release is #2451 on `main`).
      - Search by code: `git log origin/main -S'<distinctive line>' -- <path>`.
      - The same bug fixed differently on `main`, or the code removed or refactored
        there. Read the main code at the affected path, not just the history.
@@ -121,7 +122,18 @@ main commit.
 
 2. **Regenerate artefacts. Never copy them from the release.** Rebuild metadata, chain
    specs, genesis and lockfiles on `main` (`/bot rebuild-metadata`, the `+rebuild-*`
-   targets, `cargo update -p <crate> --precise <ver>`). Two exceptions:
+   targets, `cargo update`). Lockfile rules:
+   - Set the version in `Cargo.toml`, then run `cargo update -p <crate>@<old>`
+     without `--precise`. With `--precise`, cargo re-resolves unrelated dependency
+     edges on `main`'s lock. Check the lock diff touches only the crates you meant.
+   - Don't replay a temporary git pin for a crate that has since been published.
+     Take the crates.io release instead: `main` may already patch the same crate
+     name (for the next ledger), and a second patch for that name does not apply.
+   - The repo's 7-day `global-min-publish-age` also refuses our own just-published
+     crates. Override it for that one command only:
+     `cargo update --config 'registry.global-min-publish-age="1 day"' -p <crate>@<old>`.
+
+   Two artefacts are exceptions to "never copy":
    - Benchmark weights depend on the machine they were measured on, so port the
      release's weights verbatim in a single `feat(runtime): port the <version>
      benchmark weights to main` commit.
@@ -147,8 +159,13 @@ main commit.
      at both tags). Leave out `index.md`.
    - **Where each comes from.** If a file is in `changes/` on the branch (brought over
      by an applied commit), `git mv` it into the archive. If it isn't (its commit was
-     skipped), extract it from the tag: `git show <tag>:<path>`. Copy
-     `changes/index.md` from the tag into the archive as well.
+     skipped), extract it from the tag: `git show <tag>:<path>`. Either way the
+     archived text is the tag's, even where `main` has since edited the file. Copy
+     `changes/index.md` from the tag into the archive as well. Archive only after the
+     last replayed commit, because late release commits often edit change files.
+   - **Keep them verbatim.** Released files can fail a linter that `main` runs today.
+     Don't edit them to pass it. Skip the hook for this one commit and say why in the
+     message.
    - **Main's own change files for `equivalent` commits.** These describe a fix that
      has now been released. If they stay in `changes/`, the next main release announces
      the fix a second time. List them and agree with the human whether to archive them
