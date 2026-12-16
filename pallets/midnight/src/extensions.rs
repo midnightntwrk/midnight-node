@@ -19,6 +19,9 @@ use crate::{Call, Config, LedgerApiError, MaxSkippedSlots, Origin, Pallet, State
 use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
 use midnight_primitives::LedgerBlockContextProvider;
 
+/// Blocks a transaction may stay in the pool before it must be revalidated.
+const TX_LONGEVITY: u64 = 600;
+
 #[derive(Clone, Eq, PartialEq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 #[scale_info(skip_type_params(T))]
 pub struct AuthorizeMidnightTx<T> {
@@ -112,7 +115,7 @@ where
 		.map_err(invalid_transaction::<T>)?;
 
 		let valid_tx = ValidTransaction::with_tag_prefix("Midnight")
-			.longevity(600)
+			.longevity(TX_LONGEVITY)
 			.and_provides(tx_hash)
 			.build()?;
 

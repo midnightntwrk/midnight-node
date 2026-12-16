@@ -1292,6 +1292,26 @@ mod midnight_tx_extension {
 	};
 	use sp_runtime::{generic::Era, traits::TransactionExtension};
 
+	/// `CheckCallFilter` reads the explicit bytes of the extensions after it as `[era, nonce]`.
+	/// Any change to that tail has to revisit the `[0, 0]` comparison there.
+	#[test]
+	fn extensions_after_check_call_filter_are_pinned() {
+		let ids: Vec<_> = TxExtension::metadata().into_iter().map(|m| m.identifier).collect();
+		let tail =
+			&ids[ids.iter().position(|id| *id == CheckCallFilter::IDENTIFIER).unwrap() + 1..];
+		assert_eq!(
+			tail,
+			[
+				"CheckMortality",
+				"CheckNonce",
+				"CheckWeight",
+				"CheckThrottle",
+				"AuthorizeMidnightTx",
+				"WeightReclaim"
+			]
+		);
+	}
+
 	fn validate_general(call: RuntimeCall) -> TransactionValidity {
 		validate_general_after(|| (), call)
 	}
