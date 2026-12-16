@@ -24,7 +24,7 @@ use std::sync::Arc;
 use midnight_node_runtime::opaque::Block;
 use sc_client_api::Backend;
 use sp_blockchain::HeaderBackend;
-use sp_runtime::traits::{Header, One, Zero};
+use sp_runtime::traits::Header;
 
 use crate::service::{FullBackend, FullClient};
 
@@ -60,10 +60,10 @@ pub fn revert_blocks_missing_ledger_state(
 			.header(hash)?
 			.ok_or_else(|| sp_blockchain::Error::UnknownBlock(format!("{hash:?}")))?;
 		hash = *header.parent_hash();
-		number -= One::one();
+		number = number.saturating_sub(1);
 	}
 
-	if missing.is_zero() {
+	if missing == 0 {
 		return Ok(());
 	}
 
