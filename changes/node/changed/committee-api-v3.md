@@ -7,4 +7,4 @@ Version 3 adds `get_queued_committee`, the committee that becomes active at the 
 
 The current and next-epoch committee queries are answered from the best block's state, so they also work on nodes that prune state. Earlier epochs still need an archive node.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2633
