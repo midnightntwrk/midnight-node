@@ -544,7 +544,7 @@ pub mod pallet {
 
 		/// Refuse a payload declaring more structure than any real transaction has, before
 		/// the ledger deserializes it. Reachable with arbitrary bytes over the runtime API
-		/// and, via `validate_unsigned`, once per submitted extrinsic ahead of any fee.
+		/// and, via `AuthorizeMidnightTx`, once per submitted extrinsic ahead of any fee.
 		pub fn ensure_declared_nodes_within_limit(tx: &[u8]) -> Result<(), LedgerApiError> {
 			match LedgerTypes::declared_node_count(tx) {
 				Ok(nodes) if nodes > MaxTransactionNodes::<T>::get() => {
