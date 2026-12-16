@@ -53,7 +53,12 @@ B) data checkpoint (for idempotency)
   It depends on the point of Cardano history after which we want the transactions to be included.
 
 Both A) and B) are set with the same extrinsic called `setMainChainScripts` of the `bridge` pallet.
-This extrinsic has to be submitted by Midnight governance.
+Each argument is optional and only the ones given are changed, so scripts can be corrected without
+moving the live checkpoint. This extrinsic has to be submitted by Midnight governance.
+
+Observation stays inactive while either validator address is empty, or while the checkpoint
+(transaction or block) is not on Cardano up to the referenced stable Cardano block. The latter
+is logged as an error on every node.
 
 ## Implementation details
 

@@ -122,6 +122,9 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+mod tests;
+
 use alloc::vec::*;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
@@ -163,6 +166,14 @@ pub struct MainChainScripts {
 }
 
 impl MainChainScripts {
+	/// Whether both the illiquid circulation supply and the reserve validator addresses are set
+	///
+	/// Observing with an empty reserve address would book reserve releases as user transfers.
+	pub fn has_addresses(&self) -> bool {
+		!self.illiquid_circulation_supply_validator_address.bytes().is_empty()
+			&& !self.reserve_validator_address.bytes().is_empty()
+	}
+
 	/// Return full asset ID fo the bridged token (minting policy ID and asset name)
 	pub fn asset_id(&self) -> AssetId {
 		AssetId {
@@ -352,6 +363,20 @@ pub enum BridgeDataCheckpoint {
 	TxReserveTransfer(McTxHash),
 }
 
+/// Outcome of [TokenBridgeDataSource::get_transfers]
+#[derive(Clone, Debug, PartialEq)]
+pub enum TransfersQueryResult<RecipientAddress> {
+	/// Transfers following the checkpoint and the checkpoint reached by handling all of them
+	Transfers(TokenBridgeTransfersV1<RecipientAddress>),
+	/// The checkpoint names a transaction that is not on Cardano
+	CheckpointNotFound,
+	/// The checkpoint is on Cardano after the referenced block, `reference_block`
+	CheckpointAfterReference {
+		/// Number of the referenced Cardano block
+		reference_block: McBlockNumber,
+	},
+}
+
 /// Interface for data sources that can be used by [TokenBridgeInherentDataProvider]
 #[cfg(feature = "std")]
 #[async_trait::async_trait]
@@ -364,16 +389,16 @@ pub trait TokenBridgeDataSource<RecipientAddress>: Send + Sync {
 	/// Transfers are returned in the order they were made and can be cut off at any point, also
 	/// between the two transfers of one Cardano transaction, so any `max_transfers` limit of at
 	/// least one allows processing to progress.
+	///
+	/// A checkpoint that is not on Cardano at or before `current_mc_block` is reported as such
+	/// rather than as an error, see [TransfersQueryResult].
 	async fn get_transfers(
 		&self,
 		main_chain_scripts: MainChainScripts,
 		data_checkpoint: BridgeDataCheckpoint,
 		max_transfers: u32,
 		current_mc_block: McBlockHash,
-	) -> Result<
-		(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
-		Box<dyn std::error::Error + Send + Sync>,
-	>;
+	) -> Result<TransfersQueryResult<RecipientAddress>, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 /// Error type returned when creating [TokenBridgeInherentDataProvider] fails
@@ -425,7 +450,10 @@ impl<RecipientAddress: Encode + Send + Sync> sp_inherents::InherentDataProvider
 
 sp_api::decl_runtime_apis! {
 	/// Runtime API used by [TokenBridgeInherentDataProvider]
-	#[api_version(1)]
+	///
+	/// The version selects the inherent data provider's behaviour, see
+	/// [TokenBridgeInherentDataProvider::new_v2]. The API itself is the same in all versions.
+	#[api_version(2)]
 	pub trait TokenBridgeIDPRuntimeApi {
 		/// Returns the current version of the pallet, 1-based.
 		fn get_pallet_version() -> u32;
@@ -468,13 +496,17 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 
 		match pallet_version {
 			1 => Self::new_v1(api, parent_hash, current_mc_hash, data_source).await,
+			2 => Self::new_v2(api, parent_hash, current_mc_hash, data_source).await,
 			unsupported_version => {
-				Err(InherentDataCreationError::UnsupportedPalletVersion(unsupported_version, 1))
+				Err(InherentDataCreationError::UnsupportedPalletVersion(unsupported_version, 2))
 			},
 		}
 	}
 
-	/// Creates new [TokenBridgeInherentDataProvider::ActiveV1]
+	/// Creates new [TokenBridgeInherentDataProvider] the way runtimes of API version 1 expect
+	///
+	/// Observes with empty validator addresses. A checkpoint transaction not on Cardano fails,
+	/// and a checkpoint after the referenced block is moved back to that block.
 	pub async fn new_v1<'a, Block, Api>(
 		api: sp_api::ApiRef<'a, Api>,
 		parent_hash: Block::Hash,
@@ -485,27 +517,114 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		Block: BlockT,
 		Api: TokenBridgeIDPRuntimeApi<Block>,
 	{
+		let Some((main_chain_scripts, last_checkpoint, max_transfers)) =
+			Self::read_config::<Block, Api>(&api, parent_hash)?
+		else {
+			return Ok(Self::Inert);
+		};
+
+		let data = match data_source
+			.get_transfers(
+				main_chain_scripts,
+				last_checkpoint.clone(),
+				max_transfers,
+				current_mc_hash,
+			)
+			.await
+			.map_err(InherentDataCreationError::DataSourceError)?
+		{
+			TransfersQueryResult::Transfers(data) => data,
+			TransfersQueryResult::CheckpointNotFound => {
+				return Err(InherentDataCreationError::DataSourceError(
+					format!("Could not find block info for data checkpoint {last_checkpoint:?}")
+						.into(),
+				));
+			},
+			TransfersQueryResult::CheckpointAfterReference { reference_block } => {
+				TokenBridgeTransfersV1 {
+					transfers: Vec::new(),
+					data_checkpoint: BridgeDataCheckpoint::Block(reference_block),
+				}
+			},
+		};
+
+		Ok(Self::ActiveV1 { data })
+	}
+
+	/// Creates new [TokenBridgeInherentDataProvider] the way runtimes of API version 2 expect
+	///
+	/// Unlike [Self::new_v1], stays [Self::Inert] while either validator address is empty or
+	/// the checkpoint is not on Cardano at or before the referenced block, logging the latter as
+	/// an error.
+	pub async fn new_v2<'a, Block, Api>(
+		api: sp_api::ApiRef<'a, Api>,
+		parent_hash: Block::Hash,
+		current_mc_hash: McBlockHash,
+		data_source: &dyn TokenBridgeDataSource<RecipientAddress>,
+	) -> Result<Self, InherentDataCreationError>
+	where
+		Block: BlockT,
+		Api: TokenBridgeIDPRuntimeApi<Block>,
+	{
+		let Some((main_chain_scripts, last_checkpoint, max_transfers)) =
+			Self::read_config::<Block, Api>(&api, parent_hash)?
+		else {
+			return Ok(Self::Inert);
+		};
+		if !main_chain_scripts.has_addresses() {
+			log::warn!(
+				"💤 Skipping token bridge transfer observation. The illiquid circulation supply or \
+				 reserve validator address is empty, governance has to set both."
+			);
+			return Ok(Self::Inert);
+		}
+
+		match data_source
+			.get_transfers(
+				main_chain_scripts,
+				last_checkpoint.clone(),
+				max_transfers,
+				current_mc_hash.clone(),
+			)
+			.await
+			.map_err(InherentDataCreationError::DataSourceError)?
+		{
+			TransfersQueryResult::Transfers(data) => Ok(Self::ActiveV1 { data }),
+			TransfersQueryResult::CheckpointNotFound
+			| TransfersQueryResult::CheckpointAfterReference { .. } => {
+				log::error!(
+					"💤 Skipping token bridge transfer observation. Data checkpoint \
+					 {last_checkpoint:?} is not on Cardano at or before the referenced main chain \
+					 block {current_mc_hash:?}. Observation resumes once the reference reaches it, \
+					 if it never does governance has to set a valid checkpoint."
+				);
+				Ok(Self::Inert)
+			},
+		}
+	}
+
+	/// Scripts, checkpoint and transfer limit, or `None` if the pallet is not configured
+	fn read_config<Block, Api>(
+		api: &sp_api::ApiRef<'_, Api>,
+		parent_hash: Block::Hash,
+	) -> Result<Option<(MainChainScripts, BridgeDataCheckpoint, u32)>, InherentDataCreationError>
+	where
+		Block: BlockT,
+		Api: TokenBridgeIDPRuntimeApi<Block>,
+	{
 		let max_transfers = api.get_max_transfers_per_block(parent_hash)?;
 		let Some(last_checkpoint) = api.get_last_data_checkpoint(parent_hash)? else {
 			log::debug!(
 				"💤 Skipping token bridge transfer observation. Pallet last data checkpoint not configured."
 			);
-			return Ok(Self::Inert);
+			return Ok(None);
 		};
 		let Some(main_chain_scripts) = api.get_main_chain_scripts(parent_hash)? else {
 			log::debug!(
 				"💤 Skipping token bridge transfer observation. Pallet main chain addresses are not configured."
 			);
-			return Ok(Self::Inert);
+			return Ok(None);
 		};
-
-		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts, last_checkpoint, max_transfers, current_mc_hash)
-			.await
-			.map_err(InherentDataCreationError::DataSourceError)?;
-
-		Ok(Self::ActiveV1 {
-			data: TokenBridgeTransfersV1 { transfers, data_checkpoint: new_checkpoint },
-		})
+		Ok(Some((main_chain_scripts, last_checkpoint, max_transfers)))
 	}
 }
