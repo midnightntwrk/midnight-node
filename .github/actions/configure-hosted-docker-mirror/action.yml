@@ -1,0 +1,20 @@
+name: Configure hosted Docker mirror
+description: Use the Google Docker Hub mirror for pulls by the runner's Docker daemon.
+runs:
+  using: composite
+  steps:
+    - name: Configure Docker Hub mirror
+      if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+      continue-on-error: true
+      shell: bash
+      run: |
+        config=/etc/docker/daemon.json
+        if ! sudo test -f "$config"; then
+          echo '{}' | sudo tee "$config" >/dev/null
+        fi
+        sudo jq '."registry-mirrors" |=
+          ((. // []) | if index("https://mirror.gcr.io") then . else . + ["https://mirror.gcr.io"] end)' \
+          "$config" | sudo tee "$config.new" >/dev/null
+        sudo dockerd --validate --config-file "$config.new"
+        sudo mv "$config.new" "$config"
+        sudo systemctl reload docker

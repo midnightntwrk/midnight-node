@@ -6,12 +6,13 @@ BuildKit falls back to Docker Hub when an image is absent from the cache.
 The mirror is a cache of public Hub images, not a mirror of GHCR or a guarantee
 that any particular image remains cached.
 
-Hosted reusable E2E jobs also configure the host Docker daemon with an inline
-Bash step. It preserves unrelated `daemon.json` keys, sets the GCR mirror and
-reloads Docker without restarting it. The step is best effort: setup failure
-does not fail the E2E job, and pulls continue using Docker's active configuration.
+The hosted ARM64 image build, unused-dependency, genesis, metadata, format and
+audit checks also configure the host Docker daemon before EarthBuild starts.
+The host pulls the BuildKit daemon image before BuildKit can use its own mirror.
+These jobs and the reusable E2E tests share a best-effort setup step that appends
+the mirror to the existing list and reloads Docker without restarting it.
 
-Self-hosted E2E jobs skip this step. Runner host Docker mirrors are managed
+Self-hosted runners skip the host configuration step. Runner host Docker mirrors are managed
 through `shielded-iac`; both the local/default and self-hosted configs are
 unchanged. Unknown runner environments retain the default config. Changing
 shared BuildKit settings requires coordinating all clients because its settings
