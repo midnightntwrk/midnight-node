@@ -8,3 +8,5 @@ signed for the 2.x runtime instead.
 
 Metadata is regenerated; `midnight_metadata_3.0.0.scale` also picks up the 500-seat
 `MaxCommitteeSize` it was missing.
+
+PR: https://github.com/midnightntwrk/midnight-node/pull/2638
