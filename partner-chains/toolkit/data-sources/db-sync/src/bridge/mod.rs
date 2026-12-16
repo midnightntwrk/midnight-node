@@ -48,7 +48,7 @@
 use crate::McFollowerMetrics;
 use crate::db_model::*;
 use crate::metrics::observed_async_trait;
-use sidechain_domain::{McBlockHash, McTxHash};
+use sidechain_domain::McBlockHash;
 use sp_partner_chains_bridge::*;
 use sqlx::PgPool;
 use sqlx::types::JsonValue;
@@ -88,10 +88,8 @@ observed_async_trait!(
 			data_checkpoint: BridgeDataCheckpoint,
 			max_transfers: u32,
 			current_mc_block_hash: McBlockHash,
-		) -> Result<
-			(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
-			Box<dyn std::error::Error + Send + Sync>,
-		> {
+		) -> Result<TransfersQueryResult<RecipientAddress>, Box<dyn std::error::Error + Send + Sync>>
+		{
 			let asset = Asset {
 				policy_id: main_chain_scripts.token_policy_id.into(),
 				asset_name: main_chain_scripts.token_asset_name.into(),
@@ -103,20 +101,32 @@ observed_async_trait!(
 
 			let resolved_checkpoint = match &data_checkpoint {
 				BridgeDataCheckpoint::Tx(tx_hash) => {
-					let TxBlockInfo { block_number, tx_ix } =
-						self.resolve_tx_position(*tx_hash).await?;
+					let Some(TxBlockInfo { block_number, tx_ix }) =
+						get_block_info_for_tx_hash(&self.pool, (*tx_hash).into()).await?
+					else {
+						return Ok(TransfersQueryResult::CheckpointNotFound);
+					};
 					ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix }
 				},
 				// The reserve transfer of this transaction, which the runtime has already
 				// handled, is left out of the returned data below.
 				BridgeDataCheckpoint::TxReserveTransfer(tx) => {
-					let TxBlockInfo { block_number, tx_ix } = self.resolve_tx_position(*tx).await?;
+					let Some(TxBlockInfo { block_number, tx_ix }) =
+						get_block_info_for_tx_hash(&self.pool, (*tx).into()).await?
+					else {
+						return Ok(TransfersQueryResult::CheckpointNotFound);
+					};
 					ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix }
 				},
 				BridgeDataCheckpoint::Block(number) => {
 					ResolvedBridgeDataCheckpoint::Block { number: (*number).into() }
 				},
 			};
+			if let Some(after_reference) =
+				checkpoint_after_reference(&resolved_checkpoint, current_mc_block.block_no)
+			{
+				return Ok(after_reference);
+			}
 
 			let txs = get_bridge_txs(
 				self.db_sync_config.get_tx_in_config().await?,
@@ -135,15 +145,17 @@ observed_async_trait!(
 	}
 );
 
-impl TokenBridgeDataSourceImpl {
-	async fn resolve_tx_position(
-		&self,
-		tx_hash: McTxHash,
-	) -> Result<TxBlockInfo, Box<dyn std::error::Error + Send + Sync>> {
-		get_block_info_for_tx_hash(&self.pool, tx_hash.into()).await?.ok_or_else(|| {
-			format!("Could not find block info for data checkpoint tx: {tx_hash:?}").into()
-		})
-	}
+/// [TransfersQueryResult::CheckpointAfterReference] if `checkpoint` is past `reference_block`
+///
+/// Runtimes of bridge API version 1 move such a checkpoint back to the reference block, so it
+/// is reported rather than served as an empty range.
+fn checkpoint_after_reference<RecipientAddress>(
+	checkpoint: &ResolvedBridgeDataCheckpoint,
+	reference_block: BlockNumber,
+) -> Option<TransfersQueryResult<RecipientAddress>> {
+	(checkpoint.get_block_number() > reference_block).then(|| {
+		TransfersQueryResult::CheckpointAfterReference { reference_block: reference_block.into() }
+	})
 }
 
 /// Number of Cardano transaction rows to read in order to return up to `max_transfers` transfers
@@ -166,7 +178,7 @@ fn txs_to_transfers<RecipientAddress>(
 	current_checkpoint: &BridgeDataCheckpoint,
 	max_transfers: u32,
 	block_bound: BlockNumber,
-) -> (Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint)
+) -> TransfersQueryResult<RecipientAddress>
 where
 	RecipientAddress: for<'a> TryFrom<&'a [u8]>,
 {
@@ -195,7 +207,10 @@ where
 		}
 	};
 
-	(transfers, checkpoint)
+	TransfersQueryResult::Transfers(TokenBridgeTransfersV1 {
+		transfers,
+		data_checkpoint: checkpoint,
+	})
 }
 
 /// This function from [BridgeTx] to [Vec<BridgeTransferV1>] works under assumption that

@@ -13,12 +13,29 @@ use sidechain_domain::{
 };
 use sp_partner_chains_bridge::{
 	BridgeDataCheckpoint, BridgeTransferV1, MainChainScripts, TokenBridgeDataSource,
-	TransferRecipient,
+	TokenBridgeTransfersV1, TransferRecipient, TransfersQueryResult,
 };
 use sqlx::PgPool;
 use std::str::FromStr;
 use std::sync::Arc;
 use time_source::MockedTimeSource;
+
+trait ExpectTransfers {
+	fn expect_transfers(self) -> (Vec<BridgeTransferV1<ByteString>>, BridgeDataCheckpoint);
+}
+
+impl ExpectTransfers for TransfersQueryResult<ByteString> {
+	#[track_caller]
+	fn expect_transfers(self) -> (Vec<BridgeTransferV1<ByteString>>, BridgeDataCheckpoint) {
+		match self {
+			TransfersQueryResult::Transfers(TokenBridgeTransfersV1 {
+				transfers,
+				data_checkpoint,
+			}) => (transfers, data_checkpoint),
+			other => panic!("expected transfers, got {other:?}"),
+		}
+	}
+}
 
 fn token_policy_id() -> PolicyId {
 	PolicyId(hex!("500000000000000000000000000000000000434845434b504f494e69"))
@@ -270,7 +287,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		// There's two transfers done in block 2
 		assert_eq!(transfers, vec![reserve_transfer(), user_transfer_1()]);
@@ -287,7 +305,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		// There's three valid transfers and one invalid done between blocks 2 and 4
 		assert_eq!(
@@ -306,7 +325,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		// There's three valid transfers and one invalid done between blocks 2 and 4
 		assert_eq!(
@@ -325,7 +345,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		assert_eq!(transfers, vec![]);
 
@@ -340,7 +361,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		assert_eq!(
 			transfers,
@@ -358,7 +380,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		// There's two transfers done in block 2
 		assert_eq!(transfers, vec![reserve_transfer()]);
@@ -377,7 +400,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		assert_eq!(
 			transfers,
@@ -400,7 +424,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		assert_eq!(transfers, vec![reserve_and_user_tx_reserve_transfer()]);
 
@@ -421,7 +446,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		assert_eq!(transfers, vec![reserve_and_user_tx_user_transfer()]);
 
@@ -438,7 +464,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		assert_eq!(
 			transfers,
@@ -457,7 +484,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		assert_eq!(
 			transfers,
@@ -478,12 +506,70 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		assert_eq!(transfers, vec![deep_metadata_transfer()]);
 
 		// The undecodable transfer does not block the checkpoint from advancing past it.
 		assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(9)))
+	}
+
+	async fn reports_a_checkpoint_tx_unknown_to_cardano(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+		let unknown_tx = McTxHash(hex!("c0000000000000000000000000000000000000000000000000000000000000ff"));
+
+		for data_checkpoint in
+			[BridgeDataCheckpoint::Tx(unknown_tx), BridgeDataCheckpoint::TxReserveTransfer(unknown_tx)]
+		{
+			let result = data_source
+				.get_transfers(main_chain_scripts(), data_checkpoint, 10, block_9_hash())
+				.await
+				.unwrap();
+
+			assert_eq!(result, TransfersQueryResult::CheckpointNotFound);
+		}
+	}
+
+	async fn reports_a_checkpoint_tx_after_the_current_block(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+		// The transaction is in block 4, after the current block 2.
+		let data_checkpoint = BridgeDataCheckpoint::Tx(invalid_transfer_2_tx());
+
+		let result = data_source
+			.get_transfers(main_chain_scripts(), data_checkpoint, 10, block_2_hash())
+			.await
+			.unwrap();
+
+		assert_eq!(
+			result,
+			TransfersQueryResult::CheckpointAfterReference { reference_block: McBlockNumber(2) }
+		);
+	}
+
+	async fn reports_a_checkpoint_block_after_the_current_block(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+		let data_checkpoint = BridgeDataCheckpoint::Block(McBlockNumber(3));
+
+		let result = data_source
+			.get_transfers(main_chain_scripts(), data_checkpoint, 10, block_2_hash())
+			.await
+			.unwrap();
+
+		assert_eq!(
+			result,
+			TransfersQueryResult::CheckpointAfterReference { reference_block: McBlockNumber(2) }
+		);
+	}
+
+	async fn accepts_a_checkpoint_block_equal_to_the_current_block(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+		let data_checkpoint = BridgeDataCheckpoint::Block(McBlockNumber(2));
+
+		let (transfers, new_checkpoint) = data_source
+			.get_transfers(main_chain_scripts(), data_checkpoint, 10, block_2_hash())
+			.await
+			.unwrap()
+			.expect_transfers();
+
+		assert_eq!(transfers, vec![]);
+		assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(2)))
 	}
 
 	async fn utxos_from_checkpoint_block_are_not_included_in_result(data_source: &dyn TokenBridgeDataSource<ByteString>) {
@@ -494,7 +580,8 @@ with_migration_versions_and_caching! {
 		let (transfers, new_checkpoint) = data_source
 			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
 			.await
-			.unwrap();
+			.unwrap()
+			.expect_transfers();
 
 		// There's two transfers done in block 2
 		assert_eq!(transfers, vec![]);
@@ -611,7 +698,8 @@ async fn cache_lookahead_is_measured_from_current_time() {
 			block_6_hash(),
 		)
 		.await
-		.unwrap();
+		.unwrap()
+		.expect_transfers();
 
 	assert_eq!(transfers, all_bridge_transfers());
 	assert_eq!(source.get_latest_stable_block().await.unwrap(), Some(BlockNumber(6)));
@@ -661,7 +749,8 @@ async fn cache_serves_a_requested_block_above_the_stable_tip() {
 			block_5_hash(),
 		)
 		.await
-		.unwrap();
+		.unwrap()
+		.expect_transfers();
 
 	assert!(!transfers.is_empty());
 	assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(5)))

@@ -53,7 +53,8 @@ The following steps need to be performed in order:
 1. Upgrade the nodes running the chain to the new node version containing the inherent data provider.
 2. Perform a [runtime upgrade](https://docs.substrate.io/maintain/runtime-upgrades/) (using `sudo` or other governance feature) to the new runtime version containing the pallet.
 3. Invoke the `set_main_chain_scripts` extrinsic on the newly added pallet, using the governance mechanism,
-to set the `tokenPolicyId`, `tokenAssetName`, `IlliquidCirculationSupplyValidatorAddress`, and `dataCheckpoint`. After
+to set the `tokenPolicyId`, `tokenAssetName`, `IlliquidCirculationSupplyValidatorAddress`, `ReserveValidatorAddress`,
+and `dataCheckpoint`. Both arguments of the extrinsic are optional and must both be given here. After
 this step all information necessary is present, and the native token data provider will start producing
 the inherent data based on observed native token transfers, triggering the pallet's inherent when necessary.
 
