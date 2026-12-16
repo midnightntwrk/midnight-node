@@ -62,10 +62,32 @@ main commit.
    Give one line of evidence per row. Write `apply` only when you have looked for an
    equivalent and found none.
 
+   Judge a commit by what it contributes to the release's final state, not hunk by hunk.
+   These are not dropped parts, so the commit stays `apply`:
+   - a hunk a later release commit undoes, such as a temporary git pin that a later
+     commit swaps for the published crate. Replaying the series in order reproduces the
+     end state;
+   - a hunk where `main` already has a broader version of the same change. Keeping
+     `main`'s is a conflict resolution: note it in the port note.
+   - a change file. Change files replay with their commit, including in a `partial`
+     commit, and a commit that only touches change files (adding a PR link, say) is
+     `apply`. Phase 3 then archives them, so `main` carries the release's notes as
+     released.
+
+   `partial` is for a part that is wrong for `main` (it would move `main` backwards, such
+   as a dependency below `main`'s version) or that cannot be replayed as it stands. Fold
+   a commit into a later one when replaying it alone would add non-public references
+   (private repo URLs) to new commits on `main`, or leave commits that do not build
+   outside the org. Mark it `partial` and name the commit it folds into.
+
 5. **Get agreement. Stop here.** Show the human the triage table (release SHA, author,
    subject, status, evidence) and wait until they agree. Every `equivalent` and
    `not-for-main` row means a fix will not land on main, so the human must sign off on it.
    Change the table to match their answers before going on.
+
+   Present the table as a page the human can click through (an artifact, where you can
+   publish one), not as a file. Link every release commit, every main commit and every
+   PR, and put the open decisions at the top.
 
 ## Phase 2: replay (after agreement)
 
@@ -74,6 +96,9 @@ main commit.
      author, and `-x` records where the commit came from. If it conflicts, `main`'s
      structure wins and you re-apply the commit's *behaviour*. Explain the resolution, and
      any part you dropped, in a `Port note (main):` paragraph in the commit message.
+   - **folded:** replay the commit and the one it folds into as a single commit at the
+     later commit's position. Keep both `(cherry picked from commit <sha>)` lines, so each
+     release commit still appears once in the trailers.
    - **equivalent / not-for-main:** make an explicit empty commit, so the map from release
      to main has no gaps:
 
@@ -90,10 +115,14 @@ main commit.
 
 2. **Regenerate artefacts. Never copy them from the release.** Rebuild metadata, chain
    specs, genesis and lockfiles on `main` (`/bot rebuild-metadata`, the `+rebuild-*`
-   targets, `cargo update -p <crate> --precise <ver>`). The one exception is benchmark
-   weights: they depend on the machine they were measured on, so port the release's
-   weights verbatim in a single `feat(runtime): port the <version> benchmark weights to
-   main` commit.
+   targets, `cargo update -p <crate> --precise <ver>`). Two exceptions:
+   - Benchmark weights depend on the machine they were measured on, so port the
+     release's weights verbatim in a single `feat(runtime): port the <version>
+     benchmark weights to main` commit.
+   - Released metadata snapshots (`midnight_metadata_<version>.scale`) describe a
+     runtime that has already shipped to a network, and `main` cannot rebuild it. Copy
+     each from the release tag (`git show <tag>:<path>`) so `main`'s toolkit can decode
+     blocks from that runtime.
 
 ## Phase 3: archive the release's change files
 
@@ -140,8 +169,27 @@ main commit.
       - Overview: the method and the count for each status.
       - Ledger and dependency moves.
       - The agreed triage table, collapsed, with each row's main commit filled in.
-      - Blockers, such as an infrastructure change that must be applied first.
+      - Blockers: the repo-settings PR below.
     - Merge with a **merge commit**, never squash: squashing destroys the 1:1 record.
+
+## Phase 5: merge (needs two repo-settings PRs)
+
+The `main` ruleset requires linear history and merges through a squash-only merge
+queue, so as it stands this PR cannot be merged with a merge commit. The repo setting
+already allows merge commits; the ruleset is what blocks them. The ruleset is managed as
+code in the org's infrastructure repo, so change it there, never in the GitHub UI:
+
+1. **Settings off.** Once this PR is approved and green, open a PR against the
+   `midnight-node` ruleset in the infrastructure repo:
+   - set `required_linear_history = false`;
+   - remove the `merge_queue` block.
+
+   Merge that PR and apply it before merging this one.
+2. **Merge** this PR with a merge commit (`gh pr merge <n> --merge`).
+3. **Settings back on.** Straight after the merge, open a `git revert` of the PR from
+   step 1 and land it. Until it lands, other PRs merge without the queue, so tell the
+   team when the queue goes off and when it comes back. In 2.1.101 the queue was off for
+   18 hours. Aim for less.
 
 ## DCO
 
