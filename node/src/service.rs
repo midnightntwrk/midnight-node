@@ -370,9 +370,6 @@ pub fn new_partial(
 		)?;
 	let client = Arc::new(client);
 
-	if storage_config.separation == StorageSeparation::Separate {
-		crate::ledger_head_repair::repair_missing_ledger_state(&client, &backend);
-	}
 
 	// Register Prometheus Ledger Metrics
 	let ledger_metrics =
@@ -656,6 +653,11 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 				babe_authoring_block_import,
 			),
 	} = new_partial_components;
+
+	// Only when the node runs, not in subcommands; the ledger extensions are installed by now.
+	if !warp_ledger_unified {
+		crate::ledger_head_repair::repair_missing_ledger_state(&client, &backend);
+	}
 
 	let mut net_config = sc_network::config::FullNetworkConfiguration::<_, _, Network>::new(
 		&config.network,

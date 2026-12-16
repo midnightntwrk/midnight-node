@@ -43,8 +43,16 @@ fn ledger_state_present(
 	client: &FullClient,
 	hash: <Block as BlockT>::Hash,
 ) -> Result<Option<bool>, sp_blockchain::Error> {
-	Ok(crate::warp_ledger_sync::read_state_key::<Block, _, FullBackend>(client, hash)?
-		.map(|key| midnight_node_ledger::has_ledger_state(false, &key)))
+	let Some(key) = crate::warp_ledger_sync::read_state_key::<Block, _, FullBackend>(client, hash)?
+	else {
+		return Ok(None);
+	};
+	// Tags this binary cannot read are not evidence of missing state; the versions match
+	// `has_ledger_state`'s dispatch.
+	if !matches!(midnight_node_ledger::ledger_state_tag_version(&key), Some(13 | 16..=19)) {
+		return Ok(None);
+	}
+	Ok(Some(midnight_node_ledger::has_ledger_state(false, &key)))
 }
 
 /// Repairs the head of the chain after an unclean shutdown on separate storage. Blocks whose ledger
