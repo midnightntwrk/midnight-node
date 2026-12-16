@@ -1299,10 +1299,11 @@ where
 		let key: TypedArenaKey<Ledger<D>, D::Hasher> = api.tagged_deserialize(state_key)?;
 		let arena = &default_storage().arena;
 		// `get_lazy` reads nothing, so an absent root would only surface as a host panic on
-		// first deref. Read the root node here instead: one level, children stay unread, and
-		// the backend caches it for that deref. A missing descendant can still panic later.
-		if let ArenaKey::Ref(root) = &key.key
-			&& arena.with_backend(|backend| backend.get(root).is_none())
+		// first deref. Read the stored nodes the key points to instead: the root, or the children
+		// of a root small enough to be inlined in the key. Deeper nodes stay unread.
+		if let Some(root) = ArenaKey::refs(&key.key)
+			.into_iter()
+			.find(|r| arena.with_backend(|b| b.get(r).is_none()))
 		{
 			log::error!(target: LOG_TARGET, "Ledger state root {root:?} not in storage");
 			return Err(LedgerApiError::NoLedgerState);
