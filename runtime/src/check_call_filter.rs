@@ -12,9 +12,9 @@
 // limitations under the License.
 
 use super::{
-	Bridge, CNightObservation, CouncilCollectiveInstance, FederatedAuthorityObservation, Runtime,
-	RuntimeCall, RuntimeOrigin, SessionCommitteeManagement, TechnicalCommitteeCollectiveInstance,
-	Timestamp,
+	Bridge, CNightObservation, Council, CouncilCollectiveInstance, FederatedAuthority,
+	FederatedAuthorityObservation, Runtime, RuntimeCall, RuntimeOrigin, SessionCommitteeManagement,
+	System, TechnicalCommittee, TechnicalCommitteeCollectiveInstance, Timestamp,
 };
 use frame_support::{
 	pallet_prelude::TransactionSource,
@@ -43,6 +43,22 @@ impl Contains<RuntimeCall> for GovernanceAuthorityCallFilter {
 				| RuntimeCall::System(frame_system::Call::apply_authorized_upgrade { .. })
 		)
 	}
+}
+
+/// The same calls by name, for `TxPause::WhitelistedCalls`. Keep in sync with the
+/// `matches!` above.
+impl Contains<RuntimeCallNameOf<Runtime>> for GovernanceAuthorityCallFilter {
+	fn contains((pallet, call): &RuntimeCallNameOf<Runtime>) -> bool {
+		let pallet = pallet.as_slice();
+		pallet == Council::name().as_bytes()
+			|| pallet == TechnicalCommittee::name().as_bytes()
+			|| is_named(pallet, call, FederatedAuthority::name(), "motion_close")
+			|| is_named(pallet, call, System::name(), "apply_authorized_upgrade")
+	}
+}
+
+fn is_named(pallet: &[u8], call: &[u8], want_pallet: &str, want_call: &str) -> bool {
+	pallet == want_pallet.as_bytes() && call == want_call.as_bytes()
 }
 
 /// The runtime's inherent calls, whitelisted in safe mode and exempt from `TxPause`.
@@ -84,7 +100,7 @@ impl Contains<RuntimeCallNameOf<Runtime>> for InherentCalls {
 			(FederatedAuthorityObservation::name(), "reset_members"),
 		]
 		.iter()
-		.any(|(p, c)| p.as_bytes() == pallet.as_slice() && c.as_bytes() == call.as_slice())
+		.any(|(p, c)| is_named(pallet, call, p, c))
 	}
 }
 
@@ -107,6 +123,16 @@ impl Contains<RuntimeCall> for FederatedMotionCalls {
 					| pallet_federated_authority::Call::motion_revoke { .. }
 			)
 		)
+	}
+}
+
+/// The same calls by name, for `TxPause::WhitelistedCalls`. Keep in sync with the
+/// `matches!` above.
+impl Contains<RuntimeCallNameOf<Runtime>> for FederatedMotionCalls {
+	fn contains((pallet, call): &RuntimeCallNameOf<Runtime>) -> bool {
+		["motion_approve", "motion_revoke"]
+			.iter()
+			.any(|c| is_named(pallet, call, FederatedAuthority::name(), c))
 	}
 }
 
