@@ -371,7 +371,9 @@ pub fn new_partial(
 	let client = Arc::new(client);
 
 	if storage_config.separation == StorageSeparation::Separate {
-		crate::ledger_head_repair::revert_blocks_missing_ledger_state(&client, &backend)?;
+		if let Err(e) = crate::ledger_head_repair::restore_missing_ledger_state(&client) {
+			log::error!("Could not restore missing ledger state: {e}");
+		}
 	}
 
 	// Register Prometheus Ledger Metrics
