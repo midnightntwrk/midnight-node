@@ -252,6 +252,65 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn single_tx_pays_fees_from_separate_intent() {
+		use midnight_ledger_unsafe_helpers::ledger_10::{
+			DefaultDB, FinalizedTransaction, Transaction, mn_ledger_serialize::tagged_deserialize,
+		};
+		use midnight_node_ledger_helpers::fork::raw_block_data::RawTransaction;
+
+		let args = test_fixture!(
+			Builder::SingleTx(SingleTxArgs {
+				outputs: vec![],
+				shielded_amount: vec![],
+				shielded_token_type: vec![],
+				unshielded_amount: vec![100],
+				unshielded_token_type: vec![NIGHT],
+				source_seed: SchemeSeed {
+					seed: "0000000000000000000000000000000000000000000000000000000000000001"
+						.parse()
+						.unwrap(),
+					scheme: UnshieldedSignatureScheme::Schnorr,
+				},
+				funding_seed: None,
+				destination_address: vec![
+					WalletAddress::from_str(
+						"mn_addr_undeployed13h0e3c2m7rcfem6wvjljnyjmxy5rkg9kkwcldzt73ya5pv7c4p8skzgqwj",
+					)
+					.unwrap(),
+				],
+				input_utxos: vec![],
+				rng_seed: None,
+				coin_selection: CoinSelectionStrategy::LargestFirst,
+			}),
+			["genesis/genesis_block_undeployed.mn"]
+		);
+		let generator = TxGenerator::new(
+			args.source,
+			args.destination,
+			args.builder,
+			args.proof_server,
+			args.dry_run,
+		)
+		.await
+		.unwrap();
+		let received_txs = generator.get_txs().await.unwrap();
+		let batches = super::generate_txs(&generator, received_txs).await.unwrap();
+
+		let [batch] = &batches.batches[..] else { panic!("expected one batch") };
+		let [serialized] = &batch[..] else { panic!("expected one tx") };
+		let RawTransaction::Midnight(bytes) = &serialized.tx else { panic!("not a Midnight tx") };
+		let tx: FinalizedTransaction<DefaultDB> = tagged_deserialize(&bytes[..]).unwrap();
+		let Transaction::Standard(stx) = tx else { panic!("not a standard tx") };
+
+		let main = stx.intents.get(&1).expect("transfer intent at segment 1");
+		assert!(main.dust_actions.is_none(), "transfer intent must not carry the fee spends");
+		let fees = stx.intents.get(&2).expect("fee intent at the first free segment");
+		let fee_actions = fees.dust_actions.as_ref().expect("fee intent carries DustActions");
+		assert!(!fee_actions.spends.is_empty(), "fee intent must spend DUST");
+		assert_eq!(stx.intents.iter().count(), 2);
+	}
+
+	#[tokio::test]
 	async fn test_batch_single_tx() {
 		let dir = tempfile::tempdir().unwrap();
 		let transfers_file = dir.path().join("transfers.json");

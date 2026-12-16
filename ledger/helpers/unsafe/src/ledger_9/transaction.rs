@@ -19,8 +19,8 @@ use crate::ledger_9::{
 	Intent, Offer, OfferInfo, Pedersen, PedersenDowngradeable, PedersenRandomness, ProofKind,
 	ProofMarker, ProofPreimage, ProofPreimageMarker, ProofProvider, PureGeneratorPedersen,
 	SeedableRng, Segment, SegmentId, Serializable, Signature, SignatureKind, Sp, SplittableRng,
-	StdRng, Storable, Tagged, Timestamp, TokenType, Transaction, TransactionSigningKey,
-	UnshieldedOffer, UnshieldedWallet, WalletSeed, serialize,
+	StandardTransaction, StdRng, Storable, Tagged, Timestamp, TokenType, Transaction,
+	TransactionSigningKey, UnshieldedOffer, UnshieldedWallet, WalletSeed, serialize,
 };
 use std::{collections::HashMap, error::Error, fs, fs::File, io::Write, sync::Arc};
 
@@ -235,6 +235,7 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 	fn dust_only_tx(
 		&mut self,
 		network_id: String,
+		segment_id: SegmentId,
 		spends: &[DustSpend<ProofPreimageMarker, D>],
 		now: Timestamp,
 		ttl: Timestamp,
@@ -247,7 +248,7 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 		}));
 		Transaction::new(
 			network_id,
-			HashMapStorage::new().insert(Segment::Fees.into(), intent),
+			HashMapStorage::new().insert(segment_id, intent),
 			None,
 			Default::default(),
 		)
@@ -255,7 +256,7 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 
 	async fn pay_fees(
 		&mut self,
-		tx: UnprovenTransaction<D>,
+		mut tx: UnprovenTransaction<D>,
 		now: Timestamp,
 		ttl: Timestamp,
 	) -> Result<FinalizedTransaction<D>> {
@@ -263,26 +264,31 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 		let dust_params = self.context.ledger_parameters().await.dust;
 		let balance_start = std::time::Instant::now();
 
-		let mut main_tx = tx.clone();
-		self.apply_dust(&mut main_tx, &[], self.rng.clone().split(), now, ttl);
-		let proven_main_tx = self.prove_tx(main_tx).await?;
-
-		let network_id = if let UnprovenTransaction::Standard(tx) = tx {
-			tx.network_id
-		} else {
-			return Ok(proven_main_tx);
+		self.apply_dust(&mut tx, &[], self.rng.clone().split(), now, ttl);
+		let Transaction::Standard(stx) = &tx else {
+			return self.prove_tx(tx).await;
 		};
+		let network_id = stx.network_id.clone();
+		let fees_segment = first_free_segment(stx)?;
+		let proven_main_tx = self.prove_tx(tx).await?;
 
 		for iteration in 1..=10 {
 			let (spends, updated_states) =
 				self.gather_dust_spends(missing_dust, now, &dust_params)?;
-			let fees_tx = self.dust_only_tx(network_id.clone(), &spends, now, ttl);
+			let fees_tx = self.dust_only_tx(network_id.clone(), fees_segment, &spends, now, ttl);
 			let merged_tx = proven_main_tx.merge(&self.mock_prove_tx(&fees_tx)?)?;
 
 			let computed_missing_dust = self.compute_missing_dust(&merged_tx).await?;
 			if let Some(dust) = computed_missing_dust {
 				missing_dust += dust;
 			} else {
+				// An empty DustActions fails ledger validation, so only add the fee intent
+				// when there is something to spend.
+				let final_tx = if spends.is_empty() {
+					proven_main_tx
+				} else {
+					proven_main_tx.merge(&self.prove_tx(fees_tx).await?)?
+				};
 				self.confirm_dust_spends(&spends, updated_states)?;
 				log::debug!(
 					target: PERF_TARGET,
@@ -290,12 +296,6 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 					iteration,
 					balance_start.elapsed()
 				);
-				if spends.is_empty() {
-					// There's no missing dust, and spends is empty, so don't add a fee tx
-					// An empty DustActions fails ledger tx validation
-					return Ok(proven_main_tx);
-				}
-				let final_tx = proven_main_tx.merge(&self.prove_tx(fees_tx).await?)?;
 				return Ok(final_tx);
 			}
 		}
@@ -563,6 +563,16 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 		context.well_formed(&tx, now)?;
 		Ok(tx)
 	}
+}
+
+/// The lowest segment with neither an intent nor a fallible offer, so a fee intent placed
+/// there can't collide when merged.
+fn first_free_segment<D: DB>(
+	stx: &StandardTransaction<Signature, ProofPreimageMarker, PedersenRandomness, D>,
+) -> Result<SegmentId> {
+	(1..=SegmentId::MAX)
+		.find(|s| !stx.intents.contains_key(s) && !stx.fallible_coins.contains_key(s))
+		.ok_or_else(|| "no free segment for the fee intent".into())
 }
 
 pub struct RewardsInfo {

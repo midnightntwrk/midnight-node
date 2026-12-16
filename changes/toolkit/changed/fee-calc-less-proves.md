@@ -1,16 +1,21 @@
 #toolkit
-# Reduce number of proves for transactions contain contract calls
+# Reduce number of proves for transactions containing contract calls
 
-Fee calculation logic now proves the whole tx only once - it first proves the
-tx without the fee segment, then calculates the fees via mock-proving, and
-merges the result
+Fee calculation now proves the main transaction once and the fee intent once.
+It proves the transaction without fees, then balances a separate intent that
+holds only the DUST spends using mock proofs, and merges the two once it
+balances. The fee intent goes in the lowest segment the transaction leaves
+free.
 
-This is in comparison to the original implementation, which prove txs on each
-balancing iteration (between 2-10x for a single tx). The speed-up only affects
-transactions that include contract calls.
+Previously, transactions containing contract calls were fully proven on every
+balancing iteration (2-10 times per transaction).
 
-Pro - simplified fee calculation + faster when contract calls are included.
-Con - slight over-calculation of fees, and a slight increase in overall
-fees due to the extra segment.
+Trade-offs:
+- Transactions containing contract calls are much faster to build.
+- Transactions without contract calls, which already balanced with mock
+  proofs, now make two prove calls instead of one. The proving work is the
+  same, but a remote proof server sees an extra round trip per transaction.
+- Fees are slightly higher, due to the extra intent and a small
+  over-estimate from balancing against mock proofs.
 
 PR: https://github.com/midnightntwrk/midnight-node/pull/2598
