@@ -30,4 +30,6 @@ mod aura_verifier_contract;
 #[cfg(test)]
 mod babe_block_import_contract;
 #[cfg(test)]
+mod sync_penalty_contract;
+#[cfg(test)]
 mod test_support;

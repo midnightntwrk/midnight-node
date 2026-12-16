@@ -534,6 +534,8 @@ pub fn new_partial(
 	// committee `set` inherent. Wrapping it in `PartnerChainsBlockImport` runs the real check with
 	// the full `VerifierCIDP` and withholds the body from BABE, so BABE's redundant check is skipped.
 	// A clone of the raw import shares `babe_link`'s epoch tree with the import-queue instance.
+	// It does not wait for missing Cardano data: our own block is worthless once its slot has
+	// passed, so it is dropped at once rather than stalling the slot worker for minutes.
 	let babe_authoring_block_import: sc_consensus::BoxBlockImport<Block> =
 		Box::new(PartnerChainsBlockImport::<
 			_,
@@ -542,7 +544,11 @@ pub fn new_partial(
 			Block,
 			EngineSlotExtractor,
 			McHashInherentDigest,
-		>::new(babe_block_import.clone(), client.clone(), verifier_cidp.clone()));
+		>::new(
+			babe_block_import.clone(),
+			client.clone(),
+			verifier_cidp.without_cardano_retries(),
+		));
 
 	let babe_block_import =
 		PartnerChainsBlockImport::<_, _, _, Block, EngineSlotExtractor, McHashInherentDigest>::new(
