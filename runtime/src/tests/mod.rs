@@ -1282,7 +1282,7 @@ mod tx_pause_inherents {
 }
 
 mod midnight_tx_extension {
-	use crate::check_call_filter::CanonicalEraAndNonce;
+	use crate::check_call_filter::CheckMidnightEraAndNonce;
 	use crate::{Executive, Midnight, Runtime, RuntimeCall, TxExtension, UncheckedExtrinsic};
 	use frame_support::{pallet_prelude::TransactionSource, traits::PalletInfoAccess};
 	use frame_system::offchain::CreateAuthorizedTransaction;
@@ -1362,7 +1362,7 @@ mod midnight_tx_extension {
 	fn general_send_mn_transaction_needs_canonical_era_and_nonce() {
 		for (era, nonce) in [(Era::Immortal, 1), (Era::mortal(64, 0), 0)] {
 			let mut ext = canonical_ext();
-			ext.5 = CanonicalEraAndNonce::new(era, nonce);
+			ext.5 = CheckMidnightEraAndNonce::new(era, nonce);
 			assert_eq!(
 				validate_general_with(ext, || (), send_mn_transaction()),
 				Err(TransactionValidityError::Invalid(InvalidTransaction::Call)),
@@ -1377,7 +1377,7 @@ mod midnight_tx_extension {
 
 		sp_io::TestExternalities::default().execute_with(|| {
 			frame_system::BlockHash::<Runtime>::insert(0, sp_core::H256::repeat_byte(1));
-			let ext = CanonicalEraAndNonce::new(Era::Immortal, 0);
+			let ext = CheckMidnightEraAndNonce::new(Era::Immortal, 0);
 			let call = send_mn_transaction();
 			let result = ext.validate(
 				crate::RuntimeOrigin::signed(crate::AccountId::new([1; 32])),
@@ -1404,7 +1404,7 @@ mod midnight_tx_extension {
 			frame_system::CheckEra::<Runtime>::from(era),
 			frame_system::CheckNonce::<Runtime>::from(7),
 		);
-		let wrapped = CanonicalEraAndNonce::new(era, 7);
+		let wrapped = CheckMidnightEraAndNonce::new(era, 7);
 		assert_eq!(wrapped.encode(), flat.encode());
 
 		sp_io::TestExternalities::default().execute_with(|| {

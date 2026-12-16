@@ -173,15 +173,15 @@ type EraAndNonce = (frame_system::CheckEra<Runtime>, frame_system::CheckNonce<Ru
 /// and so under a different extrinsic hash. Encodes, and is described in metadata, exactly as
 /// the two extensions it wraps.
 #[derive(Encode, Decode, Debug, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]
-pub struct CanonicalEraAndNonce(EraAndNonce);
+pub struct CheckMidnightEraAndNonce(EraAndNonce);
 
-impl CanonicalEraAndNonce {
+impl CheckMidnightEraAndNonce {
 	pub fn new(era: Era, nonce: Nonce) -> Self {
 		Self((frame_system::CheckEra::from(era), frame_system::CheckNonce::from(nonce)))
 	}
 }
 
-impl TransactionExtension<RuntimeCall> for CanonicalEraAndNonce {
+impl TransactionExtension<RuntimeCall> for CheckMidnightEraAndNonce {
 	const IDENTIFIER: &'static str = "Use `metadata()`!";
 	type Implicit = <EraAndNonce as TransactionExtension<RuntimeCall>>::Implicit;
 	type Val = <EraAndNonce as TransactionExtension<RuntimeCall>>::Val;

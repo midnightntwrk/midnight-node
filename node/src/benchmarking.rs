@@ -21,7 +21,7 @@ use crate::service::FullClient;
 use midnight_node_runtime as runtime;
 use runtime::{
 	SystemCall,
-	check_call_filter::{CanonicalEraAndNonce, CheckCallFilter},
+	check_call_filter::{CheckCallFilter, CheckMidnightEraAndNonce},
 };
 use sc_cli::Result;
 use sc_client_api::BlockBackend;
@@ -92,7 +92,7 @@ pub fn create_benchmark_extrinsic(
 		frame_system::CheckSpecVersion::<runtime::Runtime>::new(),
 		frame_system::CheckTxVersion::<runtime::Runtime>::new(),
 		frame_system::CheckGenesis::<runtime::Runtime>::new(),
-		CanonicalEraAndNonce::new(
+		CheckMidnightEraAndNonce::new(
 			sp_runtime::generic::Era::mortal(period, best_block.saturated_into()),
 			nonce,
 		),
