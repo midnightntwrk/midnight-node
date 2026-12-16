@@ -6,8 +6,8 @@ BuildKit falls back to Docker Hub when an image is absent from the cache.
 The mirror is a cache of public Hub images, not a mirror of GHCR or a guarantee
 that any particular image remains cached.
 
-The hosted ARM64 image build, unused-dependency, genesis, metadata, format and
-audit checks also configure the host Docker daemon before EarthBuild starts.
+The hosted ARM64 image build, unused-dependency, genesis, metadata, formatting,
+audit and security scan jobs also configure the host Docker daemon before EarthBuild starts.
 The host pulls the BuildKit daemon image before BuildKit can use its own mirror.
 These jobs and the reusable E2E tests share a best-effort setup step that appends
 the mirror to the existing list and reloads Docker without restarting it.
