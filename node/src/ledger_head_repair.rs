@@ -27,7 +27,10 @@ use parity_scale_codec::Encode;
 use sc_client_api::{BlockBackend, CallExecutor, ExecutorProvider};
 use sp_blockchain::HeaderBackend;
 use sp_core::traits::CallContext;
-use sp_runtime::traits::{Block as BlockT, Header};
+use sp_runtime::{
+	DigestItem,
+	traits::{Block as BlockT, Header},
+};
 
 use crate::service::{FullBackend, FullClient};
 
@@ -68,10 +71,12 @@ pub fn restore_missing_ledger_state(client: &Arc<FullClient>) -> Result<(), sp_b
 			target: LOG_TARGET,
 			"Ledger state of block #{number} ({hash:?}) is missing from the ledger DB; re-executing it"
 		);
-		let block = client
+		let mut block = client
 			.block(hash)?
 			.ok_or_else(|| sp_blockchain::Error::UnknownBlock(format!("{hash:?}")))?
 			.block;
+		// Import executes the block without its consensus seal; the stored header still has it.
+		block.header.digest.logs.retain(|item| !matches!(item, DigestItem::Seal(..)));
 		let parent = *block.header().parent_hash();
 		client.executor().call(
 			parent,
