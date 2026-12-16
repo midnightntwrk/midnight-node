@@ -163,7 +163,7 @@ pub mod pallet {
 		#[pallet::constant]
 		type MaxDecodedTxItems: Get<u32>;
 
-		/// Authorized Origin
+		/// Origin allowed to dispatch `send_mn_transaction`.
 		type AuthorizedOrigin: EnsureOrigin<<Self as frame_system::Config>::RuntimeOrigin, Success = ()>;
 	}
 

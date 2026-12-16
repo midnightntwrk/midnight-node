@@ -171,8 +171,7 @@ impl TransactionExtension<RuntimeCall> for CheckCallFilter {
 			call,
 			RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction { .. })
 		);
-		// Checks Era is immortal and Nonce is 0 using the inherited_implication bytes; only those
-		// two extensions add data in the remaining extension pipeline
+		// Era and nonce are the only explicit bytes of the later extensions: immortal era, nonce 0.
 		let is_canonical = || {
 			origin.as_system_origin_signer().is_none()
 				&& inherited_implication.parts().explicit.encode() == [0u8, 0]

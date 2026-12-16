@@ -329,7 +329,6 @@ fn test_prepare_accepts_valid_transaction() {
 			call.encoded_size(),
 		);
 
-		// prepare should succeed for a valid transaction
 		assert_ok!(res);
 	})
 }

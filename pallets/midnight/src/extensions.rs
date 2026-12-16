@@ -61,7 +61,7 @@ where
 	type Pre = ();
 
 	fn weight(&self, _call: &T::RuntimeCall) -> sp_runtime::Weight {
-		// `send_mn_transaction` call includes the full ledger-benchmarked weight, so weight is zero here
+		// `send_mn_transaction`'s own weight already covers the ledger-benchmarked cost.
 		Weight::zero()
 	}
 
@@ -84,16 +84,9 @@ where
 		let slot_duration_secs = slot_duration.saturating_div(1000);
 
 		if source != TransactionSource::InBlock {
-			// During block execution, source == InBlock
-			// So when source != InBlock, we're outside block execution (likely Mempool entry)
-			// so we can relax our checks - strict checks deny transactions that may be valid
-			// next-block
-
-			// Simulate the expected next block time during validation.
-			// This is needed to avoid potential `OutOfDustValidityWindow` tx validation errors where `ctime > tblock`.
-			// During transaction pool validation, the stored Timestamp still corresponds to the last produced block.
-			// Validity is increased by `slot_duration_secs * MaxSkippedSlots` to prevent the node
-			// from rejecting potentially valid transactions if an AURA block production slots are skipped.
+			// Outside block execution the stored Timestamp is still the last block's, so assume
+			// the next block's time plus `MaxSkippedSlots` slots of margin. Otherwise transactions
+			// valid next block fail `OutOfDustValidityWindow` on `ctime > tblock`.
 			let skipped_slots_margin =
 				slot_duration_secs.saturating_mul(MaxSkippedSlots::<T>::get() as u64);
 			block_context.tblock = block_context
@@ -119,7 +112,6 @@ where
 		.map_err(invalid_transaction::<T>)?;
 
 		let valid_tx = ValidTransaction::with_tag_prefix("Midnight")
-			// Transactions can live in the pool for max 600 blocks before they must be revalidated
 			.longevity(600)
 			.and_provides(tx_hash)
 			.build()?;
