@@ -172,6 +172,8 @@ pub enum InherentError {
 	TechnicalCommitteeMembersMismatch,
 	/// The number of members exceeds the limits
 	TooManyMembers,
+	/// The block omits the membership inherent although the inherent data holds a valid observation
+	InherentRequired,
 	/// Other error
 	#[cfg(feature = "std")]
 	Other(Cow<'static, str>),
