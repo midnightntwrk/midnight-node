@@ -142,8 +142,11 @@ impl TransactionExtension<RuntimeCall> for CheckCallFilter {
 		_inherited_implication: &impl Encode,
 		_source: TransactionSource,
 	) -> ValidateResult<Self::Val, RuntimeCall> {
-		// If allowed by the filter, accept
-		if CallFilter::contains(call) {
+		// `BaseCallFilter` is otherwise only applied at dispatch. A call it filters would be
+		// included, fail, and cost its sender nothing, since no extension here charges a fee.
+		if CallFilter::contains(call)
+			&& <Runtime as frame_system::Config>::BaseCallFilter::contains(call)
+		{
 			let validity = ValidTransaction::default();
 			Ok((validity, (), origin))
 		} else {
