@@ -1235,7 +1235,7 @@ mod tx_pause_inherents {
 		ext
 	}
 
-	/// Both `InherentCalls` lists must cover exactly the runtime's inherents, so a new
+	/// Both `InherentCalls` impls must cover exactly the runtime's inherents, so a new
 	/// inherent or a renamed call fails here.
 	#[test]
 	fn whitelists_match_runtime_inherents() {

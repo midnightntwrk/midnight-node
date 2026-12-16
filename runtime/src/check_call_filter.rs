@@ -29,110 +29,86 @@ use sp_runtime::{
 	transaction_validity::{InvalidTransaction, TransactionValidityError, ValidTransaction},
 };
 
-/// Filter that whitelists Governance calls
-pub struct GovernanceAuthorityCallFilter;
-impl Contains<RuntimeCall> for GovernanceAuthorityCallFilter {
-	fn contains(call: &RuntimeCall) -> bool {
-		matches!(
-			call,
-			RuntimeCall::Council(_)
-				| RuntimeCall::TechnicalCommittee(_)
-				| RuntimeCall::FederatedAuthority(
-					pallet_federated_authority::Call::motion_close { .. }
-				)
-				| RuntimeCall::System(frame_system::Call::apply_authorized_upgrade { .. })
-		)
-	}
-}
-
-/// The same calls by name, for `TxPause::WhitelistedCalls`. Keep in sync with the
-/// `matches!` above.
-impl Contains<RuntimeCallNameOf<Runtime>> for GovernanceAuthorityCallFilter {
-	fn contains((pallet, call): &RuntimeCallNameOf<Runtime>) -> bool {
-		let pallet = pallet.as_slice();
-		pallet == Council::name().as_bytes()
-			|| pallet == TechnicalCommittee::name().as_bytes()
-			|| is_named(pallet, call, FederatedAuthority::name(), "motion_close")
-			|| is_named(pallet, call, System::name(), "apply_authorized_upgrade")
-	}
-}
-
-fn is_named(pallet: &[u8], call: &[u8], want_pallet: &str, want_call: &str) -> bool {
-	pallet == want_pallet.as_bytes() && call == want_call.as_bytes()
-}
-
-/// The runtime's inherent calls, whitelisted in safe mode and exempt from `TxPause`.
+/// Declares a call whitelist once and implements both `Contains<RuntimeCall>` (safe mode,
+/// `CheckCallFilter`) and `Contains<RuntimeCallNameOf<Runtime>>` (`TxPause`) from it.
 ///
-/// `BaseCallFilter` (safe mode and `TxPause`) filters every non-Root origin, including the
-/// None origin inherents dispatch with. A filtered Mandatory inherent means `BadMandatory`,
-/// i.e. no valid blocks can be built, and a paused inherent could never be unpaused, since
-/// `unpause` needs a block too. `Midnight::send_mn_transaction` (the unsigned
-/// user-transaction entry point) is deliberately NOT listed: filtering user traffic is the
-/// point of safe mode.
-pub struct InherentCalls;
-impl Contains<RuntimeCall> for InherentCalls {
-	fn contains(call: &RuntimeCall) -> bool {
-		matches!(
-			call,
-			RuntimeCall::Timestamp(pallet_timestamp::Call::set { .. })
-				| RuntimeCall::SessionCommitteeManagement(
-					pallet_session_validator_management::Call::set { .. }
-				)
-				| RuntimeCall::CNightObservation(
-					pallet_cnight_observation::Call::process_tokens { .. }
-				)
-				| RuntimeCall::Bridge(pallet_partner_chains_bridge::Call::handle_transfers { .. })
-				| RuntimeCall::FederatedAuthorityObservation(
-					pallet_federated_authority_observation::Call::reset_members { .. }
-				)
-		)
+/// Each entry is either a bare runtime pallet (all its calls) or
+/// `Pallet(pallet_crate) { call, .. }`. The `matches!` patterns make a renamed pallet or call
+/// a compile error, and the names come from `PalletInfoAccess::name` and the `Call` variant
+/// idents, which are the names `TxPause` sees.
+macro_rules! call_whitelist {
+	(
+		$(#[$meta:meta])*
+		$vis:vis struct $name:ident {
+			$( $pallet:ident $( ( $module:ident ) { $($call:ident),+ $(,)? } )? ),+ $(,)?
+		}
+	) => {
+		$(#[$meta])*
+		$vis struct $name;
+
+		impl Contains<RuntimeCall> for $name {
+			fn contains(call: &RuntimeCall) -> bool {
+				false $( || matches!(call, call_whitelist!(@pattern $pallet $( $module $($call)+ )?)) )+
+			}
+		}
+
+		impl Contains<RuntimeCallNameOf<Runtime>> for $name {
+			fn contains((pallet, call): &RuntimeCallNameOf<Runtime>) -> bool {
+				let (pallet, call) = (pallet.as_slice(), call.as_slice());
+				false $( || call_whitelist!(@name pallet call $pallet $( $($call)+ )?) )+
+			}
+		}
+	};
+	(@pattern $pallet:ident) => { RuntimeCall::$pallet(_) };
+	(@pattern $pallet:ident $module:ident $($call:ident)+) => {
+		RuntimeCall::$pallet($( $module::Call::$call { .. } )|+)
+	};
+	(@name $p:ident $c:ident $pallet:ident) => { $p == $pallet::name().as_bytes() };
+	(@name $p:ident $c:ident $pallet:ident $($call:ident)+) => {
+		$p == $pallet::name().as_bytes() && ($( $c == stringify!($call).as_bytes() )||+)
+	};
+}
+
+call_whitelist! {
+	/// Filter that whitelists Governance calls
+	pub struct GovernanceAuthorityCallFilter {
+		Council,
+		TechnicalCommittee,
+		FederatedAuthority(pallet_federated_authority) { motion_close },
+		System(frame_system) { apply_authorized_upgrade },
 	}
 }
 
-/// The same calls by name, for `TxPause::WhitelistedCalls`. Must match the `matches!` above.
-impl Contains<RuntimeCallNameOf<Runtime>> for InherentCalls {
-	fn contains((pallet, call): &RuntimeCallNameOf<Runtime>) -> bool {
-		[
-			(Timestamp::name(), "set"),
-			(SessionCommitteeManagement::name(), "set"),
-			(CNightObservation::name(), "process_tokens"),
-			(Bridge::name(), "handle_transfers"),
-			(FederatedAuthorityObservation::name(), "reset_members"),
-		]
-		.iter()
-		.any(|(p, c)| is_named(pallet, call, p, c))
+call_whitelist! {
+	/// The runtime's inherent calls, whitelisted in safe mode and exempt from `TxPause`.
+	///
+	/// `BaseCallFilter` (safe mode and `TxPause`) filters every non-Root origin, including the
+	/// None origin inherents dispatch with. A filtered Mandatory inherent means `BadMandatory`,
+	/// i.e. no valid blocks can be built, and a paused inherent could never be unpaused, since
+	/// `unpause` needs a block too. `Midnight::send_mn_transaction` (the unsigned
+	/// user-transaction entry point) is deliberately NOT listed: filtering user traffic is the
+	/// point of safe mode.
+	pub struct InherentCalls {
+		Timestamp(pallet_timestamp) { set },
+		SessionCommitteeManagement(pallet_session_validator_management) { set },
+		CNightObservation(pallet_cnight_observation) { process_tokens },
+		Bridge(pallet_partner_chains_bridge) { handle_transfers },
+		FederatedAuthorityObservation(pallet_federated_authority_observation) { reset_members },
 	}
 }
 
-/// Calls the collectives dispatch internally (with their `Members` origin) when one of
-/// their proposals passes, whitelisted in safe mode.
-///
-/// `pallet_collective` dispatches an approved proposal through the origin's call filter,
-/// and its `Members` origin is not Root, so `BaseCallFilter` applies. Without these the
-/// safe-mode recovery flow dead-ends: neither body could record a
-/// `FederatedAuthority::motion_approve`, so no motion could ever be `motion_close`d to
-/// dispatch a fix as Root. Both calls are origin-gated to the collective proportion
-/// origins, so whitelisting them adds no exposure for signed or unsigned traffic.
-pub struct FederatedMotionCalls;
-impl Contains<RuntimeCall> for FederatedMotionCalls {
-	fn contains(call: &RuntimeCall) -> bool {
-		matches!(
-			call,
-			RuntimeCall::FederatedAuthority(
-				pallet_federated_authority::Call::motion_approve { .. }
-					| pallet_federated_authority::Call::motion_revoke { .. }
-			)
-		)
-	}
-}
-
-/// The same calls by name, for `TxPause::WhitelistedCalls`. Keep in sync with the
-/// `matches!` above.
-impl Contains<RuntimeCallNameOf<Runtime>> for FederatedMotionCalls {
-	fn contains((pallet, call): &RuntimeCallNameOf<Runtime>) -> bool {
-		["motion_approve", "motion_revoke"]
-			.iter()
-			.any(|c| is_named(pallet, call, FederatedAuthority::name(), c))
+call_whitelist! {
+	/// Calls the collectives dispatch internally (with their `Members` origin) when one of
+	/// their proposals passes, whitelisted in safe mode and exempt from `TxPause`.
+	///
+	/// `pallet_collective` dispatches an approved proposal through the origin's call filter,
+	/// and its `Members` origin is not Root, so `BaseCallFilter` applies. Without these the
+	/// safe-mode recovery flow dead-ends: neither body could record a
+	/// `FederatedAuthority::motion_approve`, so no motion could ever be `motion_close`d to
+	/// dispatch a fix as Root. Both calls are origin-gated to the collective proportion
+	/// origins, so whitelisting them adds no exposure for signed or unsigned traffic.
+	pub struct FederatedMotionCalls {
+		FederatedAuthority(pallet_federated_authority) { motion_approve, motion_revoke },
 	}
 }
 
