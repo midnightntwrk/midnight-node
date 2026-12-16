@@ -171,21 +171,6 @@ impl<AuthorityId> LegacyCommitteeMember<AuthorityId> {
 	}
 }
 
-impl<AuthorityId: Clone> CommitteeMember for LegacyCommitteeMember<AuthorityId> {
-	type AuthorityId = AuthorityId;
-	type AuthorityKeys = LegacyAuthorityKeys;
-	fn authority_id(&self) -> AuthorityId {
-		match self {
-			Self::Permissioned { id, .. } | Self::Registered { id, .. } => id.clone(),
-		}
-	}
-	fn authority_keys(&self) -> LegacyAuthorityKeys {
-		match self {
-			Self::Permissioned { keys, .. } | Self::Registered { keys, .. } => keys.clone(),
-		}
-	}
-}
-
 sp_api::decl_runtime_apis! {
 	#[api_version(3)]
 	/// Runtime API declaration for Session Validator Management
