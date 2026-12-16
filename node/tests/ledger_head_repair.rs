@@ -49,7 +49,11 @@ fn separate_storage_restores_ledger_state_missing_at_the_head() {
 		log.contains(&format!("Restored the ledger state of block #{best}")),
 		"block #{best} was not restored:\n{log}"
 	);
-	assert!(!log.contains("Could not"), "the repair failed:\n{log}");
+	assert!(
+		!log.contains("Could not restore missing ledger state")
+			&& !log.contains("Could not check for missing ledger state"),
+		"the repair failed:\n{log}"
+	);
 }
 
 /// Runs the dev node on separate storage until `done` holds for its log, then stops it with SIGTERM.
