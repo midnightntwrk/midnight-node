@@ -27,6 +27,9 @@ sp_api::mock_impl_runtime_apis! {
 		fn get_current_committee() -> (ScEpochNumber, Vec<(CrossChainPublicKey, AccountKeys)>) {
 			unimplemented!()
 		}
+		fn get_queued_committee() -> Option<(ScEpochNumber, Vec<(CrossChainPublicKey, AccountKeys)>)> {
+			unimplemented!()
+		}
 		fn get_next_unset_epoch_number() -> sidechain_domain::ScEpochNumber {
 			self.next_unset_epoch_number
 		}

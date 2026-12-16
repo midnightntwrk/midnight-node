@@ -490,6 +490,11 @@ mod runtime_api_views {
 				};
 			}
 			assert_eq!(api!(get_current_committee), (ScEpochNumber(7), current.committee.to_vec()));
+			// The queued committee was selected for epoch 7 and serves from epoch 8.
+			assert_eq!(
+				api!(get_queued_committee),
+				Some((ScEpochNumber(8), committee(7, &[bob()]).committee.to_vec()))
+			);
 			assert_eq!(api!(get_next_committee), None);
 			// With nothing selected yet, the next epoch to fill follows the queued one.
 			assert_eq!(api!(get_next_unset_epoch_number), ScEpochNumber(8));
@@ -497,7 +502,57 @@ mod runtime_api_views {
 			assert_eq!(api!(get_next_committee), Some((ScEpochNumber(8), next.committee.to_vec())));
 			assert_eq!(api!(get_next_unset_epoch_number), ScEpochNumber(9));
 			assert_eq!(api!(get_main_chain_scripts), scripts);
+			QueuedCommittee::<Runtime>::kill();
+			assert_eq!(api!(get_queued_committee), None);
 		});
+	}
+
+	#[test]
+	fn legacy_committee_member_decodes_the_pre_upgrade_layout() {
+		use crate::migrations::authority_keys::{PreUpgradeCommitteeMember, PreUpgradeSessionKeys};
+		use parity_scale_codec::Decode;
+		use sp_session_validator_management::{LegacyAuthorityKeys, LegacyCommitteeMember};
+
+		let keys = alice();
+		let old_keys =
+			PreUpgradeSessionKeys { aura: keys.aura.public(), grandpa: keys.grandpa.public() };
+		let stake_pool_pub_key = sidechain_domain::StakePoolPublicKey([9; 32]);
+		let members: Vec<PreUpgradeCommitteeMember> = vec![
+			CommitteeMember::permissioned(keys.cross_chain.public(), old_keys.clone()),
+			CommitteeMember::Registered {
+				id: keys.cross_chain.public(),
+				keys: old_keys,
+				stake_pool_pub_key: stake_pool_pub_key.clone(),
+			},
+		];
+		let reply = (ScEpochNumber(5), members).encode();
+
+		let legacy_keys = LegacyAuthorityKeys {
+			aura: keys.aura.public().to_raw_vec().try_into().unwrap(),
+			grandpa: keys.grandpa.public().to_raw_vec().try_into().unwrap(),
+		};
+		let decoded =
+			<(ScEpochNumber, Vec<LegacyCommitteeMember<crate::CrossChainPublic>>)>::decode(
+				&mut &reply[..],
+			)
+			.expect("the legacy layout decodes");
+		assert_eq!(
+			decoded,
+			(
+				ScEpochNumber(5),
+				vec![
+					LegacyCommitteeMember::Permissioned {
+						id: keys.cross_chain.public(),
+						keys: legacy_keys.clone(),
+					},
+					LegacyCommitteeMember::Registered {
+						id: keys.cross_chain.public(),
+						keys: legacy_keys,
+						stake_pool_pub_key,
+					},
+				]
+			)
+		);
 	}
 }
 
