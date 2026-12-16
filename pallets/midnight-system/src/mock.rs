@@ -29,7 +29,7 @@ use sp_runtime::{
 type Block = frame_system::mocking::MockBlock<
 	Test,
 	sp_runtime::testing::TestSignature,
-	pallet_midnight::extensions::AuthorizeTransaction<Test>,
+	pallet_midnight::extensions::AuthorizeMidnightTx<Test>,
 >;
 
 // Configure a mock runtime to test the pallet.
@@ -109,7 +109,7 @@ impl pallet_midnight::Config for Test {
 	type MaxDecodedTxItems = frame_support::traits::ConstU32<4096>;
 	type RuntimeOrigin = RuntimeOrigin;
 	type PalletsOrigin = OriginCaller;
-	type AuthorizedOrigin = pallet_midnight::EnsureAuthorized;
+	type AuthorizedOrigin = pallet_midnight::EnsureAuthorizedMidnightTx;
 }
 
 impl pallet_midnight_system::Config for Test {

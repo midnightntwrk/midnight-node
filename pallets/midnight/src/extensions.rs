@@ -21,20 +21,20 @@ use midnight_primitives::LedgerBlockContextProvider;
 
 #[derive(Clone, Eq, PartialEq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 #[scale_info(skip_type_params(T))]
-pub struct AuthorizeTransaction<T> {
+pub struct AuthorizeMidnightTx<T> {
 	_phantom: PhantomData<T>,
 }
 
-impl<T: Config> Default for AuthorizeTransaction<T> {
+impl<T: Config> Default for AuthorizeMidnightTx<T> {
 	fn default() -> Self {
 		Self { _phantom: Default::default() }
 	}
 }
 
-impl<T: Config> fmt::Debug for AuthorizeTransaction<T> {
+impl<T: Config> fmt::Debug for AuthorizeMidnightTx<T> {
 	#[cfg(feature = "std")]
 	fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-		write!(f, "AuthorizeTransaction")
+		write!(f, "AuthorizeMidnightTx")
 	}
 
 	#[cfg(not(feature = "std"))]
@@ -51,11 +51,11 @@ fn invalid_transaction<T: Config>(error: LedgerApiError) -> TransactionValidityE
 	}))
 }
 
-impl<T: Config + Send + Sync> TransactionExtension<T::RuntimeCall> for AuthorizeTransaction<T>
+impl<T: Config + Send + Sync> TransactionExtension<T::RuntimeCall> for AuthorizeMidnightTx<T>
 where
 	T::RuntimeCall: IsSubType<Call<T>>,
 {
-	const IDENTIFIER: &'static str = "AuthorizeTransaction";
+	const IDENTIFIER: &'static str = "AuthorizeMidnightTx";
 	type Implicit = ();
 	type Val = ();
 	type Pre = ();

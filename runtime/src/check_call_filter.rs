@@ -116,7 +116,7 @@ impl Contains<RuntimeCall> for FederatedMotionCalls {
 }
 
 /// Governance calls, plus the user-transaction entry point, which
-/// `pallet_midnight::extensions::AuthorizeTransaction` validates later in the pipeline.
+/// `pallet_midnight::extensions::AuthorizeMidnightTx` validates later in the pipeline.
 pub struct CallFilter;
 impl Contains<RuntimeCall> for CallFilter {
 	fn contains(call: &RuntimeCall) -> bool {

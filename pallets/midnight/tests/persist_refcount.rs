@@ -31,7 +31,7 @@ use midnight_node_res::{
 };
 use pallet_midnight::{
 	Call as MidnightCall,
-	extensions::AuthorizeTransaction,
+	extensions::AuthorizeMidnightTx,
 	mock::{self, RuntimeOrigin, Test},
 };
 use parity_scale_codec::Encode as _;
@@ -46,7 +46,7 @@ use sp_runtime::{
 const NO_LEDGER_STATE: u8 = 151;
 
 fn validate(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
-	AuthorizeTransaction::<Test>::default()
+	AuthorizeMidnightTx::<Test>::default()
 		.validate_only(
 			RuntimeOrigin::none(),
 			call,
@@ -59,7 +59,7 @@ fn validate(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
 }
 
 fn prepare(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
-	AuthorizeTransaction::<Test>::default().prepare(
+	AuthorizeMidnightTx::<Test>::default().prepare(
 		(),
 		&RuntimeOrigin::none(),
 		call,

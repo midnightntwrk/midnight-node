@@ -107,7 +107,7 @@ impl pallet_midnight::Config for Test {
 	type MaxDecodedTxItems = frame_support::traits::ConstU32<4096>;
 	type RuntimeOrigin = RuntimeOrigin;
 	type PalletsOrigin = OriginCaller;
-	type AuthorizedOrigin = pallet_midnight::EnsureAuthorized;
+	type AuthorizedOrigin = pallet_midnight::EnsureAuthorizedMidnightTx;
 }
 
 impl pallet_midnight_system::Config for Test {

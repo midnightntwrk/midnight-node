@@ -39,7 +39,7 @@ frame_support::construct_runtime!(
 	}
 );
 
-type TxExtension = crate::extensions::AuthorizeTransaction<Test>;
+type TxExtension = crate::extensions::AuthorizeMidnightTx<Test>;
 pub type Extrinsic = TestXt<RuntimeCall, TxExtension>;
 
 impl<LocalCall> frame_system::offchain::CreateTransactionBase<LocalCall> for Test
@@ -128,7 +128,7 @@ impl pallet_midnight::Config for Test {
 	type MaxDecodedTxItems = frame_support::traits::ConstU32<4096>;
 	type RuntimeOrigin = RuntimeOrigin;
 	type PalletsOrigin = OriginCaller;
-	type AuthorizedOrigin = pallet_midnight::EnsureAuthorized;
+	type AuthorizedOrigin = pallet_midnight::EnsureAuthorizedMidnightTx;
 }
 
 // Build genesis storage according to the mock runtime. Calls run as block execution.

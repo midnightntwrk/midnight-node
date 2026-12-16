@@ -16,7 +16,7 @@
 
 use super::*;
 use crate::{
-	extensions::AuthorizeTransaction,
+	extensions::AuthorizeMidnightTx,
 	mock::{self, RuntimeOrigin, Test},
 };
 use assert_matches::assert_matches;
@@ -94,7 +94,7 @@ fn uncached_block_ts(block_context: &BlockContext) -> u64 {
 }
 
 fn apply_midnight_tx(midnight_tx: Vec<u8>) -> ApplyExtrinsicResultWithInfo<PostDispatchInfo> {
-	let tx_ext = crate::extensions::AuthorizeTransaction::<Test>::default();
+	let tx_ext = crate::extensions::AuthorizeMidnightTx::<Test>::default();
 
 	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
 	let info = call.get_dispatch_info();
@@ -104,7 +104,7 @@ fn apply_midnight_tx(midnight_tx: Vec<u8>) -> ApplyExtrinsicResultWithInfo<PostD
 
 fn prepare_midnight_tx(midnight_tx: Vec<u8>) -> Result<(), TransactionValidityError> {
 	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
-	AuthorizeTransaction::<Test>::default().prepare(
+	AuthorizeMidnightTx::<Test>::default().prepare(
 		(),
 		&RuntimeOrigin::none(),
 		&call,
@@ -269,7 +269,7 @@ fn test_validation_works() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.into());
 
-		let auth = AuthorizeTransaction::<Test>::default();
+		let auth = AuthorizeMidnightTx::<Test>::default();
 		let (_valid_tx, _val, origin) = auth
 			.validate_only(
 				RuntimeOrigin::none(),
@@ -281,7 +281,7 @@ fn test_validation_works() {
 			)
 			.expect("validation failed");
 
-		crate::EnsureAuthorized::ensure_origin(origin).expect("origin != Authorized");
+		crate::EnsureAuthorizedMidnightTx::ensure_origin(origin).expect("origin != Authorized");
 	})
 }
 
@@ -294,7 +294,7 @@ fn test_validation_fails() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(BlockContext::default());
 
-		let auth = AuthorizeTransaction::<Test>::default();
+		let auth = AuthorizeMidnightTx::<Test>::default();
 		let res = auth.validate_only(
 			RuntimeOrigin::none(),
 			&call,
@@ -320,7 +320,7 @@ fn test_prepare_accepts_valid_transaction() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.into());
 
-		let auth = AuthorizeTransaction::<Test>::default();
+		let auth = AuthorizeMidnightTx::<Test>::default();
 		let res = auth.prepare(
 			(),
 			&RuntimeOrigin::none(),
@@ -347,7 +347,7 @@ fn test_prepare_rejects_contract_not_present() {
 		init_ledger_state(block_context.into());
 		// Note: DEPLOY_TX not applied - contract doesn't exist
 
-		let auth = AuthorizeTransaction::<Test>::default();
+		let auth = AuthorizeMidnightTx::<Test>::default();
 		let res = auth.prepare(
 			(),
 			&RuntimeOrigin::none(),
@@ -661,7 +661,7 @@ fn test_tblock_correction_does_not_affect_mempool_validation() {
 
 		let call =
 			mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx: tx });
-		assert_ok!(AuthorizeTransaction::<Test>::default().validate_only(
+		assert_ok!(AuthorizeMidnightTx::<Test>::default().validate_only(
 			RuntimeOrigin::none(),
 			&call,
 			&call.get_dispatch_info(),

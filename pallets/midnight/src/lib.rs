@@ -33,10 +33,10 @@ pub use midnight_primitives::{
 
 pub use midnight_node_ledger::types::active_version::LedgerApiError;
 
-/// Passes only the origin `extensions::AuthorizeTransaction` grants.
-pub struct EnsureAuthorized;
+/// Passes only the origin `extensions::AuthorizeMidnightTx` grants.
+pub struct EnsureAuthorizedMidnightTx;
 impl<O: Into<Result<Origin, O>> + From<Origin>> frame_support::traits::EnsureOrigin<O>
-	for EnsureAuthorized
+	for EnsureAuthorizedMidnightTx
 {
 	type Success = ();
 

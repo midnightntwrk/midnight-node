@@ -1326,7 +1326,7 @@ mod midnight_tx_extension {
 	}
 
 	/// A rejection carrying the Midnight pallet index can only come from
-	/// `AuthorizeTransaction`, so the extensions ahead of it let the call through.
+	/// `AuthorizeMidnightTx`, so the extensions ahead of it let the call through.
 	#[test]
 	fn general_send_mn_transaction_reaches_midnight_validation() {
 		match validate_general(send_mn_transaction()) {

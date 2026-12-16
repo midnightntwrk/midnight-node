@@ -99,7 +99,7 @@ pub fn create_benchmark_extrinsic(
 		frame_system::CheckWeight::<runtime::Runtime>::new(),
 		CheckCallFilter,
 		pallet_throttle::CheckThrottle::<runtime::Runtime>::new(),
-		pallet_midnight::extensions::AuthorizeTransaction::<runtime::Runtime>::default(),
+		pallet_midnight::extensions::AuthorizeMidnightTx::<runtime::Runtime>::default(),
 		frame_system::WeightReclaim::<runtime::Runtime>::new(),
 	);
 

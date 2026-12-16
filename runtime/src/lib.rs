@@ -736,7 +736,7 @@ impl pallet_midnight::Config for Runtime {
 	type MaxDecodedTxItems = ConstU32<4096>;
 	type RuntimeOrigin = RuntimeOrigin;
 	type PalletsOrigin = OriginCaller;
-	type AuthorizedOrigin = pallet_midnight::EnsureAuthorized;
+	type AuthorizedOrigin = pallet_midnight::EnsureAuthorizedMidnightTx;
 }
 
 /// Configure the pallet-midnight in pallets/midnight.
@@ -1234,7 +1234,7 @@ pub type TxExtension = (
 	frame_system::CheckWeight<Runtime>,
 	CheckCallFilter,
 	pallet_throttle::CheckThrottle<Runtime>,
-	pallet_midnight::extensions::AuthorizeTransaction<Runtime>,
+	pallet_midnight::extensions::AuthorizeMidnightTx<Runtime>,
 	frame_system::WeightReclaim<Runtime>,
 );
 
@@ -1304,7 +1304,7 @@ where
 			frame_system::CheckWeight::<Runtime>::new(),
 			CheckCallFilter,
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
-			pallet_midnight::extensions::AuthorizeTransaction::<Runtime>::default(),
+			pallet_midnight::extensions::AuthorizeMidnightTx::<Runtime>::default(),
 			frame_system::WeightReclaim::<Runtime>::new(),
 		)
 	}
@@ -1341,7 +1341,7 @@ where
 			frame_system::CheckWeight::<Runtime>::new(),
 			CheckCallFilter,
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
-			pallet_midnight::extensions::AuthorizeTransaction::<Runtime>::default(),
+			pallet_midnight::extensions::AuthorizeMidnightTx::<Runtime>::default(),
 			frame_system::WeightReclaim::<Runtime>::new(),
 		);
 
