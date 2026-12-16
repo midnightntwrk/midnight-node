@@ -124,14 +124,7 @@ where
 			.and_provides(tx_hash)
 			.build()?;
 
-		// Construct a `pallet_coownership::Origin`.
-		let local_origin = Origin::Authorized;
-		// Turn it into a local `PalletsOrigin`.
-		let local_origin = <T as Config>::PalletsOrigin::from(local_origin);
-		// Then finally into a pallet `RuntimeOrigin`.
-		let local_origin = <T as Config>::RuntimeOrigin::from(local_origin);
-
-		Ok((valid_tx, (), local_origin.into()))
+		Ok((valid_tx, (), Origin::Authorized.into()))
 	}
 
 	fn prepare(

@@ -64,7 +64,7 @@ mod benchmarking;
 #[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
 pub mod pallet {
 	use crate::alloc::string::ToString;
-	use frame_support::dispatch::{DispatchInfo, GetDispatchInfo};
+	use frame_support::dispatch::DispatchInfo;
 	use frame_support::{ensure, pallet_prelude::*, sp_runtime::traits::UniqueSaturatedInto};
 	use frame_system::pallet_prelude::*;
 	use midnight_primitives::LedgerBlockContextProvider;
@@ -150,7 +150,9 @@ pub mod pallet {
 
 	/// Configure the pallet by specifying the parameters and types on which it depends.
 	#[pallet::config]
-	pub trait Config: frame_system::Config + pallet_timestamp::Config {
+	pub trait Config:
+		frame_system::Config<RuntimeOrigin: From<Origin>> + pallet_timestamp::Config
+	{
 		/// Block reward getter.
 		type BlockReward: Get<(u128, Option<LedgerTypes::Hash>)>;
 
@@ -161,14 +163,6 @@ pub mod pallet {
 		/// `get_decoded_transaction` will materialize from a transaction.
 		#[pallet::constant]
 		type MaxDecodedTxItems: Get<u32>;
-
-		// The aggregated origin which the dispatch will take.
-		type RuntimeOrigin: OriginTrait<PalletsOrigin = Self::PalletsOrigin>
-			+ From<Self::PalletsOrigin>
-			+ IsType<<Self as frame_system::Config>::RuntimeOrigin>;
-
-		// The caller origin, overarching type of all pallets origins.
-		type PalletsOrigin: From<Origin> + TryInto<Origin, Error = Self::PalletsOrigin>;
 
 		/// Authorized Origin
 		type AuthorizedOrigin: EnsureOrigin<<Self as frame_system::Config>::RuntimeOrigin, Success = ()>;
