@@ -127,8 +127,52 @@ impl MainChainScripts {
 	}
 }
 
+/// Session keys of a committee member as returned by version 2 of
+/// [SessionValidatorManagementApi]: an AURA (sr25519) and a GRANDPA (ed25519) public key.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo)]
+pub struct LegacyAuthorityKeys {
+	/// AURA public key
+	pub aura: [u8; 32],
+	/// GRANDPA public key
+	pub grandpa: [u8; 32],
+}
+
+/// Committee member as returned by version 2 of [SessionValidatorManagementApi]. Only used to
+/// decode replies from blocks executed by those runtimes.
+///
+/// Must keep the SCALE layout of `authority_selection_inherents::CommitteeMember` with
+/// [LegacyAuthorityKeys] as its keys.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, TypeInfo)]
+pub enum LegacyCommitteeMember<AuthorityId> {
+	/// A permissioned candidate
+	Permissioned {
+		/// Authority id of the candidate
+		id: AuthorityId,
+		/// Authority keys of the candidate
+		keys: LegacyAuthorityKeys,
+	},
+	/// A registered candidate
+	Registered {
+		/// Authority id of the candidate
+		id: AuthorityId,
+		/// Authority keys of the candidate
+		keys: LegacyAuthorityKeys,
+		/// Stake pool pub key of the candidate
+		stake_pool_pub_key: sidechain_domain::StakePoolPublicKey,
+	},
+}
+
+impl<AuthorityId> LegacyCommitteeMember<AuthorityId> {
+	/// Returns the authority id, consuming the member
+	pub fn into_authority_id(self) -> AuthorityId {
+		match self {
+			Self::Permissioned { id, .. } | Self::Registered { id, .. } => id,
+		}
+	}
+}
+
 sp_api::decl_runtime_apis! {
-	#[api_version(2)]
+	#[api_version(3)]
 	/// Runtime API declaration for Session Validator Management
 	pub trait SessionValidatorManagementApi<
 		CommitteeMember: parity_scale_codec::Decode + parity_scale_codec::Encode + crate::CommitteeMember,
@@ -146,6 +190,9 @@ sp_api::decl_runtime_apis! {
 		#[changed_in(2)]
 		/// Returns current committee
 		fn get_current_committee() -> (ScEpochNumber, sp_std::vec::Vec<CommitteeMember::AuthorityId>);
+		#[changed_in(3)]
+		/// Returns current committee, in the version 2 member layout
+		fn get_current_committee() -> (ScEpochNumber, sp_std::vec::Vec<LegacyCommitteeMember<CommitteeMember::AuthorityId>>);
 		/// Returns the committee whose keys form the effective validator set of the current
 		/// session, i.e. the committee actively producing blocks. The epoch number is the
 		/// epoch the committee was due to start serving (its selection epoch + 1), which in
@@ -155,11 +202,19 @@ sp_api::decl_runtime_apis! {
 		#[changed_in(2)]
 		/// Returns next committee
 		fn get_next_committee() -> Option<(ScEpochNumber, sp_std::vec::Vec<CommitteeMember::AuthorityId>)>;
+		#[changed_in(3)]
+		/// Returns next committee, in the version 2 member layout
+		fn get_next_committee() -> Option<(ScEpochNumber, sp_std::vec::Vec<LegacyCommitteeMember<CommitteeMember::AuthorityId>>)>;
 		/// Returns the committee selected by the inherent for the upcoming epoch. The epoch
 		/// number is the epoch the committee was selected for. This matches the pre-v2 API
 		/// contract; the committee queued in `pallet_session` is tracked separately in
 		/// [`QueuedCommittee`] storage.
 		fn get_next_committee() -> Option<(ScEpochNumber, sp_std::vec::Vec<CommitteeMember>)>;
+
+		/// Returns the committee queued in `pallet_session`, which becomes the effective validator
+		/// set at the next session rotation, or `None` if no committee is queued. The epoch number
+		/// is the epoch it starts serving in, matching [`get_current_committee`].
+		fn get_queued_committee() -> Option<(ScEpochNumber, sp_std::vec::Vec<CommitteeMember>)>;
 
 		#[changed_in(2)]
 		/// Calculates committee

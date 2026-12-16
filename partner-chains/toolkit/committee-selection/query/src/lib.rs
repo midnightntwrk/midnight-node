@@ -16,7 +16,7 @@ use sp_blockchain::{HeaderBackend, Info};
 use sp_runtime::traits::NumberFor;
 use sp_runtime::traits::{Block as BlockT, Zero};
 use sp_session_validator_management::{
-	CommitteeMember as CommitteeMemberT, SessionValidatorManagementApi,
+	CommitteeMember as CommitteeMemberT, LegacyCommitteeMember, SessionValidatorManagementApi,
 };
 #[allow(deprecated)]
 use sp_sidechain::{GetGenesisUtxo, GetSidechainStatus};
@@ -28,6 +28,12 @@ mod tests;
 
 /// Result type for queries
 pub type QueryResult<T> = Result<T, String>;
+
+fn into_authority_ids<AuthorityId>(
+	members: Vec<LegacyCommitteeMember<AuthorityId>>,
+) -> Vec<AuthorityId> {
+	members.into_iter().map(LegacyCommitteeMember::into_authority_id).collect()
+}
 
 #[async_trait]
 /// API for Session Validator Management Queries
@@ -85,14 +91,23 @@ where
 	) -> QueryResult<GetCommitteeResponse> {
 		let api = self.client.runtime_api();
 
-		if self.validator_management_api_version(block)? < 2 {
-			#[allow(deprecated)]
-			let (epoch, authority_ids) =
-				api.get_current_committee_before_version_2(block).map_err(err_debug)?;
-			Ok(GetCommitteeResponse::new_legacy(epoch, authority_ids))
-		} else {
-			let (epoch, authority_data) = api.get_current_committee(block).map_err(err_debug)?;
-			Ok(GetCommitteeResponse::new(epoch, authority_data))
+		match self.validator_management_api_version(block)? {
+			..2 => {
+				#[allow(deprecated)]
+				let (epoch, authority_ids) =
+					api.get_current_committee_before_version_2(block).map_err(err_debug)?;
+				Ok(GetCommitteeResponse::new_legacy(epoch, authority_ids))
+			},
+			2 => {
+				#[allow(deprecated)]
+				let (epoch, members) =
+					api.get_current_committee_before_version_3(block).map_err(err_debug)?;
+				Ok(GetCommitteeResponse::new_legacy(epoch, into_authority_ids(members)))
+			},
+			_ => {
+				let (epoch, members) = api.get_current_committee(block).map_err(err_debug)?;
+				Ok(GetCommitteeResponse::new(epoch, members))
+			},
 		}
 	}
 
@@ -102,16 +117,30 @@ where
 	) -> QueryResult<Option<GetCommitteeResponse>> {
 		let api = self.client.runtime_api();
 
-		if self.validator_management_api_version(block)? < 2 {
-			#[allow(deprecated)]
-			Ok(api.get_next_committee_before_version_2(block).map_err(err_debug)?.map(
-				|(epoch, authority_ids)| GetCommitteeResponse::new_legacy(epoch, authority_ids),
-			))
-		} else {
-			Ok(api
-				.get_next_committee(block)
+		// Version 2 runtimes apply a selected committee at the next rotation, so the committee
+		// serving the next epoch is `get_next_committee`. From version 3 the session pallet queues
+		// it one rotation ahead, and the next epoch is served by the queued committee.
+		match self.validator_management_api_version(block)? {
+			..2 =>
+			{
+				#[allow(deprecated)]
+				Ok(api.get_next_committee_before_version_2(block).map_err(err_debug)?.map(
+					|(epoch, authority_ids)| GetCommitteeResponse::new_legacy(epoch, authority_ids),
+				))
+			},
+			2 =>
+			{
+				#[allow(deprecated)]
+				Ok(api.get_next_committee_before_version_3(block).map_err(err_debug)?.map(
+					|(epoch, members)| {
+						GetCommitteeResponse::new_legacy(epoch, into_authority_ids(members))
+					},
+				))
+			},
+			_ => Ok(api
+				.get_queued_committee(block)
 				.map_err(err_debug)?
-				.map(|(epoch, authority_data)| GetCommitteeResponse::new(epoch, authority_data)))
+				.map(|(epoch, members)| GetCommitteeResponse::new(epoch, members))),
 		}
 	}
 }
@@ -149,6 +178,28 @@ where
 			return Ok(GetCommitteeResponse { sidechain_epoch: 0, ..genesis_committee });
 		}
 
+		if latest_block.is_zero() {
+			return Err("Only the Genesis Block exists at the moment!".into());
+		}
+
+		let epoch_of_latest_block =
+			self.client.get_epoch_of_block(latest_block).map_err(err_debug)?;
+
+		if epoch_number > epoch_of_latest_block.next() {
+			return Err(format!("Committee is unknown for epoch {epoch_number}"));
+		}
+
+		// The current and next epochs are answered from the best block's state, so they also
+		// work on nodes that prune state.
+		if epoch_number == epoch_of_latest_block.next() {
+			return self
+				.get_next_committee_versioned(best_hash)?
+				.ok_or(format!("Committee is unknown for the next epoch: {epoch_number}"));
+		}
+		if epoch_number == epoch_of_latest_block {
+			return self.get_current_committee_versioned(best_hash);
+		}
+
 		let first_epoch = {
 			let second_block = (self.client)
 				.hash(1.into())
@@ -166,23 +217,11 @@ where
 			return Err(format!("Epoch {} is earlier than the Initial Epoch!", epoch_number));
 		}
 
-		let epoch_of_latest_block =
-			self.client.get_epoch_of_block(latest_block).map_err(err_debug)?;
-
-		if epoch_number > epoch_of_latest_block.next() {
-			return Err(format!("Committee is unknown for epoch {epoch_number}"));
-		}
-
-		if epoch_number == epoch_of_latest_block.next() {
-			self.get_next_committee_versioned(best_hash)?
-				.ok_or(format!("Committee is unknown for the next epoch: {epoch_number}"))
-		} else {
-			let block_hash = self
-				.client
-				.find_block(AnyBlockInEpoch { epoch: epoch_number })
-				.map_err(err_debug)?;
-			self.get_current_committee_versioned(block_hash)
-		}
+		let block_hash = self
+			.client
+			.find_block(AnyBlockInEpoch { epoch: epoch_number })
+			.map_err(err_debug)?;
+		self.get_current_committee_versioned(block_hash)
 	}
 
 	async fn get_ariadne_parameters(

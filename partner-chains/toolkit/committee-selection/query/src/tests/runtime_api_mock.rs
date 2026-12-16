@@ -75,6 +75,13 @@ sp_api::mock_impl_runtime_apis! {
 			Ok(Some((ScEpochNumber(block_epoch as u64), committee_for_epoch(block_epoch as u64))))
 		}
 		#[advanced]
+		fn get_queued_committee(at: <Block as BlockT>::Hash) -> Result<Option<(ScEpochNumber, sp_std::vec::Vec<(CrossChainPublic, SessionKeys)>)>, sp_api::ApiError> {
+			self.check_using_same_instance_for_same_block(at.encode())?;
+			let block_number = conversion::block_hash_to_block_number(at.into());
+			let block_epoch = conversion::get_epoch(block_number) + 1;
+			Ok(Some((ScEpochNumber(block_epoch as u64), committee_for_epoch(block_epoch as u64))))
+		}
+		#[advanced]
 		fn get_main_chain_scripts(at: <Block as BlockT>::Hash) -> Result<MainChainScripts, sp_api::ApiError> {
 			self.check_using_same_instance_for_same_block(at.encode())?;
 			Ok(MainChainScripts{

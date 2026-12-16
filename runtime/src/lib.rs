@@ -1980,6 +1980,11 @@ impl_runtime_apis! {
 		fn get_next_committee() -> Option<(ScEpochNumber, sidechain_domain::Vec<authority_selection_inherents::CommitteeMember<CrossChainPublic, opaque::SessionKeys>>)>  {
 			Some(SessionCommitteeManagement::next_committee_storage()?.as_pair())
 		}
+		fn get_queued_committee() -> Option<(ScEpochNumber, sidechain_domain::Vec<authority_selection_inherents::CommitteeMember<CrossChainPublic, opaque::SessionKeys>>)> {
+			let (epoch, committee) = SessionCommitteeManagement::queued_committee_storage().as_pair();
+			// The queued committee's epoch is its selection epoch; it serves from the next one.
+			(!committee.is_empty()).then(|| (epoch.next(), committee))
+		}
 		fn get_next_unset_epoch_number() -> sidechain_domain::ScEpochNumber {
 			SessionCommitteeManagement::get_next_unset_epoch_number()
 		}
