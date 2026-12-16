@@ -89,6 +89,9 @@ main commit.
    publish one), not as a file. Link every release commit, every main commit and every
    PR, and put the open decisions at the top.
 
+   Run the checks in Signatures and DCO now, and put any commit that needs another
+   author's remediation in front of the human, so that request goes out early.
+
 ## Phase 2: replay (after agreement)
 
 1. **Go through the agreed table in release order:**
@@ -96,6 +99,9 @@ main commit.
      author, and `-x` records where the commit came from. If it conflicts, `main`'s
      structure wins and you re-apply the commit's *behaviour*. Explain the resolution, and
      any part you dropped, in a `Port note (main):` paragraph in the commit message.
+     If the original subject or body names a private repo (a merge of a private fork's
+     PR, say), use the conventional subject from its body instead. The original stays
+     reachable through the `-x` line and the `-s ours` merge.
    - **folded:** replay the commit and the one it folds into as a single commit at the
      later commit's position. Keep both `(cherry picked from commit <sha>)` lines, so each
      release commit still appears once in the trailers.
@@ -123,6 +129,14 @@ main commit.
      runtime that has already shipped to a network, and `main` cannot rebuild it. Copy
      each from the release tag (`git show <tag>:<path>`) so `main`'s toolkit can decode
      blocks from that runtime.
+
+3. **Regenerate `main`'s metadata once, at the end of the replay.** Expect to need it:
+   the release's fixes often change pallet storage, extrinsics or runtime APIs (a
+   runtime API version bump, say), and `main`'s current metadata predates them. Skip the
+   release's own `rebuild metadata` commits (`not-for-main`), and make one commit after
+   the last replayed commit: `earthly -P +rebuild-metadata`, or `/bot rebuild-metadata`
+   once the PR is open. Do it again after every merge of `main` into the branch that
+   changes the runtime. The `Metadata Check` CI job fails if it is stale.
 
 ## Phase 3: archive the release's change files
 
@@ -159,7 +173,8 @@ main commit.
    Run `git diff HEAD^1 HEAD` afterwards: it must print nothing.
 
 2. **Verify.** Run `cargo clippy` and `cargo test` on the crates the replayed commits
-    touched, plus `cargo metadata --locked`. Every commit from Phase 1, step 2, must
+    touched, plus `cargo metadata --locked`. Check the metadata regenerated in Phase 2,
+    step 3, is still current. Every commit from Phase 1, step 2, must
     appear exactly once among the `cherry picked from commit` / `Release commit:` trailers in
     `origin/main..HEAD`.
 
@@ -169,7 +184,8 @@ main commit.
       - Overview: the method and the count for each status.
       - Ledger and dependency moves.
       - The agreed triage table, collapsed, with each row's main commit filled in.
-      - Blockers: the repo-settings PR below.
+      - Blockers: the repo-settings PR below, and any open signature or DCO item (see
+        Signatures and DCO).
     - Merge with a **merge commit**, never squash: squashing destroys the 1:1 record.
 
 ## Phase 5: merge (needs two repo-settings PRs)
@@ -191,11 +207,60 @@ code in the org's infrastructure repo, so change it there, never in the GitHub U
    team when the queue goes off and when it comes back. In 2.1.101 the queue was off for
    18 hours. Aim for less.
 
-## DCO
+## Signatures and DCO
 
-Cherry-picked commits keep their original authors. If some of those commits have no
-`Signed-off-by`, the required DCO check goes red. A human clears it with DCO remediation
-commits. An agent must not author one.
+`main`'s ruleset requires signed commits and a green `DCO` check, and both look at every
+commit the PR brings in. That is every commit twice: the replayed copy, plus the
+release original that the `-s ours` merge carries along with its SHA unchanged.
+
+Run these checks during Phase 1 and list the problems in the triage page. A fix that
+needs someone else takes days, so ask early.
+
+1. **Signatures.** Find every release original that is not Verified:
+
+   ```bash
+   gh api "repos/{owner}/{repo}/compare/main...release/node-<version>?per_page=100" \
+     --paginate --jq '.commits[] | select(.commit.verification.verified | not) | .sha'
+   ```
+
+   Replayed copies are new commits, signed by whoever commits them, so they pass. An
+   unsigned original cannot be fixed without rewriting the release branch, which is not
+   allowed. Raise it with the human: the choices are an admin bypass at merge or
+   leaving out the `-s ours` merge.
+
+2. **DCO.** The app passes a commit whose `Signed-off-by` matches its author or its
+   committer. It skips merge commits and GitHub `Bot`-type accounts (`renovate[bot]`,
+   `github-actions[bot]`). `giles-bot` is a `User` account, so it is checked. List the
+   release commits that have no sign-off and no remediation line in the range:
+
+   ```bash
+   git log --no-merges --format='%H %an%x09%s' \
+     origin/main..origin/release/node-<version> --invert-grep --grep='^Signed-off-by:'
+   ```
+
+   Compare the result with the `hereby add my Signed-off-by to this commit: <sha>` lines
+   in the range. Commits that are edited in the web UI often lack a sign-off. Each
+   unremediated commit fails twice: once as the original and once as its copy (if it
+   is replayed).
+
+3. **Remediation.** `.github/dco.yml` decides who can remediate. With
+   `thirdParty: false`, only a commit's author can certify it:
+   - Your own or `giles-bot`'s commits: the human appends one empty remediation commit,
+     with a line for each SHA. Use the `dco` skill for the wording. An agent never
+     authors one, and never adds `--signoff`.
+   - Someone else's commit: ask that author to push the remediation, listing both the
+     original SHA and the copy's SHA. A copy's SHA changes if the replay is redone, so
+     send the request once the branch is final.
+   - An author who cannot be reached: the original still fails even if you drop its
+     copy. Raise it with the human, whose options are an admin bypass, or a repo PR
+     setting `thirdParty: true`.
+
+   One remediation commit covers the whole PR. Push it last, just before the merge.
+
+The release's own DCO remediation commits are `not-for-main`. Each one certifies
+release SHAs by name, and the replayed copies have new SHAs, so replaying it certifies
+nothing on `main`. The originals and their remediations reach the PR anyway through
+the `-s ours` merge, where the SHAs still match.
 
 ## Comment pass
 
