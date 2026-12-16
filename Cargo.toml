@@ -424,6 +424,13 @@ sp-consensus = { default-features = false, git = "https://github.com/shieldedtec
 sp-std = { default-features = false, git = "https://github.com/shieldedtech/polkadot-sdk.git", branch = "midnight-polkadot-stable2611" }
 substrate-test-runtime-client = { default-features = false, git = "https://github.com/shieldedtech/polkadot-sdk.git", branch = "midnight-polkadot-stable2611" }
 
+# Dev and test builds keep line tables only: panics and backtraces still name file and line,
+# but a debugger cannot show variables. Full debuginfo was ~90% of every object file, mostly
+# type names (generics over the ledger's ParityDb<Sha256, ..> spell out long typenum chains).
+# For a debugging session: CARGO_PROFILE_DEV_DEBUG=true cargo build
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 panic = "unwind"
 

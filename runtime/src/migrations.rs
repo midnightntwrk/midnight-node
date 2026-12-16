@@ -896,3 +896,123 @@ pub mod beefy_genesis {
 		}
 	}
 }
+
+pub mod cap_d_parameter {
+	//! Caps a stored D-Parameter whose total seat count exceeds `MaxCommitteeSize`.
+	//!
+	//! `update_d_parameter` enforces the limit, but a value set under the old limit of 10,000 can
+	//! still be in storage. Registered seats are cut first: permissioned candidates need
+	//! guaranteed seats for liveness (#1481).
+	//!
+	//! A no-op once the stored value is within the limit.
+	use crate::{MaxCommitteeSize, Runtime, SystemParameters};
+	use frame_support::{pallet_prelude::*, traits::OnRuntimeUpgrade};
+	use pallet_system_parameters::DParameterStorage;
+
+	#[cfg(feature = "try-runtime")]
+	use alloc::vec::Vec;
+
+	/// Returns `(num_permissioned, num_registered)` cut down to at most `max` seats in total,
+	/// or `None` when it already fits.
+	fn capped(num_permissioned: u16, num_registered: u16, max: u16) -> Option<(u16, u16)> {
+		if u32::from(num_permissioned) + u32::from(num_registered) <= u32::from(max) {
+			return None;
+		}
+		let num_permissioned = num_permissioned.min(max);
+		Some((num_permissioned, max - num_permissioned))
+	}
+
+	pub struct CapDParameterToMaxCommitteeSize;
+
+	impl OnRuntimeUpgrade for CapDParameterToMaxCommitteeSize {
+		fn on_runtime_upgrade() -> Weight {
+			let db_weight = <Runtime as frame_system::Config>::DbWeight::get();
+			let max = u16::try_from(MaxCommitteeSize::get()).unwrap_or(u16::MAX);
+			let (num_permissioned, num_registered) = DParameterStorage::<Runtime>::get();
+			let Some(new) = capped(num_permissioned, num_registered, max) else {
+				return db_weight.reads(1);
+			};
+			SystemParameters::put_d_parameter(new.0, new.1);
+			log::warn!(
+				"D-Parameter ({num_permissioned}, {num_registered}) exceeded MaxCommitteeSize \
+				 {max}; capped to {new:?}"
+			);
+			db_weight.reads_writes(1, 1)
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn post_upgrade(_state: Vec<u8>) -> Result<(), sp_runtime::TryRuntimeError> {
+			let (num_permissioned, num_registered) = DParameterStorage::<Runtime>::get();
+			frame_support::ensure!(
+				u32::from(num_permissioned) + u32::from(num_registered) <= MaxCommitteeSize::get(),
+				"D-Parameter must not exceed MaxCommitteeSize after the upgrade"
+			);
+			Ok(())
+		}
+	}
+
+	#[cfg(test)]
+	mod tests {
+		use super::*;
+
+		fn db_weight() -> frame_support::weights::RuntimeDbWeight {
+			<Runtime as frame_system::Config>::DbWeight::get()
+		}
+
+		fn migrate(stored: (u16, u16)) -> ((u16, u16), Weight) {
+			sp_io::TestExternalities::default().execute_with(|| {
+				DParameterStorage::<Runtime>::put(stored);
+				let weight = CapDParameterToMaxCommitteeSize::on_runtime_upgrade();
+				(DParameterStorage::<Runtime>::get(), weight)
+			})
+		}
+
+		#[test]
+		fn cuts_registered_seats_first() {
+			assert_eq!(migrate((100, 7_000)), ((100, 400), db_weight().reads_writes(1, 1)));
+		}
+
+		#[test]
+		fn emits_d_parameter_updated_only_when_capping() {
+			sp_io::TestExternalities::default().execute_with(|| {
+				// Events are not recorded at block 0.
+				frame_system::Pallet::<Runtime>::set_block_number(1);
+				DParameterStorage::<Runtime>::put((10, 0));
+				CapDParameterToMaxCommitteeSize::on_runtime_upgrade();
+				assert!(frame_system::Pallet::<Runtime>::events().is_empty());
+
+				DParameterStorage::<Runtime>::put((100, 7_000));
+				CapDParameterToMaxCommitteeSize::on_runtime_upgrade();
+				frame_system::Pallet::<Runtime>::assert_last_event(
+					pallet_system_parameters::Event::DParameterUpdated {
+						num_permissioned_candidates: 100,
+						num_registered_candidates: 400,
+					}
+					.into(),
+				);
+			});
+		}
+
+		#[test]
+		fn caps_permissioned_seats_when_they_alone_exceed_the_limit() {
+			assert_eq!(migrate((9_000, 1_000)).0, (500, 0));
+			assert_eq!(migrate((501, 0)).0, (500, 0));
+		}
+
+		#[test]
+		fn caps_registered_only_d_parameter() {
+			assert_eq!(migrate((0, 8_000)).0, (0, 500));
+		}
+
+		#[test]
+		fn leaves_d_parameter_within_the_limit_untouched() {
+			assert_eq!(migrate((10, 0)), ((10, 0), db_weight().reads(1)));
+			assert_eq!(migrate((250, 250)), ((250, 250), db_weight().reads(1)));
+		}
+
+		#[test]
+		fn total_is_computed_without_u16_overflow() {
+			assert_eq!(migrate((1, u16::MAX)).0, (1, 499));
+		}
+	}
+}
