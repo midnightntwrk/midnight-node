@@ -14,13 +14,13 @@
 use rand::Rng as _;
 
 use crate::ledger_9::{
-	BindingKind, BuildIntent, BuilderContext, ClaimKind, ClaimRewardsTransaction, DB, DustActions,
-	DustLocalState, DustParameters, DustPublicKey, DustRegistration, DustSpend, HashMapStorage,
-	Intent, Offer, OfferInfo, Pedersen, PedersenDowngradeable, PedersenRandomness, ProofKind,
-	ProofMarker, ProofPreimage, ProofPreimageMarker, ProofProvider, PureGeneratorPedersen,
-	SeedableRng, Segment, SegmentId, Serializable, Signature, SignatureKind, Sp, SplittableRng,
-	StandardTransaction, StdRng, Storable, Tagged, Timestamp, TokenType, Transaction,
-	TransactionSigningKey, UnshieldedOffer, UnshieldedWallet, WalletSeed, serialize,
+	BindingKind, BuildIntent, BuilderContext, ClaimKind, ClaimRewardsTransaction, ContractAction,
+	DB, DustActions, DustLocalState, DustParameters, DustPublicKey, DustRegistration, DustSpend,
+	HashMapStorage, Intent, Offer, OfferInfo, Pedersen, PedersenDowngradeable, PedersenRandomness,
+	ProofKind, ProofMarker, ProofPreimage, ProofPreimageMarker, ProofProvider,
+	PureGeneratorPedersen, SeedableRng, Segment, SegmentId, Serializable, Signature, SignatureKind,
+	Sp, SplittableRng, StandardTransaction, StdRng, Storable, Tagged, Timestamp, TokenType,
+	Transaction, TransactionSigningKey, UnshieldedOffer, UnshieldedWallet, WalletSeed, serialize,
 };
 use std::{collections::HashMap, error::Error, fs, fs::File, io::Write, sync::Arc};
 
@@ -256,7 +256,7 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 
 	async fn pay_fees(
 		&mut self,
-		mut tx: UnprovenTransaction<D>,
+		tx: UnprovenTransaction<D>,
 		now: Timestamp,
 		ttl: Timestamp,
 	) -> Result<FinalizedTransaction<D>> {
@@ -264,40 +264,59 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 		let dust_params = self.context.ledger_parameters().await.dust;
 		let balance_start = std::time::Instant::now();
 
-		self.apply_dust(&mut tx, &[], self.rng.clone().split(), now, ttl);
 		let Transaction::Standard(stx) = &tx else {
 			return self.prove_tx(tx).await;
 		};
 		let network_id = stx.network_id.clone();
-		let fees_segment = first_free_segment(stx)?;
-		let proven_main_tx = self.prove_tx(tx).await?;
+		// Only contract calls are worth a second prove call; anything else takes the fee spends
+		// in-tx and is proven once.
+		let split = if has_contract_calls(stx) {
+			let fees_segment = first_free_segment(stx)?;
+			let mut main_tx = tx.clone();
+			self.apply_dust(&mut main_tx, &[], self.rng.clone().split(), now, ttl);
+			Some((self.prove_tx(main_tx).await?, fees_segment))
+		} else {
+			None
+		};
 
 		for iteration in 1..=10 {
 			let (spends, updated_states) =
 				self.gather_dust_spends(missing_dust, now, &dust_params)?;
-			let fees_tx = self.dust_only_tx(network_id.clone(), fees_segment, &spends, now, ttl);
-			let merged_tx = proven_main_tx.merge(&self.mock_prove_tx(&fees_tx)?)?;
+			let candidate = match &split {
+				Some((_, fees_segment)) => {
+					self.dust_only_tx(network_id.clone(), *fees_segment, &spends, now, ttl)
+				},
+				None => {
+					let mut paid_tx = tx.clone();
+					self.apply_dust(&mut paid_tx, &spends, self.rng.clone().split(), now, ttl);
+					paid_tx
+				},
+			};
+			let mock_proven = self.mock_prove_tx(&candidate)?;
+			let balance_tx = match &split {
+				Some((main_tx, _)) => main_tx.merge(&mock_proven)?,
+				None => mock_proven,
+			};
 
-			let computed_missing_dust = self.compute_missing_dust(&merged_tx).await?;
-			if let Some(dust) = computed_missing_dust {
+			if let Some(dust) = self.compute_missing_dust(&balance_tx).await? {
 				missing_dust += dust;
-			} else {
+				continue;
+			}
+			let final_tx = match split {
+				None => self.prove_tx(candidate).await?,
 				// An empty DustActions fails ledger validation, so only add the fee intent
 				// when there is something to spend.
-				let final_tx = if spends.is_empty() {
-					proven_main_tx
-				} else {
-					proven_main_tx.merge(&self.prove_tx(fees_tx).await?)?
-				};
-				self.confirm_dust_spends(&spends, updated_states)?;
-				log::debug!(
-					target: PERF_TARGET,
-					"[perf] pay_fees balance_iters={} took {:?}",
-					iteration,
-					balance_start.elapsed()
-				);
-				return Ok(final_tx);
-			}
+				Some((main_tx, _)) if spends.is_empty() => main_tx,
+				Some((main_tx, _)) => main_tx.merge(&self.prove_tx(candidate).await?)?,
+			};
+			self.confirm_dust_spends(&spends, updated_states)?;
+			log::debug!(
+				target: PERF_TARGET,
+				"[perf] pay_fees balance_iters={} took {:?}",
+				iteration,
+				balance_start.elapsed()
+			);
+			return Ok(final_tx);
 		}
 		log::debug!(
 			target: PERF_TARGET,
@@ -573,6 +592,14 @@ fn first_free_segment<D: DB>(
 	(1..=SegmentId::MAX)
 		.find(|s| !stx.intents.contains_key(s) && !stx.fallible_coins.contains_key(s))
 		.ok_or_else(|| "no free segment for the fee intent".into())
+}
+
+fn has_contract_calls<D: DB>(
+	stx: &StandardTransaction<Signature, ProofPreimageMarker, PedersenRandomness, D>,
+) -> bool {
+	stx.intents.iter().any(|entry| {
+		entry.1.actions.iter().any(|action| matches!(*action, ContractAction::Call(_)))
+	})
 }
 
 pub struct RewardsInfo {

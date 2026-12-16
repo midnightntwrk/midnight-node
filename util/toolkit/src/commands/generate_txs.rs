@@ -252,7 +252,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn single_tx_pays_fees_from_separate_intent() {
+	async fn single_tx_pays_fees_in_tx() {
 		use midnight_ledger_unsafe_helpers::ledger_10::{
 			DefaultDB, FinalizedTransaction, Transaction, mn_ledger_serialize::tagged_deserialize,
 		};
@@ -303,11 +303,9 @@ mod tests {
 		let Transaction::Standard(stx) = tx else { panic!("not a standard tx") };
 
 		let main = stx.intents.get(&1).expect("transfer intent at segment 1");
-		assert!(main.dust_actions.is_none(), "transfer intent must not carry the fee spends");
-		let fees = stx.intents.get(&2).expect("fee intent at the first free segment");
-		let fee_actions = fees.dust_actions.as_ref().expect("fee intent carries DustActions");
-		assert!(!fee_actions.spends.is_empty(), "fee intent must spend DUST");
-		assert_eq!(stx.intents.iter().count(), 2);
+		let fee_actions = main.dust_actions.as_ref().expect("transfer intent carries DustActions");
+		assert!(!fee_actions.spends.is_empty(), "transfer intent must spend DUST");
+		assert_eq!(stx.intents.iter().count(), 1, "no separate fee intent without contract calls");
 	}
 
 	#[tokio::test]
