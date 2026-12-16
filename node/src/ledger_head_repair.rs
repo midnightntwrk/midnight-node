@@ -18,13 +18,13 @@
 //! block import can keep the block but lose its ledger state, leaving the node unable to import
 //! anything on top of it ("Ledger state root ... not in storage"). Re-executing those blocks on
 //! their parents' ledger state writes the missing state again. The block may already be finalized,
-//! so it is re-executed in place rather than reverted.
+//! so it is re-executed in place; reverting is only the fallback, for unfinalized blocks.
 
 use std::sync::Arc;
 
 use midnight_node_runtime::opaque::Block;
 use parity_scale_codec::Encode;
-use sc_client_api::{BlockBackend, CallExecutor, ExecutorProvider};
+use sc_client_api::{Backend, BlockBackend, CallExecutor, ExecutorProvider};
 use sp_blockchain::HeaderBackend;
 use sp_core::traits::CallContext;
 use sp_runtime::{
@@ -47,9 +47,46 @@ fn ledger_state_present(
 		.map(|key| midnight_node_ledger::has_ledger_state(false, &key)))
 }
 
-/// Re-executes the blocks at the head of the chain whose ledger state is missing from the separate
-/// ledger DB, oldest first, so each one runs on its parent's restored state.
-pub fn restore_missing_ledger_state(client: &Arc<FullClient>) -> Result<(), sp_blockchain::Error> {
+/// Repairs the head of the chain after an unclean shutdown on separate storage. Blocks whose ledger
+/// state is missing are re-executed; if that fails and they are all unfinalized, they are reverted
+/// so they are imported again from peers.
+pub fn repair_missing_ledger_state(client: &Arc<FullClient>, backend: &Arc<FullBackend>) {
+	let missing = match find_missing(client) {
+		Ok(missing) if missing.is_empty() => return,
+		Ok(missing) => missing,
+		Err(e) => {
+			log::error!(target: LOG_TARGET, "Could not check for missing ledger state: {e}");
+			return;
+		},
+	};
+	let Err(e) = reexecute(client, &missing) else { return };
+	log::error!(target: LOG_TARGET, "Could not restore missing ledger state: {e}");
+
+	let finalized = client.info().finalized_number;
+	let lowest = missing.first().map(|(_, number)| *number).unwrap_or_default();
+	if lowest <= finalized {
+		log::error!(
+			target: LOG_TARGET,
+			"Block #{lowest} is finalized and cannot be reverted; restore the chain database from a snapshot"
+		);
+		return;
+	}
+	let blocks = missing.len() as u32;
+	let reverted = sc_consensus_grandpa::revert(client.clone(), blocks)
+		.and_then(|()| backend.revert(blocks, false));
+	match reverted {
+		Ok((count, _)) => log::warn!(
+			target: LOG_TARGET,
+			"Reverted {count} unfinalized block(s) from #{lowest}; they will be imported again from peers"
+		),
+		Err(e) => log::error!(target: LOG_TARGET, "Could not revert the blocks: {e}"),
+	}
+}
+
+/// The blocks at the head of the chain whose ledger state is missing, oldest first.
+fn find_missing(
+	client: &FullClient,
+) -> Result<Vec<(<Block as BlockT>::Hash, u32)>, sp_blockchain::Error> {
 	let mut missing = Vec::new();
 	let mut hash = client.info().best_hash;
 	while ledger_state_present(client, hash)? == Some(false) {
@@ -65,8 +102,16 @@ pub fn restore_missing_ledger_state(client: &Arc<FullClient>) -> Result<(), sp_b
 		missing.push((hash, *header.number()));
 		hash = *header.parent_hash();
 	}
+	missing.reverse();
+	Ok(missing)
+}
 
-	for (hash, number) in missing.into_iter().rev() {
+/// Re-executes `missing` in order, so each block runs on its parent's restored ledger state.
+fn reexecute(
+	client: &FullClient,
+	missing: &[(<Block as BlockT>::Hash, u32)],
+) -> Result<(), sp_blockchain::Error> {
+	for &(hash, number) in missing {
 		log::warn!(
 			target: LOG_TARGET,
 			"Ledger state of block #{number} ({hash:?}) is missing from the ledger DB; re-executing it"
