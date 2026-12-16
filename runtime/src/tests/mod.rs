@@ -496,6 +496,26 @@ mod runtime_api_views {
 			NextCommittee::<Runtime>::put(next.clone());
 			assert_eq!(api!(get_next_committee), Some((ScEpochNumber(8), next.committee.to_vec())));
 			assert_eq!(api!(get_next_unset_epoch_number), ScEpochNumber(9));
+			// The next block's slot decides whether its rotation catches up skipped epochs.
+			let first_slot_of = |epoch: u64| {
+				sidechain_domain::ScSlotNumber(epoch * u64::from(crate::Sidechain::slots_per_epoch().0))
+			};
+			let selection_target_epoch = |epoch: u64| {
+				<Runtime as SessionValidatorManagementApi<
+					Block,
+					CommitteeMemberOf,
+					AuthoritySelectionInputs,
+					ScEpochNumber,
+				>>::get_selection_target_epoch(first_slot_of(epoch))
+			};
+			// The genesis state still holds a next committee here, but block 1 re-stamps the
+			// committees with its own epoch and selects for the one after it.
+			assert_eq!(frame_system::Pallet::<Runtime>::block_number(), 0);
+			assert_eq!(selection_target_epoch(10), ScEpochNumber(11));
+			frame_system::Pallet::<Runtime>::set_block_number(5);
+			assert_eq!(selection_target_epoch(7), ScEpochNumber(9));
+			assert_eq!(selection_target_epoch(8), ScEpochNumber(9));
+			assert_eq!(selection_target_epoch(10), ScEpochNumber(11));
 			assert_eq!(api!(get_main_chain_scripts), scripts);
 		});
 	}
