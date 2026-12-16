@@ -18,3 +18,11 @@ runs:
         sudo dockerd --validate --config-file "$config.new"
         sudo mv "$config.new" "$config"
         sudo systemctl reload docker
+        for _ in {1..5}; do
+          if docker info --format '{{range .RegistryConfig.Mirrors}}{{println .}}{{end}}' | grep -Ex 'https://mirror[.]gcr[.]io/?'; then
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "::warning::Docker did not report the configured mirror after reload"
+        exit 1
