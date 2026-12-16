@@ -165,13 +165,13 @@ impl TransactionExtension<RuntimeCall> for CheckCallFilter {
 
 type EraAndNonce = (frame_system::CheckEra<Runtime>, frame_system::CheckNonce<Runtime>);
 
-/// `CheckEra` and `CheckNonce`, restricted to one value each for an unsigned
-/// `send_mn_transaction`.
+/// `CheckEra` and `CheckNonce`, admitting `send_mn_transaction` in one encoding only:
+/// unsigned, immortal era, nonce 0.
 ///
-/// Nothing signs a General extrinsic's extension data, so without this anyone relaying a
-/// Midnight transaction could re-encode it under a different era or nonce, and so under a
-/// different extrinsic hash. Encodes, and is described in metadata, exactly as the two
-/// extensions it wraps.
+/// A Midnight transaction is authorised by its own proofs, which cover nothing around it, so
+/// without this anyone relaying one could re-wrap it under a different era, nonce or signer,
+/// and so under a different extrinsic hash. Encodes, and is described in metadata, exactly as
+/// the two extensions it wraps.
 #[derive(Encode, Decode, Debug, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]
 pub struct CanonicalEraAndNonce(EraAndNonce);
 
@@ -214,10 +214,10 @@ impl TransactionExtension<RuntimeCall> for CanonicalEraAndNonce {
 			call,
 			RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction { .. })
 		);
-		// A signed extrinsic's signature already covers these fields.
 		if is_midnight_tx
-			&& origin.as_system_origin_signer().is_none()
-			&& (era.0 != Era::Immortal || nonce.0 != 0)
+			&& (origin.as_system_origin_signer().is_some()
+				|| era.0 != Era::Immortal
+				|| nonce.0 != 0)
 		{
 			return Err(InvalidTransaction::Call.into());
 		}

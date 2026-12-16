@@ -1371,6 +1371,27 @@ mod midnight_tx_extension {
 		}
 	}
 
+	#[test]
+	fn signed_send_mn_transaction_is_rejected() {
+		use sp_runtime::traits::TxBaseImplication;
+
+		sp_io::TestExternalities::default().execute_with(|| {
+			frame_system::BlockHash::<Runtime>::insert(0, sp_core::H256::repeat_byte(1));
+			let ext = CanonicalEraAndNonce::new(Era::Immortal, 0);
+			let call = send_mn_transaction();
+			let result = ext.validate(
+				crate::RuntimeOrigin::signed(crate::AccountId::new([1; 32])),
+				&call,
+				&Default::default(),
+				0,
+				ext.implicit().unwrap(),
+				&TxBaseImplication(&call),
+				TransactionSource::External,
+			);
+			assert_eq!(result.err(), Some(InvalidTransaction::Call.into()));
+		});
+	}
+
 	/// Clients build extrinsics from the metadata and sign the encoded extension, so the
 	/// wrapper must be indistinguishable from the two extensions it holds.
 	#[test]
