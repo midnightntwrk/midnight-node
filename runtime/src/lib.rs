@@ -120,7 +120,7 @@ pub mod fork_transition;
 mod migrations;
 pub mod weights;
 
-use check_call_filter::{CheckCallFilter, CheckMidnightExtensions};
+use check_call_filter::CheckCallFilter;
 use constants::time_units::DAYS;
 use pallet_federated_authority::{
 	AuthorityBody, FederatedAuthorityEnsureProportionAtLeast, FederatedAuthorityOriginManager,
@@ -1230,9 +1230,10 @@ pub type TxExtension = (
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
 	frame_system::CheckGenesis<Runtime>,
-	CheckMidnightExtensions,
-	frame_system::CheckWeight<Runtime>,
 	CheckCallFilter,
+	frame_system::CheckEra<Runtime>,
+	frame_system::CheckNonce<Runtime>,
+	frame_system::CheckWeight<Runtime>,
 	pallet_throttle::CheckThrottle<Runtime>,
 	pallet_midnight::extensions::AuthorizeMidnightTx<Runtime>,
 	frame_system::WeightReclaim<Runtime>,
@@ -1300,9 +1301,10 @@ where
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
-			CheckMidnightExtensions::new(generic::Era::Immortal, 0),
-			frame_system::CheckWeight::<Runtime>::new(),
 			CheckCallFilter,
+			frame_system::CheckEra::<Runtime>::from(generic::Era::Immortal),
+			frame_system::CheckNonce::<Runtime>::from(0),
+			frame_system::CheckWeight::<Runtime>::new(),
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
 			pallet_midnight::extensions::AuthorizeMidnightTx::<Runtime>::default(),
 			frame_system::WeightReclaim::<Runtime>::new(),
@@ -1337,9 +1339,10 @@ where
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
-			CheckMidnightExtensions::new(era, nonce),
-			frame_system::CheckWeight::<Runtime>::new(),
 			CheckCallFilter,
+			frame_system::CheckEra::<Runtime>::from(era),
+			frame_system::CheckNonce::<Runtime>::from(nonce),
+			frame_system::CheckWeight::<Runtime>::new(),
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
 			pallet_midnight::extensions::AuthorizeMidnightTx::<Runtime>::default(),
 			frame_system::WeightReclaim::<Runtime>::new(),

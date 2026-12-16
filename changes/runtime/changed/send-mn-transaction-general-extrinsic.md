@@ -21,7 +21,8 @@ The encoded extrinsic is the compact length prefix followed by:
 ```
 
 Only the era and nonce extensions encode any bytes; they appear in metadata as `CheckMortality`
-and `CheckNonce`.
+and `CheckNonce`. `CheckCallFilter` now precedes them in the extension list, which changes
+the metadata but not the encoding.
 
 ## subxt (0.50)
 

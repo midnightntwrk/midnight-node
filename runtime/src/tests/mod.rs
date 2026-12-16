@@ -1282,11 +1282,10 @@ mod tx_pause_inherents {
 }
 
 mod midnight_tx_extension {
-	use crate::check_call_filter::CheckMidnightExtensions;
+	use crate::check_call_filter::CheckCallFilter;
 	use crate::{Executive, Midnight, Runtime, RuntimeCall, TxExtension, UncheckedExtrinsic};
 	use frame_support::{pallet_prelude::TransactionSource, traits::PalletInfoAccess};
 	use frame_system::offchain::CreateAuthorizedTransaction;
-	use parity_scale_codec::Encode;
 	use sp_runtime::{
 		BuildStorage,
 		transaction_validity::{InvalidTransaction, TransactionValidity, TransactionValidityError},
@@ -1362,7 +1361,8 @@ mod midnight_tx_extension {
 	fn general_send_mn_transaction_needs_canonical_era_and_nonce() {
 		for (era, nonce) in [(Era::Immortal, 1), (Era::mortal(64, 0), 0)] {
 			let mut ext = canonical_ext();
-			ext.5 = CheckMidnightExtensions::new(era, nonce);
+			ext.6 = frame_system::CheckEra::from(era);
+			ext.7 = frame_system::CheckNonce::from(nonce);
 			assert_eq!(
 				validate_general_with(ext, || (), send_mn_transaction()),
 				Err(TransactionValidityError::Invalid(InvalidTransaction::Call)),
@@ -1373,43 +1373,30 @@ mod midnight_tx_extension {
 
 	#[test]
 	fn signed_send_mn_transaction_is_rejected() {
-		use sp_runtime::traits::TxBaseImplication;
+		use crate::RuntimeOrigin;
+		use sp_runtime::traits::ImplicationParts;
 
-		sp_io::TestExternalities::default().execute_with(|| {
-			frame_system::BlockHash::<Runtime>::insert(0, sp_core::H256::repeat_byte(1));
-			let ext = CheckMidnightExtensions::new(Era::Immortal, 0);
+		let validate = |origin| {
 			let call = send_mn_transaction();
-			let result = ext.validate(
-				crate::RuntimeOrigin::signed(crate::AccountId::new([1; 32])),
-				&call,
-				&Default::default(),
-				0,
-				ext.implicit().unwrap(),
-				&TxBaseImplication(&call),
-				TransactionSource::External,
-			);
-			assert_eq!(result.err(), Some(InvalidTransaction::Call.into()));
-		});
-	}
-
-	/// Clients build extrinsics from the metadata and sign the encoded extension, so the
-	/// wrapper must be indistinguishable from the two extensions it holds.
-	#[test]
-	fn canonical_era_and_nonce_is_wire_compatible() {
-		let ids: Vec<_> = TxExtension::metadata().iter().map(|m| m.identifier).collect();
-		assert_eq!(ids[5..7], ["CheckMortality", "CheckNonce"]);
-
-		let era = Era::mortal(64, 0);
-		let flat = (
-			frame_system::CheckEra::<Runtime>::from(era),
-			frame_system::CheckNonce::<Runtime>::from(7),
-		);
-		let wrapped = CheckMidnightExtensions::new(era, 7);
-		assert_eq!(wrapped.encode(), flat.encode());
-
+			let canonical = (Era::Immortal, parity_scale_codec::Compact(0u32));
+			CheckCallFilter
+				.validate(
+					origin,
+					&call,
+					&Default::default(),
+					0,
+					(),
+					&ImplicationParts { base: &call, explicit: canonical, implicit: () },
+					TransactionSource::External,
+				)
+				.map(|_| ())
+		};
 		sp_io::TestExternalities::default().execute_with(|| {
-			frame_system::BlockHash::<Runtime>::insert(0, sp_core::H256::repeat_byte(1));
-			assert_eq!(wrapped.implicit().encode(), flat.implicit().encode());
+			assert_eq!(validate(RuntimeOrigin::none()), Ok(()));
+			assert_eq!(
+				validate(RuntimeOrigin::signed(crate::AccountId::new([1; 32]))),
+				Err(InvalidTransaction::Call.into())
+			);
 		});
 	}
 }

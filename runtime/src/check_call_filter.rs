@@ -12,10 +12,9 @@
 // limitations under the License.
 
 use super::{
-	Bridge, CNightObservation, FederatedAuthorityObservation, Nonce, Runtime, RuntimeCall,
-	RuntimeOrigin, SessionCommitteeManagement, Timestamp,
+	Bridge, CNightObservation, FederatedAuthorityObservation, Runtime, RuntimeCall, RuntimeOrigin,
+	SessionCommitteeManagement, Timestamp,
 };
-use alloc::vec::Vec;
 use frame_support::{
 	pallet_prelude::TransactionSource,
 	traits::{Contains, PalletInfoAccess},
@@ -24,12 +23,9 @@ use pallet_tx_pause::RuntimeCallNameOf;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode};
 use scale_info::TypeInfo;
 use sp_runtime::{
-	DispatchResult, Weight,
-	generic::Era,
 	impl_tx_ext_default,
 	traits::{
-		AsSystemOriginSigner, DispatchInfoOf, Implication, PostDispatchInfoOf,
-		TransactionExtension, TransactionExtensionMetadata, ValidateResult,
+		AsSystemOriginSigner, DispatchInfoOf, Implication, TransactionExtension, ValidateResult,
 	},
 	transaction_validity::{InvalidTransaction, TransactionValidityError, ValidTransaction},
 };
@@ -128,7 +124,11 @@ impl Contains<RuntimeCall> for CallFilter {
 	}
 }
 
-/// `TransactionExtension` that enforces the `CallFilter`` rules
+/// Enforces `CallFilter`, and admits `send_mn_transaction` in one encoding only: unsigned,
+/// immortal era, nonce 0. Its proofs cover nothing around it, so otherwise a relayer could
+/// re-wrap it under another era, nonce or signer, and so another extrinsic hash.
+///
+/// Must precede `CheckEra` and `CheckNonce`: the implication only holds later extensions.
 #[derive(Encode, Decode, Debug, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]
 pub struct CheckCallFilter;
 
@@ -145,13 +145,24 @@ impl TransactionExtension<RuntimeCall> for CheckCallFilter {
 		_info: &DispatchInfoOf<RuntimeCall>,
 		_len: usize,
 		_self_implicit: Self::Implicit,
-		_inherited_implication: &impl Encode,
+		inherited_implication: &impl Implication,
 		_source: TransactionSource,
 	) -> ValidateResult<Self::Val, RuntimeCall> {
+		let is_midnight_tx = matches!(
+			call,
+			RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction { .. })
+		);
+		// Checks Era is immortal and Nonce is 0 using the inherited_implication bytes; only those
+		// two extensions add data in the remaining extension pipeline
+		let is_canonical = || {
+			origin.as_system_origin_signer().is_none()
+				&& inherited_implication.parts().explicit.encode() == [0u8, 0]
+		};
 		// `BaseCallFilter` is otherwise only applied at dispatch. A call it filters would be
 		// included, fail, and cost its sender nothing, since no extension here charges a fee.
 		if CallFilter::contains(call)
 			&& <Runtime as frame_system::Config>::BaseCallFilter::contains(call)
+			&& (!is_midnight_tx || is_canonical())
 		{
 			let validity = ValidTransaction::default();
 			Ok((validity, (), origin))
@@ -161,88 +172,4 @@ impl TransactionExtension<RuntimeCall> for CheckCallFilter {
 	}
 
 	impl_tx_ext_default!(RuntimeCall; weight prepare);
-}
-
-type EraAndNonce = (frame_system::CheckEra<Runtime>, frame_system::CheckNonce<Runtime>);
-
-/// `CheckEra` and `CheckNonce`, admitting `send_mn_transaction` in one encoding only:
-/// unsigned, immortal era, nonce 0.
-///
-/// A Midnight transaction is authorised by its own proofs, which cover nothing around it, so
-/// without this anyone relaying one could re-wrap it under a different era, nonce or signer,
-/// and so under a different extrinsic hash. Encodes, and is described in metadata, exactly as
-/// the two extensions it wraps.
-#[derive(Encode, Decode, Debug, DecodeWithMemTracking, Clone, Eq, PartialEq, TypeInfo)]
-pub struct CheckMidnightExtensions(EraAndNonce);
-
-impl CheckMidnightExtensions {
-	pub fn new(era: Era, nonce: Nonce) -> Self {
-		Self((frame_system::CheckEra::from(era), frame_system::CheckNonce::from(nonce)))
-	}
-}
-
-impl TransactionExtension<RuntimeCall> for CheckMidnightExtensions {
-	const IDENTIFIER: &'static str = "Use `metadata()`!";
-	type Implicit = <EraAndNonce as TransactionExtension<RuntimeCall>>::Implicit;
-	type Val = <EraAndNonce as TransactionExtension<RuntimeCall>>::Val;
-	type Pre = <EraAndNonce as TransactionExtension<RuntimeCall>>::Pre;
-
-	fn implicit(&self) -> Result<Self::Implicit, TransactionValidityError> {
-		self.0.implicit()
-	}
-
-	fn metadata() -> Vec<TransactionExtensionMetadata> {
-		EraAndNonce::metadata()
-	}
-
-	fn weight(&self, call: &RuntimeCall) -> Weight {
-		self.0.weight(call)
-	}
-
-	fn validate(
-		&self,
-		origin: RuntimeOrigin,
-		call: &RuntimeCall,
-		info: &DispatchInfoOf<RuntimeCall>,
-		len: usize,
-		self_implicit: Self::Implicit,
-		inherited_implication: &impl Implication,
-		source: TransactionSource,
-	) -> ValidateResult<Self::Val, RuntimeCall> {
-		let (era, nonce) = &self.0;
-		let is_midnight_tx = matches!(
-			call,
-			RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction { .. })
-		);
-		if is_midnight_tx
-			&& (origin.as_system_origin_signer().is_some()
-				|| era.0 != Era::Immortal
-				|| nonce.0 != 0)
-		{
-			return Err(InvalidTransaction::Call.into());
-		}
-		self.0
-			.validate(origin, call, info, len, self_implicit, inherited_implication, source)
-	}
-
-	fn prepare(
-		self,
-		val: Self::Val,
-		origin: &RuntimeOrigin,
-		call: &RuntimeCall,
-		info: &DispatchInfoOf<RuntimeCall>,
-		len: usize,
-	) -> Result<Self::Pre, TransactionValidityError> {
-		self.0.prepare(val, origin, call, info, len)
-	}
-
-	fn post_dispatch_details(
-		pre: Self::Pre,
-		info: &DispatchInfoOf<RuntimeCall>,
-		post_info: &PostDispatchInfoOf<RuntimeCall>,
-		len: usize,
-		result: &DispatchResult,
-	) -> Result<Weight, TransactionValidityError> {
-		EraAndNonce::post_dispatch_details(pre, info, post_info, len, result)
-	}
 }
