@@ -370,7 +370,6 @@ pub fn new_partial(
 		)?;
 	let client = Arc::new(client);
 
-
 	// Register Prometheus Ledger Metrics
 	let ledger_metrics =
 		config
