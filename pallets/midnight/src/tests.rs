@@ -281,7 +281,7 @@ fn test_validation_works() {
 			)
 			.expect("validation failed");
 
-		mock::EnsureAuthorized::ensure_origin(origin).expect("origin != Authorized");
+		crate::EnsureAuthorized::ensure_origin(origin).expect("origin != Authorized");
 	})
 }
 

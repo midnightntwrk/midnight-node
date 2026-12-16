@@ -33,6 +33,23 @@ pub use midnight_primitives::{
 
 pub use midnight_node_ledger::types::active_version::LedgerApiError;
 
+/// Passes only the origin `extensions::AuthorizeTransaction` grants.
+pub struct EnsureAuthorized;
+impl<O: Into<Result<Origin, O>> + From<Origin>> frame_support::traits::EnsureOrigin<O>
+	for EnsureAuthorized
+{
+	type Success = ();
+
+	fn try_origin(o: O) -> Result<Self::Success, O> {
+		o.into().map(|Origin::Authorized| ())
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn try_successful_origin() -> Result<O, ()> {
+		Ok(Origin::Authorized.into())
+	}
+}
+
 #[cfg(any(test, feature = "test-utils"))]
 pub mod mock;
 

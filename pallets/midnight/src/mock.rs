@@ -16,7 +16,7 @@ use crate as pallet_midnight;
 use frame_support::{
 	pallet_prelude::Weight,
 	parameter_types,
-	traits::{ConstU16, ConstU64, EnsureOrigin},
+	traits::{ConstU16, ConstU64},
 	weights::constants::WEIGHT_REF_TIME_PER_SECOND,
 };
 
@@ -122,27 +122,13 @@ impl Get<BlockReward> for LedgerBlockReward {
 	}
 }
 
-pub struct EnsureAuthorized;
-impl EnsureOrigin<RuntimeOrigin> for EnsureAuthorized {
-	type Success = ();
-
-	fn try_origin(o: RuntimeOrigin) -> Result<Self::Success, RuntimeOrigin> {
-		match o.clone().into() {
-			Ok(crate::Origin::Authorized) => Ok(()),
-			_ => Err(o),
-		}
-	}
-}
-
 impl pallet_midnight::Config for Test {
 	type BlockReward = LedgerBlockReward;
 	type SlotDuration = ConstU64<SLOT_DURATION>;
 	type MaxDecodedTxItems = frame_support::traits::ConstU32<4096>;
 	type RuntimeOrigin = RuntimeOrigin;
 	type PalletsOrigin = OriginCaller;
-
-	#[doc = " Authorized Origin"]
-	type AuthorizedOrigin = EnsureAuthorized;
+	type AuthorizedOrigin = pallet_midnight::EnsureAuthorized;
 }
 
 // Build genesis storage according to the mock runtime. Calls run as block execution.

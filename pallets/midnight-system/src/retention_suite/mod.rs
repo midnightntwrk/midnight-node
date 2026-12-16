@@ -343,7 +343,7 @@ fn user_tx_bytes(tx: UserTx) -> Vec<u8> {
 
 fn send(tx: UserTx) -> Extrinsic {
 	let call = pallet_midnight::Call::send_mn_transaction { midnight_tx: user_tx_bytes(tx) };
-	Extrinsic::new_bare(RuntimeCall::Midnight(call))
+	Extrinsic::new_transaction(RuntimeCall::Midnight(call), Default::default())
 }
 
 struct Exec {

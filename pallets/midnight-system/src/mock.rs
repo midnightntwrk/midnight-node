@@ -26,7 +26,11 @@ use sp_runtime::{
 };
 
 // A signature type so extrinsics are `Checkable`, for tests that run blocks through `Executive`.
-type Block = frame_system::mocking::MockBlock<Test, sp_runtime::testing::TestSignature>;
+type Block = frame_system::mocking::MockBlock<
+	Test,
+	sp_runtime::testing::TestSignature,
+	pallet_midnight::extensions::AuthorizeTransaction<Test>,
+>;
 
 // Configure a mock runtime to test the pallet.
 frame_support::construct_runtime!(
@@ -103,6 +107,9 @@ impl pallet_midnight::Config for Test {
 	type BlockReward = LedgerBlockReward;
 	type SlotDuration = ConstU64<SLOT_DURATION>;
 	type MaxDecodedTxItems = frame_support::traits::ConstU32<4096>;
+	type RuntimeOrigin = RuntimeOrigin;
+	type PalletsOrigin = OriginCaller;
+	type AuthorizedOrigin = pallet_midnight::EnsureAuthorized;
 }
 
 impl pallet_midnight_system::Config for Test {

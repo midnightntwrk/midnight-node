@@ -16,15 +16,20 @@
 use super::*;
 use alloc::vec::Vec;
 use frame_benchmarking::v2::*;
-use frame_system::RawOrigin;
+use frame_support::traits::EnsureOrigin;
 
 // TODO
 #[benchmarks]
 mod benchmarks {
 	use super::*;
 	#[benchmark]
-	fn todo() {
+	fn todo() -> Result<(), BenchmarkError> {
+		let origin =
+			T::AuthorizedOrigin::try_successful_origin().map_err(|_| BenchmarkError::Weightless)?;
+
 		#[extrinsic_call]
-		send_mn_transaction(RawOrigin::None, Vec::default());
+		send_mn_transaction(origin as <T as frame_system::Config>::RuntimeOrigin, Vec::default());
+
+		Ok(())
 	}
 }
