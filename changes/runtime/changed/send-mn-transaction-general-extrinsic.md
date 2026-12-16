@@ -57,4 +57,5 @@ Do not go through `api.tx(...).send()` or `api.rpc.author.submitExtrinsic`: both
 bytes in the generic `Extrinsic` type, which in 16.4.8 re-encodes a General extrinsic with a
 second version byte and length prefix.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2634
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2205

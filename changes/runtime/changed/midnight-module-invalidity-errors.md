@@ -26,4 +26,5 @@ Clients must update how they extract the code:
 
 Throttle rejections are unchanged and still use `InvalidTransaction::Custom(254)`.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2634
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2205

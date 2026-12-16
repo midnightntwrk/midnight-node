@@ -11,4 +11,5 @@ still load and their genesis hashes are unchanged. A chain spec generated or reb
 version has a different genesis extrinsics root, and therefore a different genesis hash, for any
 network with Midnight transactions in its genesis block.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2634
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2205
