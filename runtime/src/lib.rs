@@ -121,7 +121,7 @@ pub mod fork_transition;
 mod migrations;
 pub mod weights;
 
-use check_call_filter::CheckCallFilter;
+use check_call_filter::{CanonicalEraAndNonce, CheckCallFilter};
 use constants::time_units::DAYS;
 use pallet_federated_authority::{
 	AuthorityBody, FederatedAuthorityEnsureProportionAtLeast, FederatedAuthorityOriginManager,
@@ -1248,8 +1248,7 @@ pub type TxExtension = (
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
 	frame_system::CheckGenesis<Runtime>,
-	frame_system::CheckEra<Runtime>,
-	frame_system::CheckNonce<Runtime>,
+	CanonicalEraAndNonce,
 	frame_system::CheckWeight<Runtime>,
 	CheckCallFilter,
 	pallet_throttle::CheckThrottle<Runtime>,
@@ -1319,8 +1318,7 @@ where
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
-			frame_system::CheckEra::<Runtime>::from(generic::Era::Immortal),
-			frame_system::CheckNonce::<Runtime>::from(0),
+			CanonicalEraAndNonce::new(generic::Era::Immortal, 0),
 			frame_system::CheckWeight::<Runtime>::new(),
 			CheckCallFilter,
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
@@ -1357,8 +1355,7 @@ where
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
-			frame_system::CheckEra::<Runtime>::from(era),
-			frame_system::CheckNonce::<Runtime>::from(nonce),
+			CanonicalEraAndNonce::new(era, nonce),
 			frame_system::CheckWeight::<Runtime>::new(),
 			CheckCallFilter,
 			pallet_throttle::CheckThrottle::<Runtime>::new(),

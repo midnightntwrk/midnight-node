@@ -1282,20 +1282,34 @@ mod tx_pause_inherents {
 }
 
 mod midnight_tx_extension {
-	use crate::{Executive, Midnight, Runtime, RuntimeCall, UncheckedExtrinsic};
+	use crate::check_call_filter::CanonicalEraAndNonce;
+	use crate::{Executive, Midnight, Runtime, RuntimeCall, TxExtension, UncheckedExtrinsic};
 	use frame_support::{pallet_prelude::TransactionSource, traits::PalletInfoAccess};
 	use frame_system::offchain::CreateAuthorizedTransaction;
+	use parity_scale_codec::Encode;
 	use sp_runtime::{
 		BuildStorage,
 		transaction_validity::{InvalidTransaction, TransactionValidity, TransactionValidityError},
 	};
+	use sp_runtime::{generic::Era, traits::TransactionExtension};
 
 	fn validate_general(call: RuntimeCall) -> TransactionValidity {
 		validate_general_after(|| (), call)
 	}
 
 	fn validate_general_after(setup: impl FnOnce(), call: RuntimeCall) -> TransactionValidity {
-		let ext = <Runtime as CreateAuthorizedTransaction<RuntimeCall>>::create_extension();
+		validate_general_with(canonical_ext(), setup, call)
+	}
+
+	fn canonical_ext() -> TxExtension {
+		<Runtime as CreateAuthorizedTransaction<RuntimeCall>>::create_extension()
+	}
+
+	fn validate_general_with(
+		ext: TxExtension,
+		setup: impl FnOnce(),
+		call: RuntimeCall,
+	) -> TransactionValidity {
 		let xt = UncheckedExtrinsic::new_transaction(call, ext);
 		#[allow(clippy::unwrap_in_result)]
 		let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
@@ -1340,5 +1354,41 @@ mod midnight_tx_extension {
 			validate_general_after(enter_safe_mode, send_mn_transaction()),
 			Err(TransactionValidityError::Invalid(InvalidTransaction::Call))
 		);
+	}
+
+	/// Nothing signs a General extrinsic's era or nonce, so only one value of each may be
+	/// valid, or a relayer could re-encode the transaction under another extrinsic hash.
+	#[test]
+	fn general_send_mn_transaction_needs_canonical_era_and_nonce() {
+		for (era, nonce) in [(Era::Immortal, 1), (Era::mortal(64, 0), 0)] {
+			let mut ext = canonical_ext();
+			ext.5 = CanonicalEraAndNonce::new(era, nonce);
+			assert_eq!(
+				validate_general_with(ext, || (), send_mn_transaction()),
+				Err(TransactionValidityError::Invalid(InvalidTransaction::Call)),
+				"{era:?}, nonce {nonce}"
+			);
+		}
+	}
+
+	/// Clients build extrinsics from the metadata and sign the encoded extension, so the
+	/// wrapper must be indistinguishable from the two extensions it holds.
+	#[test]
+	fn canonical_era_and_nonce_is_wire_compatible() {
+		let ids: Vec<_> = TxExtension::metadata().iter().map(|m| m.identifier).collect();
+		assert_eq!(ids[5..7], ["CheckMortality", "CheckNonce"]);
+
+		let era = Era::mortal(64, 0);
+		let flat = (
+			frame_system::CheckEra::<Runtime>::from(era),
+			frame_system::CheckNonce::<Runtime>::from(7),
+		);
+		let wrapped = CanonicalEraAndNonce::new(era, 7);
+		assert_eq!(wrapped.encode(), flat.encode());
+
+		sp_io::TestExternalities::default().execute_with(|| {
+			frame_system::BlockHash::<Runtime>::insert(0, sp_core::H256::repeat_byte(1));
+			assert_eq!(wrapped.implicit().encode(), flat.implicit().encode());
+		});
 	}
 }

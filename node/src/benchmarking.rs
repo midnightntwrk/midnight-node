@@ -19,7 +19,10 @@
 use crate::service::FullClient;
 
 use midnight_node_runtime as runtime;
-use runtime::{SystemCall, check_call_filter::CheckCallFilter};
+use runtime::{
+	SystemCall,
+	check_call_filter::{CanonicalEraAndNonce, CheckCallFilter},
+};
 use sc_cli::Result;
 use sc_client_api::BlockBackend;
 use sp_core::{Encode, Pair};
@@ -89,11 +92,10 @@ pub fn create_benchmark_extrinsic(
 		frame_system::CheckSpecVersion::<runtime::Runtime>::new(),
 		frame_system::CheckTxVersion::<runtime::Runtime>::new(),
 		frame_system::CheckGenesis::<runtime::Runtime>::new(),
-		frame_system::CheckEra::<runtime::Runtime>::from(sp_runtime::generic::Era::mortal(
-			period,
-			best_block.saturated_into(),
-		)),
-		frame_system::CheckNonce::<runtime::Runtime>::from(nonce),
+		CanonicalEraAndNonce::new(
+			sp_runtime::generic::Era::mortal(period, best_block.saturated_into()),
+			nonce,
+		),
 		frame_system::CheckWeight::<runtime::Runtime>::new(),
 		CheckCallFilter,
 		pallet_throttle::CheckThrottle::<runtime::Runtime>::new(),
