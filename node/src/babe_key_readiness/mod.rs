@@ -20,7 +20,7 @@
 //!
 //! - [`probe::BabeKeyProbe`] reads the BABE keys from the keystore, reads the
 //!   `babe` keys of the permissioned candidates registered on Cardano, and
-//!   returns the intersection.
+//!   returns the keys in both that sign a trial message.
 //! - [`reporter::run`] runs the probe on an interval and publishes
 //!   `midnight_babe_key_registered` (1 = a matching key is present, 0 = none).
 //!
