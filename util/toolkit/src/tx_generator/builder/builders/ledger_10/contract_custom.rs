@@ -146,7 +146,7 @@ impl<D: DB + Clone, C: BuilderContext<D>> BuildInput<D, C> for EncodedInputInfo<
 		Input::new_contract_owned(
 			rng,
 			&(&self.encoded_qualified_info).into(),
-			Some(self.encoded_qualified_info.mt_index),
+			self.encoded_qualified_info.mt_index,
 			Some(self.segment),
 			self.contract_address,
 			&self.chain_zswap_state.coin_coms,

@@ -20,7 +20,7 @@ const ERROR_MODULE_REGEXP = /module '(?<path>.*)'$/;
 
 /** Currently supported `compactc` versions (in full `<major>.<minor>.<patch>` form). Each maps to a sibling
  * `compact-<major>.<minor>.<patch>/` workspace pinning the matched `@midnight-ntwrk/compact-js` line. */
-export const SUPPORTED_COMPACTC_VERSIONS = ['0.29.0', '0.30.0', '0.31.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.37.0'] as const;
+export const SUPPORTED_COMPACTC_VERSIONS = ['0.29.0', '0.30.0', '0.31.0', '0.33.0', '0.34.0', '0.35.0', '0.36.0', '0.38.0'] as const;
 
 /**
  * Normalizes a raw `COMPACTC_VERSION` to the supported `<major>.<minor>.<patch>` form used to select a
@@ -104,8 +104,8 @@ const makeVariantResolver = (compactcVersion: string) => {
 
   // A variant may rename the specifiers contract code and configs import, declared as `toolkit.aliases`
   // in its `package.json`. The ledger 10 variant needs it: its compact-js is published under the
-  // `@midnightntwrk` scope, binds ledger 10 at `/v10/effect` rather than `/effect`, and reaches its
-  // compact-runtime line through an npm alias. Older variants declare none.
+  // `@midnightntwrk` scope, binds ledger 10 at `/v10/effect` rather than `/effect`, and its contracts
+  // import `@midnightntwrk/compact-runtime-v2`. Older variants declare none.
   const aliases: Record<string, string> = toolkitRequire(`${packageName}/package.json`).toolkit?.aliases ?? {};
 
   return { packageName, toolkitRequire, toolkitResolve, resolving, aliases };

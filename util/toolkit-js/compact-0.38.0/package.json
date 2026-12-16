@@ -1,5 +1,5 @@
 {
-  "name": "@midnight-ntwrk/node-toolkit-compact-0.37.0",
+  "name": "@midnight-ntwrk/node-toolkit-compact-0.38.0",
   "version": "0.1.0",
   "license": "Apache-2.0",
   "description": "Interface gateway between Rust `midnight-node-toolkit` and TS `@midnightntwrk` packages (ledger 10)",
@@ -22,7 +22,8 @@
       "@midnight-ntwrk/compact-js": "@midnightntwrk/compact-js/v10",
       "@midnight-ntwrk/compact-js/effect": "@midnightntwrk/compact-js/v10/effect",
       "@midnight-ntwrk/compact-js-command/effect": "@midnightntwrk/compact-js-command/effect",
-      "@midnight-ntwrk/compact-runtime": "compact-runtime-ledger10"
+      "@midnight-ntwrk/compact-runtime": "@midnightntwrk/compact-runtime-v2",
+      "@midnightntwrk/compact-runtime-v2": "@midnightntwrk/compact-runtime-v2"
     }
   },
   "dependencies": {
@@ -30,10 +31,10 @@
     "@effect/platform-node": "^0.108.1",
     "@effect/cli": "^0.77.0",
     "@midnight-ntwrk/platform-js": "^3.0.0",
-    "@midnightntwrk/compact-js": "file:./vendor/midnightntwrk-compact-js-4.1.0-ledger10.0.tgz",
-    "@midnightntwrk/compact-js-command": "file:./vendor/midnightntwrk-compact-js-command-4.1.0-ledger10.0.tgz",
-    "@midnightntwrk/compact-js-node": "file:./vendor/midnightntwrk-compact-js-node-4.1.0-ledger10.0.tgz",
-    "compact-runtime-ledger10": "file:./vendor/compact-runtime-0.22.0-ledger10.0.tgz",
-    "effect": "^3.21.4"
+    "@midnightntwrk/compact-js": "6.2.0-rc.0",
+    "@midnightntwrk/compact-js-command": "6.2.0-rc.0",
+    "@midnightntwrk/compact-js-node": "6.2.0-rc.0",
+    "@midnightntwrk/compact-runtime-v2": "0.23.0",
+    "effect": "^3.22.1"
   }
 }

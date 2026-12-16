@@ -243,7 +243,7 @@ compact-0.33.0/     → @midnight-ntwrk/compact-js* 2.5.5-rc.7 (public npm)
 compact-0.34.0/     → @midnight-ntwrk/compact-js* 2.5.5-rc.8 (compactc 0.34.0; public npm)
 compact-0.35.0/     → @midnight-ntwrk/compact-js* 3.0.0-rc.3 (compactc 0.35.0; public npm)
 compact-0.36.0/     → @midnight-ntwrk/compact-js* 3.0.0 (compactc 0.36.0; public npm)
-compact-0.37.0/     → @midnightntwrk/compact-js* 4.1.0-ledger10.0 (compactc 0.37.0; vendored tarballs)
+compact-0.38.0/     → @midnightntwrk/compact-js* 6.2.0-rc.0 (compactc 0.38.0-rc.1, ledger 10; public npm)
 ```
 
 The root package depends on every variant (`@midnight-ntwrk/node-toolkit-compact-<major>.<minor>.<patch>`). At
@@ -258,21 +258,19 @@ that expects a different `@midnight-ntwrk/compact-js` patch. `COMPACTC_VERSION` 
 build/tree-hash suffix (e.g. `0.31.0-6587676a9bb2`, the form stored in the root `COMPACTC_VERSION` file); only the
 leading `<major>.<minor>.<patch>` is matched.
 
-### The ledger 10 variant (`compact-0.37.0`)
+### The ledger 10 variant (`compact-0.38.0`)
 
-No published `compact-js` or `compact-runtime` targets ledger 10 yet, so this variant installs tarballs from
-`compact-0.37.0/vendor/`, built from the `compact-js` and `compact` submodules. It also declares two things in
-its `package.json` under `toolkit`, which the resolver reads:
+`compactc` 0.38 compiles for ledger 9 unless given `--feature-ledger-10`. The toolkit's contracts target ledger
+10, so the `compact-*` npm scripts pass that flag; set `COMPACTC_FLAGS` to override it (`scripts/test-all-compactc.sh`
+empties it for older compilers, which reject it).
 
-- `aliases`: specifier renames. Contract configs and compiled contracts import `@midnight-ntwrk/compact-js/effect`
-  and `@midnight-ntwrk/compact-runtime`; for this variant those resolve to `@midnightntwrk/compact-js/v10/effect`
-  and the 0.22 runtime line.
-- `ledgerEra`: `compact-js` 4 selects its ledger era per command and defaults to ledger 9. The variant's `run()`
+The variant also declares two things in its `package.json` under `toolkit`, which the resolver reads:
+
+- `aliases`: specifier renames. Contract configs import `@midnight-ntwrk/compact-js/effect` and
+  `@midnight-ntwrk/compact-runtime`; for this variant those resolve to `@midnightntwrk/compact-js/v10/effect` and
+  `@midnightntwrk/compact-runtime-v2`, the runtime that ledger 10 contracts import.
+- `ledgerEra`: `compact-js` selects its ledger era per command and defaults to ledger 9. The variant's `run()`
   adds `--ledger-era 10` unless the caller names one.
-
-To rebuild the tarballs: build `compact/runtime` (`npm run build && npm pack`, needs Chez Scheme), copy the result
-to `compact-js/compact-js/vendor/`, then in `compact-js` run `yarn install && yarn build && yarn package` and copy
-the three `dist/*.tgz` files here. Regenerate `package-lock.json` with the pinned npm afterwards.
 
 ### Adding support for a new `compactc` version
 
