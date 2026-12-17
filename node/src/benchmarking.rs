@@ -110,6 +110,7 @@ pub fn create_benchmark_extrinsic(
 			runtime::VERSION.spec_version,
 			runtime::VERSION.transaction_version,
 			genesis_hash,
+			(),
 			best_hash,
 			(),
 			(),
