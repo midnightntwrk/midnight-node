@@ -2125,8 +2125,8 @@ mod tests {
 
 		let many = deploy_tx_with_repeated_action(1 << 14);
 		assert!(many.len() < 10_000, "{} actions fit in {} bytes", 1 << 14, many.len());
-		// Uncapped, copying the actions before refusing takes ~0.6 s in a debug build;
-		// capped it takes milliseconds.
+		// Uncapped, copying every action before refusing took ~2 s in a debug build;
+		// capped, ~5 ms.
 		let start = std::time::Instant::now();
 		assert_eq!(
 			TestBridge::decode_transaction_inner(&many, DEFAULT_MAX_DECODED_ITEMS).unwrap_err(),
