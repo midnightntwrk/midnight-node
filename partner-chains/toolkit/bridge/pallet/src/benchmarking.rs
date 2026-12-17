@@ -2,7 +2,7 @@ use super::*;
 use frame_benchmarking::v2::*;
 use frame_support::{BoundedVec, assert_ok, traits::Get};
 use frame_system::RawOrigin;
-use sidechain_domain::{McBlockNumber, McTxHash};
+use sidechain_domain::{McBlockHash, McBlockNumber, McTxHash};
 use sp_core::{H256, crypto::UncheckedFrom};
 use sp_partner_chains_bridge::*;
 
@@ -34,7 +34,19 @@ where
 				mc_tx_hash,
 				recipient: TransferRecipient::Address { recipient }
 			},
-			BridgeTransferV1 { amount: 1000, mc_tx_hash, recipient: TransferRecipient::Reserve },
+			BridgeTransferV1 {
+				amount: 1000,
+				mc_tx_hash,
+				recipient: TransferRecipient::Reserve {
+					release: ReserveRelease {
+						cardano_block_hash: McBlockHash([0; 32]),
+						cardano_block_number: 0,
+						reserve_input: None,
+						state_before: None,
+						state_after: None,
+					},
+				},
+			},
 			BridgeTransferV1 { amount: 1000, mc_tx_hash, recipient: TransferRecipient::Invalid },
 		]
 		.into_iter()

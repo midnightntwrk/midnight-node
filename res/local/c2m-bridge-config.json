@@ -1,7 +1,12 @@
 {
   "subminimal_transfers_flush_threshold": 500000,
-  "initial_data_checkpoint": "baaf80dd775a8d1ddcafa25056d3ed53fbfc63a2df3539908c24f99a8038d4dd",
+  "initial_data_checkpoint": "b202370aff3fffc6f4913994102817fcfabbeeb4a3cc08379faf42c802f6829c",
   "approved_txs": [
-    "bad6dd5ca7756b6c74066f8db1acdcac6d6381c746ed887651da90e217af9603"
-  ]
+    "956cff7c9d0e01d29eca6db4c26f70e0fd18c1017419affedb135c502e165ae7"
+  ],
+  "reserve_release_schedule": {
+    "release_factor_n": 159817352,
+    "release_factor_d": 1000000000000000,
+    "release_interval_ms": 60000
+  }
 }

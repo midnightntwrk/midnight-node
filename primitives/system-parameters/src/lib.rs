@@ -59,6 +59,18 @@ pub struct SystemParametersConfig {
 	pub terms_and_conditions: TermsAndConditionsConfig,
 	/// D-Parameter configuration
 	pub d_parameter: DParameterConfig,
+	/// `ada_weight` at genesis; the pallet's activation value when absent. Read only by
+	/// runtimes built with the `decentralization` feature.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub ada_weight: Option<WeightConfig>,
+}
+
+/// A stake weight, `numerator / denominator`, the denominator above 0.
+#[cfg(feature = "std")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeightConfig {
+	pub numerator: u64,
+	pub denominator: u64,
 }
 
 #[cfg(feature = "std")]

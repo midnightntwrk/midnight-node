@@ -16,6 +16,8 @@ use super::{
 	RuntimeCall, RuntimeOrigin, SessionCommitteeManagement, TechnicalCommitteeCollectiveInstance,
 	Timestamp,
 };
+#[cfg(feature = "decentralization")]
+use super::{CandidateRegistrations, NightStaking, Snapshot};
 use frame_support::{
 	pallet_prelude::TransactionSource,
 	traits::{Contains, PalletInfoAccess},
@@ -69,8 +71,26 @@ impl Contains<RuntimeCall> for InherentCalls {
 				| RuntimeCall::FederatedAuthorityObservation(
 					pallet_federated_authority_observation::Call::reset_members { .. }
 				)
-		)
+		) || is_decentralization_inherent(call)
 	}
+}
+
+/// The inherents of the `decentralization` pallets, which a runtime without
+/// them does not have.
+fn is_decentralization_inherent(call: &RuntimeCall) -> bool {
+	#[cfg(feature = "decentralization")]
+	return matches!(
+		call,
+		RuntimeCall::CandidateRegistrations(
+			pallet_candidate_registrations::Call::apply_registrations { .. }
+		) | RuntimeCall::NightStaking(pallet_night_staking::Call::apply_lock_events { .. })
+			| RuntimeCall::Snapshot(pallet_snapshot::Call::apply_snapshot { .. })
+	);
+	#[cfg(not(feature = "decentralization"))]
+	return {
+		let _ = call;
+		false
+	};
 }
 
 /// The same calls by name, for `TxPause::WhitelistedCalls`. Must match the `matches!` above.
@@ -82,6 +102,12 @@ impl Contains<RuntimeCallNameOf<Runtime>> for InherentCalls {
 			(CNightObservation::name(), "process_tokens"),
 			(Bridge::name(), "handle_transfers"),
 			(FederatedAuthorityObservation::name(), "reset_members"),
+			#[cfg(feature = "decentralization")]
+			(CandidateRegistrations::name(), "apply_registrations"),
+			#[cfg(feature = "decentralization")]
+			(NightStaking::name(), "apply_lock_events"),
+			#[cfg(feature = "decentralization")]
+			(Snapshot::name(), "apply_snapshot"),
 		]
 		.iter()
 		.any(|(p, c)| p.as_bytes() == pallet.as_slice() && c.as_bytes() == call.as_slice())

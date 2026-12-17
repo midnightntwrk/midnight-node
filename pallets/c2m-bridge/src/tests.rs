@@ -17,7 +17,7 @@ use frame_support::{assert_noop, assert_ok, traits::ConstU32};
 use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
 use midnight_primitives::BridgeRecipient;
 use pallet_partner_chains_bridge::{TransferHandler, TransferHandlerError};
-use sidechain_domain::McTxHash;
+use sidechain_domain::{McBlockHash, McTxHash, UtxoId};
 use sp_partner_chains_bridge::*;
 use sp_runtime::{BoundedVec, BuildStorage, DispatchError};
 
@@ -38,11 +38,29 @@ fn addressed_transfer() -> BridgeTransferV1<BridgeRecipient> {
 	}
 }
 
+fn reserve_state(curve_remaining_star: u128, next_interval_start_ms: u64) -> ReserveRewardState {
+	ReserveRewardState {
+		curve_remaining_star,
+		cumulative_released_star: 1_000 - curve_remaining_star,
+		next_interval_start_ms,
+		paused: false,
+	}
+}
+
+/// A release with the Reserve state before and after it.
 fn reserve_transfer() -> BridgeTransferV1<BridgeRecipient> {
 	BridgeTransferV1 {
 		amount: 200,
 		mc_tx_hash: McTxHash([2; 32]),
-		recipient: TransferRecipient::Reserve,
+		recipient: TransferRecipient::Reserve {
+			release: ReserveRelease {
+				cardano_block_hash: McBlockHash([7; 32]),
+				cardano_block_number: 70,
+				reserve_input: Some(UtxoId::new([6; 32], 0)),
+				state_before: Some(reserve_state(1_000, 21_600_000)),
+				state_after: Some(reserve_state(800, 43_200_000)),
+			},
+		},
 	}
 }
 
@@ -69,7 +87,26 @@ fn subminimal_reserve_transfer() -> BridgeTransferV1<BridgeRecipient> {
 	BridgeTransferV1 {
 		amount: 90,
 		mc_tx_hash: McTxHash([5; 32]),
-		recipient: TransferRecipient::Reserve,
+		recipient: TransferRecipient::Reserve {
+			release: ReserveRelease {
+				cardano_block_hash: McBlockHash([8; 32]),
+				cardano_block_number: 80,
+				reserve_input: Some(UtxoId::new([5; 32], 0)),
+				// A first release of a fifth of 450 left.
+				state_before: Some(ReserveRewardState {
+					curve_remaining_star: 450,
+					cumulative_released_star: 0,
+					next_interval_start_ms: 21_600_000,
+					paused: false,
+				}),
+				state_after: Some(ReserveRewardState {
+					curve_remaining_star: 360,
+					cumulative_released_star: 90,
+					next_interval_start_ms: 43_200_000,
+					paused: false,
+				}),
+			},
+		},
 	}
 }
 
@@ -658,4 +695,369 @@ fn genesis_config_approved_txs_are_hex_encoded() {
 	)
 	.expect("hex string array must deserialize");
 	assert_eq!(config.approved_txs, vec![McTxHash([1; 32])]);
+}
+
+#[cfg(feature = "decentralization")]
+mod reserve_releases {
+	use super::*;
+	use crate::{
+		LastReleaseState, ReserveReleaseObservationV1, SettlementExceedsReleased,
+		UnmirroredRelease, VersionedReserveReleaseObservation,
+	};
+	use pallet_rewards::HaltReason;
+	use parity_scale_codec::{Decode, Encode};
+
+	/// A release by Cardano transaction `[byte; 32]` of `amount` between two Reserve states.
+	fn release(
+		byte: u8,
+		amount: u64,
+		before: Option<ReserveRewardState>,
+		after: Option<ReserveRewardState>,
+	) -> BridgeTransferV1<BridgeRecipient> {
+		BridgeTransferV1 {
+			amount,
+			mc_tx_hash: McTxHash([byte; 32]),
+			recipient: TransferRecipient::Reserve {
+				release: ReserveRelease {
+					cardano_block_hash: McBlockHash([byte; 32]),
+					cardano_block_number: u32::from(byte),
+					reserve_input: Some(UtxoId::new([byte; 32], 0)),
+					state_before: before,
+					state_after: after,
+				},
+			},
+		}
+	}
+
+	/// The release after [`reserve_transfer`]: a fifth of 800, from 800 left to 640.
+	fn second_release() -> BridgeTransferV1<BridgeRecipient> {
+		release(10, 160, Some(reserve_state(800, 43_200_000)), Some(reserve_state(640, 64_800_000)))
+	}
+
+	fn distributions() -> u32 {
+		u32::from(mock::mock_pallet::TransfersCount::<Test>::get())
+	}
+
+	#[test]
+	fn each_release_is_recorded_with_the_running_total() {
+		new_test_ext().execute_with(|| {
+			assert_ok!(C2MBridge::handle_incoming_transfer(reserve_transfer()));
+			frame_system::Pallet::<Test>::set_block_number(2);
+			assert_ok!(C2MBridge::handle_incoming_transfer(second_release()));
+
+			assert_eq!(
+				C2MBridge::reserve_releases(0, 10),
+				vec![
+					VersionedReserveReleaseObservation::V1(ReserveReleaseObservationV1 {
+						cardano_transaction_id: McTxHash([2; 32]),
+						interval_start_ms: 21_600_000,
+						release_delta_star: 200,
+						cumulative_released_star: 200,
+						curve_remaining_star: 800,
+						cardano_block_hash: McBlockHash([7; 32]),
+						cardano_block_number: 70,
+						observed_at_midnight_block: 1,
+					}),
+					VersionedReserveReleaseObservation::V1(ReserveReleaseObservationV1 {
+						cardano_transaction_id: McTxHash([10; 32]),
+						interval_start_ms: 43_200_000,
+						release_delta_star: 160,
+						cumulative_released_star: 360,
+						curve_remaining_star: 640,
+						cardano_block_hash: McBlockHash([10; 32]),
+						cardano_block_number: 10,
+						observed_at_midnight_block: 2,
+					}),
+				]
+			);
+			assert_eq!(C2MBridge::reserve_releases(1, 10).len(), 1);
+			assert_eq!(C2MBridge::reserve_releases(0, 1).len(), 1);
+			assert_eq!(C2MBridge::unassigned_released(), 360);
+			assert_eq!(LastReleaseState::<Test>::get(), Some(reserve_state(640, 64_800_000)));
+			assert!(halts().is_empty());
+		});
+	}
+
+	/// Asserts that `transfer` is accepted, not mirrored, queued and halts for `fault`.
+	fn not_mirrored(transfer: BridgeTransferV1<BridgeRecipient>, fault: HaltReason) {
+		let (mc_tx_hash, amount) = (transfer.mc_tx_hash, transfer.amount);
+		let released = C2MBridge::unassigned_released();
+		let applied = distributions();
+		assert_ok!(C2MBridge::handle_incoming_transfer(transfer));
+		assert_eq!(distributions(), applied, "no DistributeReserve");
+		assert_eq!(C2MBridge::unassigned_released(), released);
+		assert_eq!(halts().last(), Some(&(fault, Some(mc_tx_hash))));
+		let queued = C2MBridge::unmirrored_releases();
+		assert_eq!(
+			queued.last().map(|u| (u.cardano_transaction_id, u.amount, u.fault)),
+			Some((mc_tx_hash, amount, fault))
+		);
+	}
+
+	#[test]
+	fn a_release_without_states_is_not_mirrored() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(release(3, 90, None, None), HaltReason::ReleaseWithoutState);
+		});
+	}
+
+	#[test]
+	fn a_paused_release_is_not_mirrored() {
+		new_test_ext().execute_with(|| {
+			let mut before = reserve_state(1_000, 21_600_000);
+			before.paused = true;
+			not_mirrored(
+				release(3, 200, Some(before), Some(reserve_state(800, 43_200_000))),
+				HaltReason::ReleaseWhilePaused,
+			);
+		});
+	}
+
+	#[test]
+	fn a_repeated_or_skipping_release_is_not_mirrored() {
+		new_test_ext().execute_with(|| {
+			assert_ok!(C2MBridge::handle_incoming_transfer(reserve_transfer()));
+			// The same release again, as after a Cardano rollback replayed it.
+			not_mirrored(reserve_transfer(), HaltReason::ReleaseNotContinuous);
+		});
+		new_test_ext().execute_with(|| {
+			// A first release that does not start where Midnight's `L` stands.
+			not_mirrored(second_release(), HaltReason::ReleaseNotContinuous);
+		});
+	}
+
+	#[test]
+	fn a_release_of_another_amount_than_its_states_say_is_not_mirrored() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(
+				release(
+					3,
+					300,
+					Some(reserve_state(1_000, 21_600_000)),
+					Some(reserve_state(800, 43_200_000)),
+				),
+				HaltReason::ReleaseAmountMismatch,
+			);
+		});
+		new_test_ext().execute_with(|| {
+			// The interval does not move on.
+			not_mirrored(
+				release(
+					3,
+					200,
+					Some(reserve_state(1_000, 21_600_000)),
+					Some(reserve_state(800, 21_600_000)),
+				),
+				HaltReason::ReleaseAmountMismatch,
+			);
+		});
+	}
+
+	#[test]
+	fn a_release_off_the_schedule_is_not_mirrored() {
+		new_test_ext().execute_with(|| {
+			// Consistent states, but 150 where a fifth of 1,000 is 200.
+			not_mirrored(
+				release(
+					3,
+					150,
+					Some(reserve_state(1_000, 21_600_000)),
+					Some(reserve_state(850, 43_200_000)),
+				),
+				HaltReason::ReleaseNotScheduled,
+			);
+		});
+		new_test_ext().execute_with(|| {
+			// The right amount, but the next interval two intervals on.
+			not_mirrored(
+				release(
+					3,
+					200,
+					Some(reserve_state(1_000, 21_600_000)),
+					Some(reserve_state(800, 64_800_000)),
+				),
+				HaltReason::ReleaseNotScheduled,
+			);
+		});
+	}
+
+	#[test]
+	fn the_schedule_draws_the_ceiling_and_never_more_than_is_left() {
+		let default = crate::DEFAULT_RELEASE_SCHEDULE;
+		// The first release of the mainnet Reserve.
+		assert_eq!(default.release_delta(6_000_000_000_873_988), Some(345_205_479_507));
+		assert_eq!(default.release_delta(1), Some(1), "the last STAR is released whole");
+		assert_eq!(default.release_delta(0), Some(0));
+		let all = crate::ReleaseSchedule { release_factor_n: 3, release_factor_d: 2, ..default };
+		assert_eq!(all.release_delta(10), Some(10), "never more than is left");
+		let broken = crate::ReleaseSchedule { release_factor_d: 0, ..default };
+		assert_eq!(broken.release_delta(10), None);
+	}
+
+	#[test]
+	fn genesis_sets_a_schedule_and_without_one_the_default_holds() {
+		let mut t = frame_system::GenesisConfig::<Test>::default().build_storage().unwrap();
+		let local = crate::ReleaseSchedule {
+			release_factor_n: 159_817_352,
+			release_factor_d: 1_000_000_000_000_000,
+			release_interval_ms: 60_000,
+		};
+		crate::GenesisConfig::<Test> {
+			reserve_release_schedule: Some(local),
+			..Default::default()
+		}
+		.assimilate_storage(&mut t)
+		.unwrap();
+		sp_io::TestExternalities::from(t).execute_with(|| {
+			assert_eq!(C2MBridge::release_schedule(), local);
+		});
+		sp_io::TestExternalities::from(
+			frame_system::GenesisConfig::<Test>::default().build_storage().unwrap(),
+		)
+		.execute_with(|| {
+			assert_eq!(C2MBridge::release_schedule(), crate::DEFAULT_RELEASE_SCHEDULE);
+		});
+	}
+
+	#[test]
+	fn every_release_after_one_not_mirrored_waits_too() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(release(3, 90, None, None), HaltReason::ReleaseWithoutState);
+			// A valid first release, which would otherwise be mirrored.
+			not_mirrored(reserve_transfer(), HaltReason::ReleaseAfterUnmirrored);
+			assert_eq!(C2MBridge::unmirrored_releases().len(), 2);
+		});
+	}
+
+	#[test]
+	fn governance_mirrors_or_drops_the_oldest_and_the_next_continues_from_it() {
+		new_test_ext().execute_with(|| {
+			assert_noop!(
+				C2MBridge::mirror_unmirrored_release(RuntimeOrigin::root()),
+				Error::<Test>::NoUnmirroredRelease
+			);
+			// A stateless release, then the first real one, wait.
+			not_mirrored(release(3, 50, None, None), HaltReason::ReleaseWithoutState);
+			not_mirrored(reserve_transfer(), HaltReason::ReleaseAfterUnmirrored);
+			assert_noop!(
+				C2MBridge::drop_unmirrored_release(RuntimeOrigin::signed(1)),
+				sp_runtime::DispatchError::BadOrigin
+			);
+
+			// The reconciliation drops the first: its NIGHT is never mirrored.
+			assert_ok!(C2MBridge::drop_unmirrored_release(RuntimeOrigin::root()));
+			assert_eq!(C2MBridge::unassigned_released(), 0);
+			// And mirrors the second.
+			let applied = distributions();
+			assert_ok!(C2MBridge::mirror_unmirrored_release(RuntimeOrigin::root()));
+			assert_eq!(distributions(), applied + 1);
+			assert_eq!(C2MBridge::unassigned_released(), 200);
+			assert!(C2MBridge::unmirrored_releases().is_empty());
+			assert_eq!(C2MBridge::reserve_releases(0, 10).len(), 1);
+
+			// The next release continues the mirrored one, and is mirrored as usual.
+			let halted = halts().len();
+			assert_ok!(C2MBridge::handle_incoming_transfer(second_release()));
+			assert_eq!(C2MBridge::unassigned_released(), 360);
+			assert_eq!(halts().len(), halted);
+		});
+	}
+
+	#[test]
+	fn the_record_has_the_mips_fields_in_order_behind_version_tag_1() {
+		new_test_ext().execute_with(|| {
+			assert_ok!(C2MBridge::handle_incoming_transfer(reserve_transfer()));
+			let record = C2MBridge::reserve_releases(0, 1).remove(0);
+			let mut expected = vec![1u8];
+			expected.extend([2u8; 32]);
+			expected.extend(21_600_000u64.to_le_bytes());
+			expected.extend(200u128.to_le_bytes());
+			expected.extend(200u128.to_le_bytes());
+			expected.extend(800u128.to_le_bytes());
+			expected.extend([7u8; 32]);
+			expected.extend(70u64.to_le_bytes());
+			expected.extend(1u64.to_le_bytes());
+			assert_eq!(record.encode(), expected);
+
+			let mut unknown = expected.clone();
+			unknown[0] = 2;
+			assert!(VersionedReserveReleaseObservation::decode(&mut &unknown[..]).is_err());
+		});
+	}
+
+	#[test]
+	fn the_record_takes_the_cumulative_release_from_the_reserve_state() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(release(3, 50, None, None), HaltReason::ReleaseWithoutState);
+			not_mirrored(reserve_transfer(), HaltReason::ReleaseAfterUnmirrored);
+			not_mirrored(second_release(), HaltReason::ReleaseAfterUnmirrored);
+			assert_ok!(C2MBridge::drop_unmirrored_release(RuntimeOrigin::root()));
+			assert_ok!(C2MBridge::drop_unmirrored_release(RuntimeOrigin::root()));
+			assert_ok!(C2MBridge::mirror_unmirrored_release(RuntimeOrigin::root()));
+
+			// Midnight mirrored 160 of the Reserve's 360.
+			assert_eq!(C2MBridge::unassigned_released(), 160);
+			let VersionedReserveReleaseObservation::V1(record) =
+				C2MBridge::reserve_releases(0, 1).remove(0);
+			assert_eq!(record.cumulative_released_star, 360);
+			assert_eq!(record.curve_remaining_star, 640);
+		});
+	}
+
+	#[test]
+	fn a_release_without_states_can_only_be_dropped() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(release(3, 50, None, None), HaltReason::ReleaseWithoutState);
+			assert_noop!(
+				C2MBridge::mirror_unmirrored_release(RuntimeOrigin::root()),
+				Error::<Test>::ReleaseWithoutState
+			);
+			assert_ok!(C2MBridge::drop_unmirrored_release(RuntimeOrigin::root()));
+		});
+	}
+
+	#[test]
+	fn a_queued_release_keeps_what_it_needs_to_be_mirrored_later() {
+		new_test_ext().execute_with(|| {
+			frame_system::Pallet::<Test>::set_block_number(4);
+			assert_ok!(C2MBridge::handle_incoming_transfer(release(3, 50, None, None)));
+			let queued: Vec<UnmirroredRelease> = C2MBridge::unmirrored_releases();
+			assert_eq!(queued[0].observed_at_midnight_block, 4);
+			assert_eq!(queued[0].release.cardano_block_number, 3);
+		});
+	}
+
+	#[test]
+	fn a_release_the_ledger_did_not_apply_is_not_recorded() {
+		new_test_ext().execute_with(|| {
+			set_executor_fails(true);
+			assert_eq!(
+				C2MBridge::handle_incoming_transfer(reserve_transfer()),
+				Err(TransferHandlerError::Retriable)
+			);
+			assert!(C2MBridge::reserve_releases(0, 10).is_empty());
+			assert_eq!(C2MBridge::unassigned_released(), 0);
+		});
+	}
+
+	#[test]
+	fn other_transfers_release_nothing() {
+		new_test_ext().execute_with(|| {
+			approve(McTxHash([1; 32]));
+			assert_ok!(C2MBridge::handle_incoming_transfer(addressed_transfer()));
+			assert_ok!(C2MBridge::handle_incoming_transfer(invalid_transfer()));
+			assert_eq!(C2MBridge::unassigned_released(), 0);
+		});
+	}
+
+	#[test]
+	fn settlement_never_exceeds_what_is_released() {
+		new_test_ext().execute_with(|| {
+			assert_ok!(C2MBridge::handle_incoming_transfer(reserve_transfer()));
+			assert_eq!(C2MBridge::note_settled(150), Ok(()));
+			assert_eq!(C2MBridge::unassigned_released(), 50);
+			assert_eq!(C2MBridge::note_settled(51), Err(SettlementExceedsReleased));
+			assert_eq!(C2MBridge::unassigned_released(), 50);
+		});
+	}
 }

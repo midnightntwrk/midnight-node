@@ -9,11 +9,11 @@ use hex_literal::hex;
 use sidechain_domain::byte_string::ByteString;
 use sidechain_domain::mainchain_epoch::{Duration, MainchainEpochConfig, Timestamp};
 use sidechain_domain::{
-	AssetName, MainchainAddress, McBlockHash, McBlockNumber, McTxHash, PolicyId,
+	AssetName, MainchainAddress, McBlockHash, McBlockNumber, McTxHash, PolicyId, UtxoId, UtxoIndex,
 };
 use sp_partner_chains_bridge::{
-	BridgeDataCheckpoint, BridgeTransferV1, MainChainScripts, TokenBridgeDataSource,
-	TransferRecipient,
+	BridgeDataCheckpoint, BridgeTransferV1, MainChainScripts, ReserveRelease, ReserveRewardState,
+	TokenBridgeDataSource, TransferRecipient,
 };
 use sqlx::PgPool;
 use std::str::FromStr;
@@ -60,11 +60,62 @@ fn init_ics_tx_hash() -> McTxHash {
 	McTxHash(hex!("c000000000000000000000000000000000000000000000000000000000000001"))
 }
 
+/// A reserve transfer of a transaction without a Reserve state UTXO, as before `reserve_logic_v2`
+fn reserve_without_state(
+	block_hash: McBlockHash,
+	block_number: u32,
+) -> TransferRecipient<ByteString> {
+	TransferRecipient::Reserve {
+		release: ReserveRelease {
+			cardano_block_hash: block_hash,
+			cardano_block_number: block_number,
+			reserve_input: None,
+			state_before: None,
+			state_after: None,
+		},
+	}
+}
+
+fn reserve_v2_init_tx() -> McTxHash {
+	McTxHash(hex!("c00000000000000000000000000000000000000000000000000000000000000a"))
+}
+
+fn reserve_release_tx() -> McTxHash {
+	McTxHash(hex!("c00000000000000000000000000000000000000000000000000000000000000b"))
+}
+
+/// The `reserve_logic_v2` Release in block 9
+fn reserve_release() -> BridgeTransferV1<ByteString> {
+	BridgeTransferV1 {
+		amount: 40,
+		mc_tx_hash: reserve_release_tx(),
+		recipient: TransferRecipient::Reserve {
+			release: ReserveRelease {
+				cardano_block_hash: block_9_hash(),
+				cardano_block_number: 9,
+				reserve_input: Some(UtxoId { tx_hash: reserve_v2_init_tx(), index: UtxoIndex(0) }),
+				state_before: Some(ReserveRewardState {
+					curve_remaining_star: 1000,
+					cumulative_released_star: 0,
+					next_interval_start_ms: 21_600_000,
+					paused: false,
+				}),
+				state_after: Some(ReserveRewardState {
+					curve_remaining_star: 960,
+					cumulative_released_star: 40,
+					next_interval_start_ms: 43_200_000,
+					paused: false,
+				}),
+			},
+		},
+	}
+}
+
 fn reserve_transfer() -> BridgeTransferV1<ByteString> {
 	BridgeTransferV1 {
 		amount: 100,
 		mc_tx_hash: reserve_transfer_tx(),
-		recipient: TransferRecipient::Reserve,
+		recipient: reserve_without_state(block_2_hash(), 2),
 	}
 }
 
@@ -118,7 +169,7 @@ fn complex_transfer() -> BridgeTransferV1<ByteString> {
 	BridgeTransferV1 {
 		amount: 50,
 		mc_tx_hash: complex_transfer_tx(),
-		recipient: TransferRecipient::Reserve,
+		recipient: reserve_without_state(block_5_hash(), 5),
 	}
 }
 
@@ -126,7 +177,7 @@ fn reserve_and_user_tx_reserve_transfer() -> BridgeTransferV1<ByteString> {
 	BridgeTransferV1 {
 		amount: 100,
 		mc_tx_hash: reserve_and_user_transfer_tx(),
-		recipient: TransferRecipient::Reserve,
+		recipient: reserve_without_state(block_5_hash(), 5),
 	}
 }
 
@@ -262,6 +313,18 @@ fn create_cached_source(pool: PgPool) -> CachedTokenBridgeDataSourceImpl {
 }
 
 with_migration_versions_and_caching! {
+	async fn reads_the_reserve_state_a_release_spent_and_produced(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+		let data_checkpoint = BridgeDataCheckpoint::Tx(deep_metadata_tx());
+
+		let (transfers, new_checkpoint) = data_source
+			.get_transfers(main_chain_scripts(), data_checkpoint, 5, block_9_hash())
+			.await
+			.unwrap();
+
+		assert_eq!(transfers, vec![reserve_release()]);
+		assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(9)))
+	}
+
 	async fn gets_transfers_from_init_to_block_2(data_source: &dyn TokenBridgeDataSource<ByteString>) {
 		let data_checkpoint = BridgeDataCheckpoint::Tx(init_ics_tx_hash());
 		let current_mc_block = block_2_hash();
@@ -480,7 +543,7 @@ with_migration_versions_and_caching! {
 			.await
 			.unwrap();
 
-		assert_eq!(transfers, vec![deep_metadata_transfer()]);
+		assert_eq!(transfers, vec![deep_metadata_transfer(), reserve_release()]);
 
 		// The undecodable transfer does not block the checkpoint from advancing past it.
 		assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(9)))
@@ -665,4 +728,49 @@ async fn cache_serves_a_requested_block_above_the_stable_tip() {
 
 	assert!(!transfers.is_empty());
 	assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(5)))
+}
+
+mod reserve_reward_state_datum {
+	use super::super::reserve_reward_state;
+	use hex_literal::hex;
+
+	#[test]
+	fn reads_aikens_encoding_with_indefinite_field_lists() {
+		// Constr 0 [1000, 0, 21600000, False], as reserve_logic_v2 writes it.
+		let state = reserve_reward_state(&hex!("d8799f1903e8001a01499700d87980ff")).unwrap();
+		assert_eq!(state.curve_remaining_star, 1000);
+		assert_eq!(state.cumulative_released_star, 0);
+		assert_eq!(state.next_interval_start_ms, 21_600_000);
+		assert!(!state.paused);
+	}
+
+	#[test]
+	fn reads_definite_field_lists_and_paused() {
+		// Constr 0 [960, 40, 43200000, True], all lists definite.
+		let state = reserve_reward_state(&hex!("d879841903c018281a02932e00d87a80")).unwrap();
+		assert_eq!(state.cumulative_released_star, 40);
+		assert!(state.paused);
+	}
+
+	#[test]
+	fn reads_the_general_constructor_form() {
+		// 102([0, [1, 2, 3, Constr 0 []]])
+		let state =
+			reserve_reward_state(&hex!("d866820084010203d87980")).unwrap_or_else(|e| panic!("{e}"));
+		assert_eq!(state.next_interval_start_ms, 3);
+	}
+
+	#[test]
+	fn refuses_anything_else() {
+		for (what, bytes) in [
+			("another constructor", &hex!("d87a9f1903e8001a01499700d87980ff")[..]),
+			("three fields", &hex!("d879831903e8001a01499700")[..]),
+			("five fields, indefinite", &hex!("d8799f1903e8001a01499700d8798000ff")[..]),
+			("paused not a Bool", &hex!("d8799f1903e8001a01499700d87b80ff")[..]),
+			("a Bool with fields", &hex!("d8799f1903e8001a01499700d8798100ff")[..]),
+			("not CBOR Plutus data", &hex!("01")[..]),
+		] {
+			assert!(reserve_reward_state(bytes).is_err(), "{what} was read");
+		}
+	}
 }

@@ -36,7 +36,11 @@ PLUTUS_INFO="/runtime-values/plutus-local.json"
 CNIGHT_MINTING_POLICY_ID=$(jq -r '.validators[] | select(.title == "test_cnight_no_audit.tcnight_mint_infinite.else") | .hash' "$PLUTUS_INFO")
 ICS_FOREVER_ADDRESS=$(jq -r '.[] | select(.name == "ICS Forever") | .address' $CONTRACT_INFO)
 RESERVE_FOREVER_ADDRESS=$(jq -r '.[] | select(.name == "Reserve Forever") | .address' $CONTRACT_INFO)
-REGISTERED_CANDIDATES_ADDRESS=$(jq -r '.[] | select(.name == "Registered Candidate") | .address' $CONTRACT_INFO)
+# midnight-reserve-contracts has no Partner Chains committee candidate validator:
+# permissionless candidates register in the NIGHT registration set, which the chain spec
+# reads from night_registrations_addresses.json. This field still has to hold an address:
+# the enterprise script address of an all-zero script hash, with a valid checksum.
+REGISTERED_CANDIDATES_ADDRESS="addr_test1wqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqydhgrt"
 PERMISSIONED_CANDIDATES_POLICY_ID=$(jq -r '.[] | select(.name == "Federated Ops Forever") | .scriptHash' $CONTRACT_INFO)
 
 phase "Patching configs"
@@ -93,6 +97,23 @@ patch_json /res/local/registered-candidates-addresses.json \
    '.committee_candidates_address = $committee_addr'
 echo "Patched registered-candidates-addresses.json:"
 cat /res/local/registered-candidates-addresses.json
+
+
+section "night_registrations_addresses.json"
+# The chain spec derives the Registration Token's policy from the registration
+# validator address, so this is all the node needs to observe registrations; the
+# delegation locks' script is observed the same way.
+NIGHT_REGISTRATION_ADDRESS=$(cat /runtime-values/night-registration-address)
+NIGHT_STAKING_ADDRESS=$(cat /runtime-values/night-staking-address)
+echo "Patching night_registrations_addresses.json with:"
+echo "  validator_address: $NIGHT_REGISTRATION_ADDRESS"
+echo "  staking_validator_address: $NIGHT_STAKING_ADDRESS"
+patch_json /res/local/night_registrations_addresses.json \
+   --arg validator_addr "$NIGHT_REGISTRATION_ADDRESS" \
+   --arg staking_addr "$NIGHT_STAKING_ADDRESS" \
+   '.validator_address = $validator_addr | .staking_validator_address = $staking_addr'
+echo "Patched night_registrations_addresses.json:"
+cat /res/local/night_registrations_addresses.json
 
 
 section "cnight-config.json"

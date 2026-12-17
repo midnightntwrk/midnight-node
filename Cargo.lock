@@ -8557,22 +8557,27 @@ dependencies = [
  "midnight-node-runtime",
  "midnight-primitives",
  "midnight-primitives-beefy",
+ "midnight-primitives-candidate-registrations",
  "midnight-primitives-cnight-observation",
  "midnight-primitives-consensus-engine",
  "midnight-primitives-federated-authority-observation",
  "midnight-primitives-ics-observation",
  "midnight-primitives-ledger",
  "midnight-primitives-mainchain-follower",
+ "midnight-primitives-night-staking",
  "midnight-primitives-reserve-observation",
  "midnight-primitives-session-info",
+ "midnight-primitives-snapshot",
  "midnight-primitives-system-parameters",
  "midnight-storage-core",
  "mmr-gadget",
  "mmr-rpc",
+ "pallet-candidate-registrations",
  "pallet-cnight-observation",
  "pallet-cnight-observation-mock",
  "pallet-midnight",
  "pallet-midnight-rpc",
+ "pallet-night-staking",
  "pallet-session-validator-management-rpc",
  "pallet-sidechain-rpc",
  "pallet-staking",
@@ -8851,15 +8856,19 @@ dependencies = [
  "midnight-node-ledger",
  "midnight-primitives",
  "midnight-primitives-beefy",
+ "midnight-primitives-candidate-registrations",
  "midnight-primitives-cnight-observation",
  "midnight-primitives-consensus-engine",
  "midnight-primitives-federated-authority-observation",
+ "midnight-primitives-night-staking",
  "midnight-primitives-session-info",
+ "midnight-primitives-snapshot",
  "pallet-aura",
  "pallet-babe",
  "pallet-beefy",
  "pallet-beefy-mmr",
  "pallet-c2m-bridge",
+ "pallet-candidate-registrations",
  "pallet-cnight-observation",
  "pallet-collective",
  "pallet-consensus-engine",
@@ -8871,20 +8880,22 @@ dependencies = [
  "pallet-midnight-system",
  "pallet-migrations",
  "pallet-mmr",
+ "pallet-night-staking",
  "pallet-partner-chains-bridge",
  "pallet-preimage",
+ "pallet-rewards",
  "pallet-safe-mode",
  "pallet-scheduler",
  "pallet-session",
  "pallet-session-validator-management",
  "pallet-sidechain",
+ "pallet-snapshot",
  "pallet-system-parameters",
  "pallet-throttle",
  "pallet-timestamp",
  "pallet-tx-pause",
  "pallet-version",
  "parity-scale-codec",
- "plutus",
  "runtime-common",
  "scale-info",
  "serde",
@@ -9196,6 +9207,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "midnight-primitives-candidate-registrations"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "hex-literal 1.1.0",
+ "parity-scale-codec",
+ "scale-info",
+ "serde",
+ "sidechain-domain",
+ "sp-api",
+ "sp-core",
+ "sp-inherents",
+ "sp-runtime",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "midnight-primitives-cnight-observation"
 version = "0.1.0"
 dependencies = [
@@ -9265,12 +9293,18 @@ dependencies = [
  "cardano-serialization-lib",
  "db-sync-sqlx",
  "figment",
+ "itertools 0.14.0",
  "log",
  "lru 0.18.2",
+ "midnight-primitives-candidate-registrations",
  "midnight-primitives-cnight-observation",
  "midnight-primitives-federated-authority-observation",
+ "midnight-primitives-night-staking",
+ "midnight-primitives-snapshot",
+ "minicbor 2.2.1",
  "parity-scale-codec",
  "partner-chains-plutus-data",
+ "rand 0.10.4",
  "serde",
  "sidechain-domain",
  "sp-api",
@@ -9281,8 +9315,22 @@ dependencies = [
  "sp-runtime",
  "sqlx",
  "substrate-prometheus-endpoint",
+ "testcontainers",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "midnight-primitives-night-staking"
+version = "0.1.0"
+dependencies = [
+ "midnight-primitives-candidate-registrations",
+ "parity-scale-codec",
+ "scale-info",
+ "sidechain-domain",
+ "sp-api",
+ "sp-inherents",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -9299,6 +9347,19 @@ name = "midnight-primitives-session-info"
 version = "0.1.0"
 dependencies = [
  "sp-api",
+]
+
+[[package]]
+name = "midnight-primitives-snapshot"
+version = "0.1.0"
+dependencies = [
+ "parity-scale-codec",
+ "scale-info",
+ "sidechain-domain",
+ "sp-api",
+ "sp-inherents",
+ "sp-runtime",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -11236,6 +11297,7 @@ dependencies = [
  "midnight-node-ledger",
  "midnight-primitives",
  "pallet-partner-chains-bridge",
+ "pallet-rewards",
  "parity-scale-codec",
  "scale-info",
  "serde_json",
@@ -11245,6 +11307,23 @@ dependencies = [
  "sp-crypto-hashing 0.1.0 (git+https://github.com/shieldedtech/polkadot-sdk.git?branch=midnight-polkadot-stable2611)",
  "sp-io",
  "sp-partner-chains-bridge",
+ "sp-runtime",
+]
+
+[[package]]
+name = "pallet-candidate-registrations"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "log",
+ "midnight-primitives-candidate-registrations",
+ "parity-scale-codec",
+ "scale-info",
+ "serde",
+ "sidechain-domain",
+ "sp-core",
+ "sp-io",
  "sp-runtime",
 ]
 
@@ -11535,6 +11614,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pallet-night-staking"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "log",
+ "midnight-primitives-night-staking",
+ "parity-scale-codec",
+ "scale-info",
+ "serde",
+ "sidechain-domain",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
+]
+
+[[package]]
 name = "pallet-partner-chains-bridge"
 version = "1.8.1"
 dependencies = [
@@ -11575,6 +11671,23 @@ dependencies = [
  "parity-scale-codec",
  "polkadot-sdk-frame",
  "scale-info",
+]
+
+[[package]]
+name = "pallet-rewards"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "log",
+ "midnight-primitives-snapshot",
+ "parity-scale-codec",
+ "scale-info",
+ "sidechain-domain",
+ "sp-api",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
 ]
 
 [[package]]
@@ -11714,6 +11827,22 @@ dependencies = [
  "sp-sidechain",
  "time-source",
  "tokio",
+]
+
+[[package]]
+name = "pallet-snapshot"
+version = "0.1.0"
+dependencies = [
+ "frame-support",
+ "frame-system",
+ "log",
+ "midnight-primitives-snapshot",
+ "parity-scale-codec",
+ "scale-info",
+ "sidechain-domain",
+ "sp-core",
+ "sp-io",
+ "sp-runtime",
 ]
 
 [[package]]
@@ -12037,6 +12166,7 @@ dependencies = [
  "hex",
  "hex-literal 1.1.0",
  "log",
+ "minicbor 2.2.1",
  "pallet-sidechain-rpc",
  "partner-chains-plutus-data",
  "pretty_assertions",

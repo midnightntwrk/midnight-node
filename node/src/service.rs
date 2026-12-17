@@ -467,9 +467,12 @@ pub fn new_partial(
 		client.clone(),
 		data_sources.mc_hash.clone(),
 		data_sources.authority_selection.clone(),
+		data_sources.candidate_registrations.clone(),
 		data_sources.cnight_observation.clone(),
 		data_sources.federated_authority_observation.clone(),
 		data_sources.bridge.clone(),
+		data_sources.night_staking.clone(),
+		data_sources.snapshot.clone(),
 	);
 
 	let aura_verifier =
@@ -981,9 +984,12 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 				client.clone(),
 				data_sources.mc_hash.clone(),
 				data_sources.authority_selection.clone(),
+				data_sources.candidate_registrations.clone(),
 				data_sources.cnight_observation.clone(),
 				data_sources.federated_authority_observation.clone(),
 				data_sources.bridge.clone(),
+				data_sources.night_staking.clone(),
+				data_sources.snapshot.clone(),
 			)
 		};
 
