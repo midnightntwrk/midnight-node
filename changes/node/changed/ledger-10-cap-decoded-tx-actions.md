@@ -5,3 +5,5 @@
 before applying `max_items`. Identical actions share storage nodes, so a payload of a
 few KB can hold millions of them. The action count is now read from the intents and
 checked first, as ledger 9 already does.
+
+PR: https://github.com/midnightntwrk/midnight-node/pull/2645
