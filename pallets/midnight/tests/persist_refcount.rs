@@ -69,7 +69,7 @@ fn prepare(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
 }
 
 fn authorized() -> RuntimeOrigin {
-	pallet_midnight::Origin::Authorized.into()
+	frame_system::RawOrigin::Authorized.into()
 }
 
 fn init_ledger_state(block_context: BlockContext) {

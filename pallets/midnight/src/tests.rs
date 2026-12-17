@@ -24,7 +24,7 @@ use frame_support::{
 	assert_err, assert_ok,
 	dispatch::{GetDispatchInfo as _, PostDispatchInfo},
 	pallet_prelude::Weight,
-	traits::{EnsureOrigin, OnFinalize, OnInitialize, PalletInfoAccess},
+	traits::{OnFinalize, OnInitialize, PalletInfoAccess},
 };
 use frame_system::RawOrigin;
 use midnight_node_ledger::types::active_version::{
@@ -175,7 +175,7 @@ fn test_send_mn_transaction_dispatch_error() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(BlockContext::default());
 
-		let origin: RuntimeOrigin = crate::Origin::Authorized.into();
+		let origin: RuntimeOrigin = RawOrigin::Authorized.into();
 		assert_err!(
 			mock::Midnight::send_mn_transaction(origin, vec![1, 2, 3]),
 			Error::<Test>::Deserialization(DeserializationError::Transaction)
@@ -281,7 +281,7 @@ fn test_validation_works() {
 			)
 			.expect("validation failed");
 
-		crate::EnsureAuthorizedMidnightTx::ensure_origin(origin).expect("origin != Authorized");
+		frame_system::ensure_authorized(origin).expect("origin != Authorized");
 	})
 }
 
@@ -638,7 +638,7 @@ fn test_tblock_correction_not_applied_by_the_current_runtime() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.clone());
 		begin_block(1, parent_ts, uncached_block_ts(&block_context));
-		let origin: RuntimeOrigin = crate::Origin::Authorized.into();
+		let origin: RuntimeOrigin = RawOrigin::Authorized.into();
 
 		assert_ok!(mock::Midnight::send_mn_transaction(origin, tx));
 	});

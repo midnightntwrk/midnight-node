@@ -33,23 +33,6 @@ pub use midnight_primitives::{
 
 pub use midnight_node_ledger::types::active_version::LedgerApiError;
 
-/// Passes only the origin `extensions::AuthorizeMidnightTx` grants.
-pub struct EnsureAuthorizedMidnightTx;
-impl<O: Into<Result<Origin, O>> + From<Origin>> frame_support::traits::EnsureOrigin<O>
-	for EnsureAuthorizedMidnightTx
-{
-	type Success = ();
-
-	fn try_origin(o: O) -> Result<Self::Success, O> {
-		o.into().map(|Origin::Authorized| ())
-	}
-
-	#[cfg(feature = "runtime-benchmarks")]
-	fn try_successful_origin() -> Result<O, ()> {
-		Ok(Origin::Authorized.into())
-	}
-}
-
 #[cfg(any(test, feature = "test-utils"))]
 pub mod mock;
 
@@ -149,9 +132,7 @@ pub mod pallet {
 
 	/// Configure the pallet by specifying the parameters and types on which it depends.
 	#[pallet::config]
-	pub trait Config:
-		frame_system::Config<RuntimeOrigin: From<Origin>> + pallet_timestamp::Config
-	{
+	pub trait Config: frame_system::Config + pallet_timestamp::Config {
 		/// Block reward getter.
 		type BlockReward: Get<(u128, Option<LedgerTypes::Hash>)>;
 
@@ -162,17 +143,6 @@ pub mod pallet {
 		/// `get_decoded_transaction` will materialize from a transaction.
 		#[pallet::constant]
 		type MaxDecodedTxItems: Get<u32>;
-
-		/// Origin allowed to dispatch `send_mn_transaction`.
-		type AuthorizedOrigin: EnsureOrigin<<Self as frame_system::Config>::RuntimeOrigin, Success = ()>;
-	}
-
-	#[pallet::origin]
-	#[derive(
-		Clone, PartialEq, Eq, Debug, Encode, Decode, DecodeWithMemTracking, MaxEncodedLen, TypeInfo,
-	)]
-	pub enum Origin {
-		Authorized,
 	}
 
 	// The pallet's runtime storage items.
@@ -434,7 +404,8 @@ pub mod pallet {
 		#[pallet::call_index(0)]
 		#[pallet::weight(Pallet::<T>::get_tx_weight(midnight_tx))]
 		pub fn send_mn_transaction(origin: OriginFor<T>, midnight_tx: Vec<u8>) -> DispatchResult {
-			T::AuthorizedOrigin::ensure_origin(origin)?;
+			// Only `extensions::AuthorizeMidnightTx` grants this origin to this call.
+			ensure_authorized(origin)?;
 
 			let state_key = StateKey::<T>::get();
 			let block_context = Self::get_block_context();

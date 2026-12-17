@@ -15,7 +15,7 @@ use sp_runtime::{
 	transaction_validity::{InvalidTransaction, ValidTransaction},
 };
 
-use crate::{Call, Config, LedgerApiError, MaxSkippedSlots, Origin, Pallet, StateKey};
+use crate::{Call, Config, LedgerApiError, MaxSkippedSlots, Pallet, StateKey};
 use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
 use midnight_primitives::LedgerBlockContextProvider;
 
@@ -119,7 +119,7 @@ where
 			.and_provides(tx_hash)
 			.build()?;
 
-		Ok((valid_tx, (), Origin::Authorized.into()))
+		Ok((valid_tx, (), frame_system::Origin::<T>::Authorized.into()))
 	}
 
 	fn prepare(

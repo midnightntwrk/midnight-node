@@ -734,7 +734,6 @@ impl pallet_midnight::Config for Runtime {
 	// Bounds RPC response size, not work. Must exceed the operations `MaxTransactionNodes`
 	// admits, so the node cap binds first.
 	type MaxDecodedTxItems = ConstU32<4096>;
-	type AuthorizedOrigin = pallet_midnight::EnsureAuthorizedMidnightTx;
 }
 
 /// Configure the pallet-midnight in pallets/midnight.
