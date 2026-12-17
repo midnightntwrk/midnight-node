@@ -174,6 +174,47 @@ impl pallet_snapshot::SnapshotLocksSource for NightStakingSnapshotLocks {
 	fn prune_spent(settled: sidechain_domain::McEpochNumber, max: u32) -> u32 {
 		crate::NightStaking::prune_spent(settled, max)
 	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_locks(
+		snapshot: sidechain_domain::McEpochNumber,
+		pool_id: sidechain_domain::MainchainKeyHash,
+		locks: alloc::vec::Vec<midnight_primitives_snapshot::SnapshotLock>,
+		counted: bool,
+	) {
+		use midnight_primitives_night_staking::{
+			LockEntry, LockOwner, LockTerms, SNAPSHOT_EPOCH_OFFSET,
+		};
+		use midnight_primitives_snapshot::StakeCredential;
+		let point = snapshot.0.saturating_sub(SNAPSHOT_EPOCH_OFFSET);
+		// Created before the snapshot point to count, at it not to.
+		let created_in =
+			sidechain_domain::McEpochNumber(if counted { point.saturating_sub(1) } else { point });
+		for lock in locks {
+			pallet_night_staking::Locks::<Runtime>::insert(
+				pool_id,
+				lock.utxo,
+				LockEntry {
+					terms: LockTerms {
+						owner: match lock.owner {
+							StakeCredential::Key(hash) => LockOwner::Key(hash),
+							StakeCredential::Script(hash) => LockOwner::Script(hash),
+						},
+						cnight: lock.cnight,
+						reward_address:
+							midnight_primitives_candidate_registrations::RewardAddressBytes(
+								lock.reward_address,
+							),
+					},
+					created_in,
+					spent_in: None,
+				},
+			);
+		}
+		pallet_night_staking::ReadThroughEpoch::<Runtime>::put(sidechain_domain::McEpochNumber(
+			point,
+		));
+	}
 }
 
 #[cfg(test)]

@@ -16,6 +16,10 @@
 //! A Phase 2 page writes per pool it touches, not per row: a chunk of rows, the pool's two
 //! ADA sums and, once the pool's rows are all in, its chunk count. `set_stake_rows` therefore
 //! has two components, the rows `n` and the pools `p` they belong to.
+//!
+//! A lock pass page writes per lock: its copy and, for an address lock, the owner's address
+//! per pool and across pools. The `lock_pass_*` benchmarks measure one page of each kind of
+//! entry, all of one pool, every owner distinct so that every address write is a new key.
 
 use super::*;
 use alloc::vec::Vec;
@@ -23,8 +27,9 @@ use frame_benchmarking::v2::*;
 use frame_support::BoundedVec;
 use frame_system::RawOrigin;
 use midnight_primitives_snapshot::{
-	CandidateTerms, PoolStatus, StakeCredential, StakeRow, StakeWeights,
+	CandidateTerms, PoolStatus, SnapshotLock, StakeCredential, StakeRow, StakeWeights,
 };
+use sidechain_domain::UtxoId;
 
 const SNAPSHOT: McEpochNumber = McEpochNumber(12);
 
@@ -81,6 +86,44 @@ fn snapshot_due<T: Config>(n: u32, p: u32) -> StakeRowsBatch<T> {
 	StakeRowsBatch::<T>::truncate_from(rows)
 }
 
+/// What the entries of a lock pass page are.
+#[derive(Clone, Copy, PartialEq)]
+enum LockKind {
+	/// Locks with cNIGHT, counted.
+	Staking,
+	/// Locks without cNIGHT, counted.
+	Address,
+	/// Entries the source visits but does not count.
+	Skipped,
+}
+
+/// Stores a snapshot with one candidate whose `n` lock entries, of kind `kind`, are all the
+/// lock pass has left to walk, so that one step walks them and completes the pass.
+fn locks_due<T: Config>(n: u32, kind: LockKind) {
+	SnapshotStakeWeights::<T>::insert(
+		SNAPSHOT,
+		StakeWeights { ada: (1, 3), cnight: (1, 1_000), ada_reward: (2, 3), cnight_reward: (1, 7) },
+	);
+	let pool = pool_id(0);
+	let locks = (0..n)
+		.map(|i| {
+			let mut bytes = [0u8; 32];
+			bytes[..4].copy_from_slice(&i.to_be_bytes());
+			let mut owner = [0u8; 28];
+			owner[..4].copy_from_slice(&i.to_be_bytes());
+			SnapshotLock {
+				utxo: UtxoId::new(bytes, 0),
+				owner: StakeCredential::Key(owner),
+				cnight: if kind == LockKind::Staking { 1_000_000_000_000 } else { 0 },
+				reward_address: bytes,
+			}
+		})
+		.collect();
+	T::Locks::set_up_benchmark_locks(SNAPSHOT, pool, locks, kind != LockKind::Skipped);
+	LockPools::<T>::insert(SNAPSHOT, BoundedVec::truncate_from(alloc::vec![pool]));
+	CurrentLocks::<T>::put(LockCursor { snapshot: SNAPSHOT, pool_index: 0, after: None });
+}
+
 #[benchmarks]
 mod benchmarks {
 	use super::*;
@@ -101,6 +144,48 @@ mod benchmarks {
 		assert!(StakeRowsComplete::<T>::get(SNAPSHOT));
 		assert_eq!(StakeRowsChunks::<T>::iter_prefix(SNAPSHOT).count() as u32, p);
 		assert!(Pallet::<T>::is_ready(SNAPSHOT));
+	}
+
+	/// One lock pass page of `n` staking locks.
+	#[benchmark]
+	fn lock_pass_staking_locks(n: Linear<1, { T::MaxLocksVisitedPerBlock::get() }>) {
+		locks_due::<T>(n, LockKind::Staking);
+
+		#[block]
+		{
+			Pallet::<T>::lock_pass_step();
+		}
+
+		assert!(LocksComplete::<T>::get(SNAPSHOT));
+		assert_eq!(SnapshotLocks::<T>::iter_prefix((SNAPSHOT,)).count() as u32, n);
+	}
+
+	/// One lock pass page of `n` address locks, each of another owner.
+	#[benchmark]
+	fn lock_pass_address_locks(n: Linear<1, { T::MaxLocksVisitedPerBlock::get() }>) {
+		locks_due::<T>(n, LockKind::Address);
+
+		#[block]
+		{
+			Pallet::<T>::lock_pass_step();
+		}
+
+		assert!(LocksComplete::<T>::get(SNAPSHOT));
+		assert_eq!(OwnerAddresses::<T>::iter_prefix(SNAPSHOT).count() as u32, n);
+	}
+
+	/// One lock pass page of `n` entries the snapshot does not count.
+	#[benchmark]
+	fn lock_pass_skipped_entries(n: Linear<1, { T::MaxLocksVisitedPerBlock::get() }>) {
+		locks_due::<T>(n, LockKind::Skipped);
+
+		#[block]
+		{
+			Pallet::<T>::lock_pass_step();
+		}
+
+		assert!(LocksComplete::<T>::get(SNAPSHOT));
+		assert_eq!(SnapshotLocks::<T>::iter_prefix((SNAPSHOT,)).count(), 0);
 	}
 
 	impl_benchmark_test_suite!(Pallet, crate::mock::new_test_ext(), crate::mock::Test);
