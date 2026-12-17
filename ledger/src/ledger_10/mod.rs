@@ -815,6 +815,16 @@ where
 			check_utxos,
 		)?;
 
+		// After `well_formed`, so a malformed tx is refused before it is walked.
+		if tx.has_registered_intra_tx_spend() {
+			log::warn!(
+				target: LOG_TARGET,
+				"🚫 Rejected transaction {} from mempool: unshielded UTXO integrity",
+				hex::encode(tx.hash())
+			);
+			return Err(LedgerApiError::HostApiError);
+		}
+
 		let tx_details = if get_tx_details {
 			let tx_gas_cost =
 				Self::get_transaction_cost(state_key, tx_serialized, &block_context, max_weight)?;
@@ -852,6 +862,7 @@ where
 	/// would fail - this keeps the block free of failed transactions.
 	/// `check_utxos` adds [`Self::check_guaranteed_utxos`]; a `pre_dispatch` rejection
 	/// decides block validity, so like netting it is chosen by host-fn version.
+	/// Rejects a registered intra-tx spend (`Transaction::has_registered_intra_tx_spend`).
 	///
 	/// This function checks the strict cache for a cached `VerifiedTransaction`
 	/// (populated by `validate_unsigned(strict=true)`) to avoid redundant ZK
@@ -887,6 +898,15 @@ where
 			skew_tblock,
 			check_utxos,
 		)?;
+
+		if tx.has_registered_intra_tx_spend() {
+			log::warn!(
+				target: LOG_TARGET,
+				"🚫 Rejecting transaction {} at pre-dispatch: unshielded UTXO integrity",
+				hex::encode(tx.hash())
+			);
+			return Err(LedgerApiError::HostApiError);
+		}
 
 		// Write Prometheus metrics
 		if let Some(metrics) = externalities.extension::<LedgerMetricsExt>() {
@@ -2621,5 +2641,114 @@ mod tests {
 		validated.expect("old versions do not check at validation");
 		dispatched.expect("old versions do not check at pre_dispatch");
 		assert_eq!(applied.err(), Some(LedgerApiError::HostApiError), "old verdict replays");
+	}
+
+	/// A NIGHT output that intent 1 creates, spent by intent 2. Intent 1 registers a key for
+	/// DUST: the output's owner if `owner_registered`, else another key.
+	fn registered_intra_tx_spend_tx(owner_registered: bool) -> Vec<u8> {
+		use mn_ledger_local::dust::{DustActions, DustPublicKey, DustRegistration, DustSecretKey};
+		type TestIntent = Intent<TransactionSignature, ProofMarker, PedersenRandomness, DefaultDB>;
+		const NETWORK: &str = "undeployed";
+		const VALUE: u128 = 1_000_000;
+
+		let mut rng = StdRng::seed_from_u64(0x4e35_3201);
+		let sk = SigningKey::Schnorr(schnorr::SigningKey::sample(&mut rng));
+		let vk = sk.verifying_key();
+		let other_sk = SigningKey::Schnorr(schnorr::SigningKey::sample(&mut rng));
+		let reg_sk = if owner_registered { &sk } else { &other_sk };
+		let dust_pk = DustPublicKey::from(DustSecretKey::sample(&mut rng));
+		let (r1, r2) = (rng.r#gen(), rng.r#gen());
+		let offer = |inputs: Vec<UtxoSpend>, outputs: Vec<UtxoOutput>| {
+			let (inputs, outputs, signatures) = (inputs.into(), outputs.into(), vec![].into());
+			Some(Sp::new(UnshieldedOffer { inputs, outputs, signatures }))
+		};
+		let intent = |binding_commitment, guaranteed_unshielded_offer| TestIntent {
+			guaranteed_unshielded_offer,
+			fallible_unshielded_offer: None,
+			actions: vec![].into(),
+			dust_actions: None,
+			ttl: Timestamp::from_secs(0),
+			binding_commitment,
+		};
+
+		let output = UtxoOutput { owner: vk.clone().into(), type_: NIGHT, value: VALUE };
+		let mut create = intent(r1, offer(vec![], vec![output]));
+		let registration = DustRegistration {
+			allow_fee_payment: 0,
+			dust_address: Some(Sp::new(dust_pk)),
+			night_key: reg_sk.verifying_key(),
+			signature: None,
+		};
+		create.dust_actions = Some(Sp::new(DustActions {
+			spends: vec![].into(),
+			registrations: vec![registration].into(),
+			ctime: Timestamp::from_secs(0),
+		}));
+		let create = create.sign(&mut rng, 1, &[], &[], std::slice::from_ref(reg_sk)).unwrap();
+		let y = UtxoSpend {
+			intent_hash: create.erase_proofs().erase_signatures().intent_hash(0),
+			output_no: 0,
+			owner: vk,
+			type_: NIGHT,
+			value: VALUE,
+		};
+		let spend_intent =
+			intent(r2, offer(vec![y], vec![])).sign(&mut rng, 2, &[sk], &[], &[]).unwrap();
+		let tx = LedgerTransaction::Standard(StandardTransaction {
+			network_id: NETWORK.into(),
+			intents: [(1, create), (2, spend_intent)].into_iter().collect(),
+			guaranteed_coins: None,
+			fallible_coins: StorageHashMap::new(),
+			binding_randomness: r1 + r2,
+		})
+		.seal(rng.split());
+		api::new().tagged_serialize(&tx).unwrap()
+	}
+
+	/// A spend of a NIGHT output that another intent of the same tx creates and registers
+	/// for DUST is kept out of the mempool and rejected by `pre_dispatch`; apply is unchanged.
+	/// The same spend with another key registered passes both.
+	#[test]
+	fn mempool_and_pre_dispatch_exclude_a_registered_intra_tx_spend() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+
+		let mut params = INITIAL_PARAMETERS;
+		params.fee_prices.overall_price = FixedPoint::ZERO;
+		let state =
+			LedgerState::with_genesis_settings("undeployed", params, 0, MAX_SUPPLY, 0).unwrap();
+		let api = api::new();
+		let parse = |bytes: &[u8]| {
+			api.tagged_deserialize::<Transaction<TransactionSignature, DefaultDB>>(bytes)
+				.unwrap()
+		};
+		let (tx, control) =
+			(registered_intra_tx_spend_tx(true), registered_intra_tx_spend_tx(false));
+		assert!(parse(&tx).has_registered_intra_tx_spend());
+		assert!(!parse(&control).has_registered_intra_tx_spend());
+		let mut ledger = default_storage::<DefaultDB>().arena.alloc(Ledger::new(state));
+		ledger.persist();
+		let key = api.tagged_serialize(&ledger.as_typed_key()).unwrap();
+		let mut test_ext = sp_io::TestExternalities::default();
+		let mut ext = test_ext.ext();
+		let bc = BlockContext::default;
+
+		TestBridge::validate_transaction(&mut ext, &key, &control, bc(), 1, 1, false, true)
+			.expect("mempool admits the control");
+		TestBridge::validate_guaranteed_execution(&mut ext, &key, &control, bc(), 1, false, true)
+			.expect("pre_dispatch admits the control");
+		let validated =
+			TestBridge::validate_transaction(&mut ext, &key, &tx, bc(), 1, 1, false, true);
+		assert_eq!(validated.err(), Some(LedgerApiError::HostApiError), "mempool excludes it");
+		let dispatched =
+			TestBridge::validate_guaranteed_execution(&mut ext, &key, &tx, bc(), 1, false, true);
+		assert_eq!(dispatched.err(), Some(LedgerApiError::HostApiError), "pre_dispatch rejects");
+		let applied =
+			TestBridge::apply_transaction(&mut ext, &key, &tx, bc(), true, true, 1, false)
+				.expect("apply is unchanged");
+		assert!(applied.all_applied);
 	}
 }
