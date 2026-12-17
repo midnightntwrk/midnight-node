@@ -34,10 +34,11 @@ use sc_network::{
 use sp_blockchain::HeaderBackend;
 use sp_runtime::traits::{Block as BlockT, Header as HeaderT};
 
+use crate::util::read_state_key;
+
 use super::{
 	LOG_TARGET,
 	protocol::{LedgerSyncRequest, build_response, compress_snapshot, ledger_sync_protocol_name},
-	read_state_key,
 };
 
 /// Max bytes a peer may put in a single request (the request is tiny: a hash + two integers).

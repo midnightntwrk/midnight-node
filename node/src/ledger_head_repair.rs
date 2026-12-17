@@ -43,8 +43,7 @@ fn ledger_state_present(
 	client: &FullClient,
 	hash: <Block as BlockT>::Hash,
 ) -> Result<Option<bool>, sp_blockchain::Error> {
-	let Some(key) = crate::warp_ledger_sync::read_state_key::<Block, _, FullBackend>(client, hash)?
-	else {
+	let Some(key) = crate::util::read_state_key::<Block, _, FullBackend>(client, hash)? else {
 		return Ok(None);
 	};
 	let stored = midnight_node_ledger::ledger_state_stored(false, &key);
