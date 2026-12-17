@@ -130,6 +130,9 @@ mod mock;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
+
 pub mod weights;
 
 /// The registered candidates of each snapshot, as the registrations pallet holds them.
@@ -669,9 +672,9 @@ pub mod pallet {
 		#[pallet::call_index(0)]
 		#[pallet::weight((
 			T::WeightInfo::set_pool_stake(pool_stake.as_ref().map_or(0, |(_, p)| p.len() as u32))
-				.saturating_add(T::WeightInfo::set_stake_rows(
-					stake_rows.as_ref().map_or(0, |(_, r)| r.len() as u32),
-				)),
+				.saturating_add(stake_rows.as_ref().map_or(Weight::zero(), |(_, r)| {
+					T::WeightInfo::set_stake_rows(r.len() as u32, pools_on_page(r))
+				})),
 			DispatchClass::Mandatory
 		))]
 		pub fn apply_snapshot(
@@ -699,7 +702,9 @@ pub mod pallet {
 
 			// Rows first: they belong to an older snapshot, or to none whose headers this
 			// block stores.
-			let rows = stake_rows.as_ref().map_or(0, |(_, r)| r.len() as u32);
+			let rows_weight = stake_rows.as_ref().map_or(Weight::zero(), |(_, r)| {
+				T::WeightInfo::set_stake_rows(r.len() as u32, pools_on_page(r))
+			});
 			if let Some((snapshot, rows)) = stake_rows {
 				Self::store_stake_rows(snapshot, rows);
 			}
@@ -710,8 +715,7 @@ pub mod pallet {
 
 			Ok(PostDispatchInfo {
 				actual_weight: Some(
-					T::WeightInfo::set_pool_stake(pools)
-						.saturating_add(T::WeightInfo::set_stake_rows(rows)),
+					T::WeightInfo::set_pool_stake(pools).saturating_add(rows_weight),
 				),
 				pays_fee: Pays::No,
 			})
@@ -1497,6 +1501,12 @@ pub mod pallet {
 					.collect(),
 			)
 		}
+	}
+
+	/// How many pools a Phase 2 page touches: its rows come grouped by pool.
+	pub(crate) fn pools_on_page(rows: &[StakeRow]) -> u32 {
+		let changes = rows.windows(2).filter(|w| w[0].pool_id != w[1].pool_id).count() as u32;
+		if rows.is_empty() { 0 } else { changes + 1 }
 	}
 
 	/// One more lock's address on top of what the owner's other locks named.
