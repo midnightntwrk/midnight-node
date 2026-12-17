@@ -32,8 +32,12 @@ OUTPUT_DIR="/runtime-values"
 AIKEN_TOML="${CONTRACTS_DIR}/aiken.toml"
 PLUTUS_JSON="${CONTRACTS_DIR}/plutus-local.json"
 
-# Transform JSON to a format that cli-yargs and parsers like
-export PERMISSIONED_CANDIDATES=$(jq .initial_permissioned_candidates /permissioned-candidates-config.json | sed 's/"//g' | sed -E 's/:[[:space:]]*0x/:/g')
+# Transform JSON to the format the contracts CLI parses
+# The chain spec starts the chain with every initial permissioned candidate; Cardano gets the
+# first CARDANO_PERMISSIONED_CANDIDATES of them (all when unset), so the rest can register.
+export PERMISSIONED_CANDIDATES=$(jq --arg n "${CARDANO_PERMISSIONED_CANDIDATES:-}" \
+  '.initial_permissioned_candidates | if $n == "" then . else .[0:($n | tonumber)] end' \
+  /permissioned-candidates-config.json | sed 's/"//g' | sed -E 's/:[[:space:]]*0x/:/g')
 
 # Copy contracts to writable location.
 # Wipe any leftover state from a previous failed run on this container layer —
@@ -61,15 +65,22 @@ fi
 # Navigate to contracts directory
 cd "${CONTRACTS_DIR}"
 
+# A node_modules copied in from the host may be another package manager's layout.
+# `just cli` runs `vpx cli/main.ts`; `vp`/`vpx` are dev dependencies, hence the PATH.
 echo "Installing node dependencies"
-bun install
+rm -rf node_modules
+pnpm install --frozen-lockfile
+export PATH="${CONTRACTS_DIR}/node_modules/.bin:${PATH}"
 
 
 # Prepare one shot hash
 echo "=== One Shot Hash Preparation ==="
 
-bun cli simple-tx -p kupmios
-bun cli sign-and-submit -p kupmios deployments/local/simple-tx.json
+# Outputs 0-15 are the governance contracts' one-shots and the collateral; output 16 is
+# night_registration's initialization UTxO, spent by init-night-registration; output 17
+# is reserve_logic_v2's init-token seed, spent by reserve-release-register.
+just cli simple-tx -p kupmios --count 18
+just cli sign-and-submit -p kupmios deployments/local/simple-tx.json
 one_shot_hash=$(jq -r '.txHash' deployments/local/simple-tx.json)
 
 echo "✓ One shot hash: $one_shot_hash generated successfully"
@@ -95,6 +106,26 @@ toml set aiken.toml config.local.terms_and_conditions_one_shot_hash.bytes "$one_
 toml set aiken.toml config.local.terms_and_conditions_threshold_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
 toml set aiken.toml config.local.cnight_minting_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
 toml set aiken.toml config.local.collateral_utxo_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
+# night_registration is parameterized by its initialization UTxO: simple-tx output 16.
+# `toml set` writes strings, and the index is an integer, so it is set in place, in the
+# [config.local] table only (its scalar keys come before its sub-tables).
+toml set aiken.toml config.local.night_registration_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
+sed -i '/^\[config\.local\]$/,/^\[/ s/^night_registration_one_shot_index = .*/night_registration_one_shot_index = 16/' aiken.toml
+[ "$(toml get aiken.toml config.local.night_registration_one_shot_index)" = 16 ] \
+  || { echo "ERROR: night_registration_one_shot_index not set to 16"; exit 1; }
+echo "${one_shot_hash}#16" > "${OUTPUT_DIR}/night-registration-one-shot"
+# reserve_logic_v2's init tokens are minted against simple-tx output 17.
+toml set aiken.toml config.local.reserve_logic_v2_init_one_shot_hash.bytes "$one_shot_hash" > aiken.toml.tmp && mv aiken.toml.tmp aiken.toml
+sed -i '/^\[config\.local\]$/,/^\[/ s/^reserve_logic_v2_init_one_shot_index = .*/reserve_logic_v2_init_one_shot_index = 17/' aiken.toml
+[ "$(toml get aiken.toml config.local.reserve_logic_v2_init_one_shot_index)" = 17 ] \
+  || { echo "ERROR: reserve_logic_v2_init_one_shot_index not set to 17"; exit 1; }
+echo "${one_shot_hash}#17" > "${OUTPUT_DIR}/reserve-logic-v2-seed"
+# The Reserve's release schedule starts now, at a whole minute: with the anchor at 0 each
+# Release would cover one interval counted from 1970 and never catch up.
+release_anchor_ms=$(( $(date +%s) / 60 * 60 * 1000 ))
+sed -i '/^\[config\.local\]$/,/^\[/ s/^release_anchor_posix_ms = .*/release_anchor_posix_ms = '"$release_anchor_ms"'/' aiken.toml
+[ "$(toml get aiken.toml config.local.release_anchor_posix_ms)" = "$release_anchor_ms" ] \
+  || { echo "ERROR: release_anchor_posix_ms not set to $release_anchor_ms"; exit 1; }
 
 # Debug: Show the updated local section of aiken.toml
 echo "--- aiken.toml config.local values ---"
@@ -126,11 +157,11 @@ echo ""
 
 # Deploy contracts
 echo "=== Contracts Deployment ==="
-bun cli deploy -p kupmios
-bun cli sign-and-submit -p kupmios deployments/local/deployment-transactions.json
+just cli deploy -p kupmios
+just cli sign-and-submit -p kupmios deployments/local/deployment-transactions.json
 
-bun cli register-gov-auth -p kupmios --use-build
-bun cli sign-and-submit -p kupmios deployments/local/register-gov-auth-tx.json
+just cli register-gov-auth -p kupmios
+just cli sign-and-submit -p kupmios deployments/local/register-gov-auth-tx.json
 
 echo "✓ Contracts deployed successfully"
 echo "=== Contracts Deployment Complete ==="
@@ -151,7 +182,7 @@ echo ""
 # Export all contract data for midnight-setup
 echo "=== Contracts Data Exporter ==="
 echo "Saving contracts data for chain initialization (midnight-setup) and manual testing"
-bun cli info --use-build --format json > $CONTRACTS_DIR/contracts-info.json
+just cli info --use-build --format json > $CONTRACTS_DIR/contracts-info.json
 cp $PLUTUS_JSON $AIKEN_TOML ${CONTRACTS_DIR}/contract_blueprint.ts ${CONTRACTS_DIR}/contract_blueprint_local.ts $CONTRACTS_DIR/contracts-info.json $OUTPUT_DIR
 echo "Contract files in ${OUTPUT_DIR}:"
 ls $OUTPUT_DIR

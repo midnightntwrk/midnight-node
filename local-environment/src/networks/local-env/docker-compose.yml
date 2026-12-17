@@ -87,6 +87,10 @@ services:
       - ./configurations/contract-compiler/.env:/.env
       - ./configurations/contract-compiler/compile-contracts.sh:/compile-contracts.sh
       - ../../../../res/local/permissioned-candidates-config.json:/permissioned-candidates-config.json
+    environment:
+      # Cardano's permissioned candidates: the first three of the chain spec's (nodes 1-3).
+      # Nodes 4 and 5 start the chain as permissioned, then hold their seats as registered pools.
+      - CARDANO_PERMISSIONED_CANDIDATES=3
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -645,6 +649,10 @@ services:
         condition: service_healthy
       contract-compiler:
         condition: service_completed_successfully
+      init-night-registration:
+        condition: service_completed_successfully
+      init-night-staking:
+        condition: service_completed_successfully
       mint-cnight-supply:
         condition: service_completed_successfully
     security_opt:
@@ -709,8 +717,11 @@ services:
       - OGMIOS_PORT=${OGMIOS_PORT}
     entrypoint: ["/bin/bash", "/entrypoint.sh"]
 
-  mint-cnight-supply:
-    container_name: mint-cnight-supply
+  # Deploys the NIGHT registration set (night_registration): registers its stake
+  # credential and submits Init. Before mint-cnight-supply, which spends the largest
+  # pure-ADA UTxOs of the same wallet.
+  init-night-registration:
+    container_name: init-night-registration
     image: ${CARDANO_IMAGE}
     platform: ${ARCHITECTURE}
     depends_on:
@@ -726,11 +737,238 @@ services:
       - ./runtime-values:/runtime-values
       - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
       - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/init-night-registration/init-night-registration.sh:/init-night-registration.sh
+      - ./configurations/midnight-nodes:/pools:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      # cardano-cli prints a script failure's validity range with '∞'; without a UTF-8
+      # locale it crashes on that instead of printing the failure.
+      - LANG=C.UTF-8
+      # The permissioned candidates on Cardano (CARDANO_PERMISSIONED_CANDIDATES of
+      # contract-compiler), whose crch Init reserves.
+      - NIGHT_RESERVED_NODES=midnight-node-1 midnight-node-2 midnight-node-3
+    entrypoint: ["/bin/bash", "/init-night-registration.sh"]
+
+  # Deploys NIGHT staking (night_staking): registers its stake credential, which every lock
+  # transaction withdraws from. After init-night-registration and before
+  # mint-cnight-supply, which spend UTxOs of the same wallet.
+  init-night-staking:
+    container_name: init-night-staking
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      init-night-registration:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/init-night-staking/init-night-staking.sh:/init-night-staking.sh
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+    entrypoint: ["/bin/bash", "/init-night-staking.sh"]
+
+  # Signs the local pools' (nodes 4 and 5) NIGHT registrations with their nodes' keys, once the chain
+  # has started and its genesis hash, which the signatures name, is known.
+  sign-night-registrations:
+    container_name: sign-night-registrations
+    image: ${MIDNIGHT_NODE_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      midnight-setup:
+        condition: service_completed_successfully
+      midnight-node-1:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    user: "0:0"
+    volumes:
+      - ./runtime-values:/runtime-values
+      - ./configurations/midnight-nodes:/pools:ro
+      - ./configurations/init-night-registration:/scripts:ro
+    environment:
+      - NIGHT_REGISTRATION_POOLS=midnight-node-4 midnight-node-5
+    entrypoint: ["/bin/bash", "/scripts/sign-night-registrations.sh"]
+    restart: "no"
+
+  # Registers the local pools (nodes 4 and 5) in the NIGHT registration set, one Create each, once the
+  # chain has started with its permissioned candidates.
+  register-night-candidates:
+    container_name: register-night-candidates
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      init-night-registration:
+        condition: service_completed_successfully
+      sign-night-registrations:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/midnight-nodes:/pools:ro
+      - ./configurations/init-night-registration:/scripts:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+      - NIGHT_REGISTRATION_POOLS=midnight-node-4 midnight-node-5
+      # node-5's operator is paid at the unshielded address of seed 0x…05, so its rewards can
+      # be claimed (toolkit show-address --unshielded-user-address-untagged).
+      - NIGHT_REWARD_ADDRESSES=midnight-node-5=cedf5ee023d7a4590ea94b112ded9c355f52f9addb0280b95916c3d50e4f5ffa
+      - LOCAL_ENV_MANUAL_REGISTRATION=${LOCAL_ENV_MANUAL_REGISTRATION:-}
+    entrypoint: ["/bin/bash", "/scripts/register-night-candidates.sh"]
+    restart: "no"
+
+  # The rewards demo's stake behind the registered pools: an ADA delegator with a lock naming its
+  # pool, one without (paid into escrow), and a cNIGHT lock. Needs the registered pools and the
+  # wallet's cNIGHT.
+  demo-stake:
+    container_name: demo-stake
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      register-night-candidates:
+        condition: service_completed_successfully
+      mint-cnight-supply:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/midnight-nodes:/pools:ro
+      - ./configurations/init-night-registration:/scripts-registration:ro
+      - ./configurations/init-night-staking:/scripts:ro
+      - ./configurations/cardano-utils:/scripts-utils:ro
+      - ../../../../res/:/res/:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+      - LOCAL_ENV_MANUAL_REGISTRATION=${LOCAL_ENV_MANUAL_REGISTRATION:-}
+    entrypoint: ["/bin/bash", "/scripts/demo-stake.sh"]
+    restart: "no"
+
+  mint-cnight-supply:
+    container_name: mint-cnight-supply
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      contract-compiler:
+        condition: service_completed_successfully
+      init-night-registration:
+        condition: service_completed_successfully
+      init-night-staking:
+        condition: service_completed_successfully
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
       - ./configurations/mint-cnight-supply/mint-cnight-supply.sh:/mint-cnight-supply.sh
       - ../../../../res/:/res/
     environment:
       - CARDANO_NODE_SOCKET_PATH=/data/node.socket
     entrypoint: ["/bin/bash", "/mint-cnight-supply.sh"]
+
+  # The Reserve release (midnight-reserve-contracts reserve_logic_v2): registers its
+  # credential and mints its init tokens, promotes it to the Reserve's logic and runs Init,
+  # which burns the "main" token and merges the forever NFT and the Reserve's NIGHT into one
+  # UTxO, then keeps releasing one interval at a time to the ICS, which Midnight's bridge
+  # mirrors. After midnight-setup, whose genesis reads the Reserve's NIGHT.
+  reserve-release-register:
+    container_name: reserve-release-register
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/reserve-release/:/reserve-release/:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      midnight-setup:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/bash", "/reserve-release/reserve-release-register.sh"]
+    restart: "no"
+
+  reserve-release-promote:
+    container_name: reserve-release-promote
+    platform: ${ARCHITECTURE}
+    build:
+      context: ./configurations/contract-compiler
+      dockerfile: Dockerfile
+    depends_on:
+      kupo:
+        condition: service_healthy
+      reserve-release-register:
+        condition: service_completed_successfully
+    volumes:
+      - ./runtime-values:/runtime-values
+      - ${MIDNIGHT_RESERVE_CONTRACTS_PATH}:/contracts
+      - ./configurations/contract-compiler/.env:/.env
+      - ./configurations/reserve-release/reserve-release-promote.sh:/reserve-release-promote.sh
+      - ./configurations/reserve-release/reserve-init.ts:/reserve-init.ts:ro
+    entrypoint: ["/bin/bash", "/reserve-release-promote.sh"]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: "no"
+
+  reserve-release-keeper:
+    container_name: reserve-release-keeper
+    image: ${CARDANO_IMAGE}
+    platform: ${ARCHITECTURE}
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - cardano-node-1-data:/data
+      - shared-volume:/shared
+      - ./runtime-values:/runtime-values
+      - ./configurations/cardano/keys/funded_address.skey:/keys/funded_address.skey
+      - ./configurations/cardano/keys/funded_address.vkey:/keys/funded_address.vkey
+      - ./configurations/reserve-release/:/reserve-release/:ro
+    environment:
+      - CARDANO_NODE_SOCKET_PATH=/data/node.socket
+      - LANG=C.UTF-8
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+      reserve-release-promote:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/bash", "/reserve-release/reserve-release-keeper.sh"]
+    restart: "no"
 
   init-mnight-faucet:
     container_name: init-mnight-faucet

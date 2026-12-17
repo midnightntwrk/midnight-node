@@ -123,6 +123,25 @@ pub struct RegisteredCandidatesAddresses {
 	pub committee_candidates_address: String,
 }
 
+/// Config loaded from `night_registrations_addresses.json`
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct NightRegistrationsAddresses {
+	/// Bech32 enterprise script address of the validator SPO registrations are
+	/// deposited at. Empty while it is not deployed, which leaves registration
+	/// observation off.
+	///
+	/// By design the validator and the Registration Token minting policy are
+	/// one script, so this address also determines the policy id: the script
+	/// hash in its payment credential.
+	pub validator_address: String,
+	/// Bech32 enterprise script address of the `night_staking` script delegation locks
+	/// sit at. Empty or absent while it is not deployed, which leaves lock observation
+	/// off. The script is also the lock token's policy and the stake credential lock
+	/// transactions withdraw from.
+	#[serde(default)]
+	pub staking_validator_address: String,
+}
+
 /// Config loaded from `permissioned-candidates-config.json` (or `permissioned-candidates-addresses.json`)
 #[derive(Clone, Debug, Deserialize)]
 pub struct PermissionedCandidatesConfig {
@@ -141,6 +160,19 @@ pub struct C2MBridgeConfig {
 	/// faucet seeding transfer).
 	#[serde(default)]
 	pub approved_txs: Vec<String>,
+	/// The Cardano Reserve's release schedule, the constants of its `reserve_logic_v2` for this
+	/// network (`midnight-reserve-contracts/aiken.toml`). Absent, the bridge takes mainnet's,
+	/// which every network but `local` shares.
+	#[serde(default)]
+	pub reserve_release_schedule: Option<ReserveReleaseScheduleConfig>,
+}
+
+/// The Cardano Reserve's release schedule, in `c2m-bridge-config.json`.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct ReserveReleaseScheduleConfig {
+	pub release_factor_n: u64,
+	pub release_factor_d: u64,
+	pub release_interval_ms: u64,
 }
 
 impl From<MainChainScripts> for sp_session_validator_management::MainChainScripts {
@@ -206,6 +238,7 @@ pub trait MidnightNetwork {
 	fn reserve_config(&self) -> ReserveConfig;
 	fn message_config(&self) -> Option<MessageConfig>;
 	fn c2m_bridge_config(&self) -> C2MBridgeConfig;
+	fn night_registrations_addresses(&self) -> NightRegistrationsAddresses;
 
 	fn root_key(&self) -> Option<sp_core::sr25519::Public> {
 		Some(self.initial_authorities()[0].aura_pubkey)

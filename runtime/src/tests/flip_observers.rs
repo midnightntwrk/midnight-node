@@ -109,6 +109,9 @@ fn epoch_zero_follows_a_change_in_seats() {
 	);
 	assert_eq!(flip.outgoing, babe_keys(&[alice(), bob(), charlie()]));
 	assert_eq!(flip.epoch_zero, babe_keys(&[bob(), bob(), alice(), charlie(), bob()]));
+	let weights: Vec<_> = flip.epoch_zero.iter().map(|(_, weight)| *weight).collect();
+	let m = u32::MAX as BabeAuthorityWeight;
+	assert_eq!(weights, vec![3 * m, 1, m, m, 1], "a key's first entry carries its seats");
 }
 
 /// No valid candidates for the epoch after the flip: the queued committee carries over.
@@ -243,7 +246,21 @@ struct Flip {
 }
 
 fn babe_keys(committee: &[TestKeys]) -> BabeAuthorities {
-	committee.iter().map(|keys| (keys.babe.public(), 1)).collect()
+	weighted_by_seats(committee.iter().map(|keys| keys.babe.public()).collect())
+}
+
+/// Expected BABE authorities: a key's first entry weighs its seat count times `u32::MAX`, later
+/// entries 1. Computed here rather than with `seat_weighted` so a bug there cannot hide on both
+/// sides of an assertion.
+fn weighted_by_seats(keys: Vec<sp_consensus_babe::AuthorityId>) -> BabeAuthorities {
+	keys.iter()
+		.enumerate()
+		.map(|(i, key)| {
+			let first = !keys[..i].contains(key);
+			let seats = keys.iter().filter(|other| *other == key).count() as BabeAuthorityWeight;
+			(key.clone(), if first { seats * u32::MAX as BabeAuthorityWeight } else { 1 })
+		})
+		.collect()
 }
 
 /// Run `plan` from activation, scheduling the flip in the first block of `flip_epoch`, and
@@ -495,10 +512,12 @@ fn observe(parent: &View) -> Kind {
 
 /// The BABE keys `pallet_session` activates at its next rotation.
 fn session_queued_babe_authorities() -> BabeAuthorities {
-	pallet_session::QueuedKeys::<Test>::get()
-		.into_iter()
-		.map(|(_, keys)| (keys.babe, 1))
-		.collect()
+	weighted_by_seats(
+		pallet_session::QueuedKeys::<Test>::get()
+			.into_iter()
+			.map(|(_, keys)| keys.babe)
+			.collect(),
+	)
 }
 
 fn queued_committee() -> Vec<Member> {
@@ -510,7 +529,7 @@ fn current_committee() -> Vec<Member> {
 }
 
 fn committee_babe_authorities(committee: Vec<Member>) -> BabeAuthorities {
-	committee.into_iter().map(|member| (member.authority_keys().babe, 1)).collect()
+	weighted_by_seats(committee.into_iter().map(|member| member.authority_keys().babe).collect())
 }
 
 /// The authorities of the `NextEpochData` BABE consensus log in the current block, if any.

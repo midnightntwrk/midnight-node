@@ -15,7 +15,7 @@
 
 use crate::mock::*;
 use crate::{SystemParameters, select_authorities_optionally_overriding};
-use authority_selection_inherents::{AuthoritySelectionInputs, RegisterValidatorSignedMessage};
+use authority_selection_inherents::{AuthoritySelectionInputs, RegisteredCandidate};
 use frame_support::{
 	assert_ok,
 	dispatch::PostDispatchInfo,
@@ -26,9 +26,8 @@ use frame_system::RawOrigin;
 use midnight_primitives_consensus_engine::ActiveEngine;
 use parity_scale_codec::Decode;
 use sidechain_domain::{
-	CandidateRegistrations, CrossChainPublicKey, CrossChainSignature, DParameter, EpochNonce,
-	MainchainSignature, PermissionedCandidateData, RegistrationData, ScEpochNumber,
-	SidechainSignature, StakeDelegation, StakePoolPublicKey, UtxoId, UtxoInfo,
+	DParameter, EpochNonce, MainchainKeyHash, PermissionedCandidateData, ScEpochNumber,
+	StakeDelegation,
 };
 use sp_consensus_aura::AURA_ENGINE_ID;
 use sp_consensus_aura::sr25519::AuthorityId as AuraId;
@@ -259,6 +258,7 @@ mod runtime_api_views {
 		CommitteeInfo {
 			epoch: ScEpochNumber(epoch),
 			committee: BoundedVec::truncate_from(members.iter().map(member).collect()),
+			mc_epoch: None,
 		}
 	}
 
@@ -580,7 +580,10 @@ pub fn set_committee_through_inherent_data(expected_authorities: &[TestKeys]) ->
 	inherent_data
 		.put_data(
 			SessionCommitteeManagement::INHERENT_IDENTIFIER,
-			&inherent_data_struct.data.unwrap(),
+			&sp_session_validator_management::SelectionInherentData {
+				inputs: inherent_data_struct.data.unwrap(),
+				mc_epoch: crate::mock::MOCK_MC_EPOCH,
+			},
 		)
 		.expect("Setting inherent data should not fail");
 	let call = <SessionCommitteeManagement as ProvideInherent>::create_inherent(&inherent_data)
@@ -612,45 +615,18 @@ pub fn create_authority_selection_inputs(
 	}
 }
 
-fn create_epoch_candidates_idp(validators: &[MockValidator]) -> Vec<CandidateRegistrations> {
+fn create_epoch_candidates_idp(validators: &[MockValidator]) -> Vec<RegisteredCandidate> {
 	let mainchain_key_pair: ed25519::Pair = ed25519::Pair::from_seed_slice(&[7u8; 32]).unwrap();
 
-	let candidates: Vec<CandidateRegistrations> = validators
+	validators
 		.iter()
-		.map(|validator| {
-			let signed_message = RegisterValidatorSignedMessage {
-				genesis_utxo: UtxoId::default(),
-				sidechain_pub_key: validator.sidechain_pub_key().0,
-				registration_utxo: UtxoId::default(),
-			};
-
-			let mock_mainchain_signature = mainchain_key_pair.sign(&[]);
-
-			let sidechain_signature_bytes_no_recovery = mock_mainchain_signature.0[..64].to_vec();
-
-			let registration_data = RegistrationData {
-				registration_utxo: signed_message.registration_utxo,
-				sidechain_signature: SidechainSignature(
-					sidechain_signature_bytes_no_recovery.clone(),
-				),
-				mainchain_signature: MainchainSignature(mock_mainchain_signature.0),
-				cross_chain_signature: CrossChainSignature(sidechain_signature_bytes_no_recovery),
-				sidechain_pub_key: validator.sidechain_pub_key(),
-				keys: validator.session_keys(),
-				cross_chain_pub_key: CrossChainPublicKey(validator.sidechain_pub_key().0),
-				utxo_info: UtxoInfo::default(),
-				tx_inputs: vec![signed_message.registration_utxo],
-			};
-
-			CandidateRegistrations {
-				registrations: vec![registration_data],
-				stake_delegation: Some(StakeDelegation(validator.stake)),
-				stake_pool_public_key: StakePoolPublicKey(mainchain_key_pair.public().0),
-			}
+		.map(|validator| RegisteredCandidate {
+			pool_id: MainchainKeyHash::from_vkey(&mainchain_key_pair.public().0),
+			cross_chain_pub_key: validator.sidechain_pub_key(),
+			keys: validator.session_keys(),
+			stake: StakeDelegation(validator.stake),
 		})
-		.collect();
-
-	candidates
+		.collect()
 }
 
 mod sidechain_slot_number {
@@ -1238,7 +1214,9 @@ mod tx_pause_inherents {
 	fn whitelists_match_runtime_inherents() {
 		let calls = every_call();
 		let inherents = calls.iter().filter(|c| is_inherent(c)).count();
-		assert_eq!(inherents, 5, "inherent set changed, update `InherentCalls`");
+		// The `decentralization` pallets add registrations, lock events and the snapshot.
+		let expected = if cfg!(feature = "decentralization") { 8 } else { 5 };
+		assert_eq!(inherents, expected, "inherent set changed, update `InherentCalls`");
 		for call in &calls {
 			let CallMetadata { pallet_name, function_name } = call.get_call_metadata();
 			let expected = is_inherent(call);

@@ -683,6 +683,144 @@ fn state_key_is_block_start_after_a_block_with_system_transactions() {
 		assert_state_key_is_block_start();
 	})
 }
+
+/// What the ledger answers for a system transaction applied through `apply`.
+fn try_apply_system_transaction(
+	apply: ApplySystemTransactionFn,
+	tx: Vec<u8>,
+) -> Result<(), LedgerApiError> {
+	let state_key = StateKey::<Test>::get();
+	let block_context =
+		<mock::Midnight as midnight_primitives::LedgerBlockContextProvider>::get_block_context();
+	let runtime_version = <frame_system::Pallet<Test>>::runtime_version().spec_version;
+	let result = apply(&state_key, &tx, block_context, runtime_version)?;
+	StateKey::<Test>::put(result.state_root);
+	Ok(())
+}
+
+#[test]
+fn rewards_settlement_credits_unclaimed_rewards_and_pays_the_treasury_out_of_the_pool() {
+	use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
+
+	mock::new_test_ext().execute_with(|| {
+		init_ledger_state(BlockContext::default());
+		// A mirrored Reserve release fills `block_reward_pool` with 1,000 STAR.
+		apply_system_transaction(
+			LedgerApi::apply_bridge_system_transaction,
+			LedgerApi::construct_distribute_reserve_system_tx(1_000).unwrap(),
+		);
+
+		let (alice, bob) = ([0xa1u8; 32], [0xb0u8; 32]);
+		let credits = LedgerApi::construct_distribute_night_reward_system_tx(vec![
+			(600, alice, [1u8; 32]),
+			(300, bob, [2u8; 32]),
+		])
+		.unwrap();
+		assert_ok!(try_apply_system_transaction(
+			LedgerApi::apply_rewards_system_transaction,
+			credits
+		));
+		assert_ok!(try_apply_system_transaction(
+			LedgerApi::apply_rewards_system_transaction,
+			LedgerApi::construct_pay_block_rewards_to_treasury_system_tx(100).unwrap(),
+		));
+
+		let state_key = StateKey::<Test>::get();
+		assert_eq!(LedgerApi::get_unclaimed_amount(&state_key, &alice), Ok(600));
+		assert_eq!(LedgerApi::get_unclaimed_amount(&state_key, &bob), Ok(300));
+
+		// The pool is empty now: a further credit is refused.
+		let too_much =
+			LedgerApi::construct_distribute_night_reward_system_tx(vec![(1, alice, [3u8; 32])])
+				.unwrap();
+		assert!(
+			try_apply_system_transaction(LedgerApi::apply_rewards_system_transaction, too_much)
+				.is_err()
+		);
+	})
+}
+
+#[test]
+fn a_rolled_back_storage_transaction_undoes_an_applied_reward_credit() {
+	use frame_support::storage::{TransactionOutcome, with_transaction};
+	use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
+
+	mock::new_test_ext().execute_with(|| {
+		init_ledger_state(BlockContext::default());
+		apply_system_transaction(
+			LedgerApi::apply_bridge_system_transaction,
+			LedgerApi::construct_distribute_reserve_system_tx(1_000).unwrap(),
+		);
+		let alice = [0xa1u8; 32];
+		let credit = |nonce| {
+			LedgerApi::construct_distribute_night_reward_system_tx(vec![(500, alice, nonce)])
+		};
+
+		// As a refused settlement chunk is: applied, then rolled back with its storage transaction.
+		let _ =
+			with_transaction(|| -> TransactionOutcome<Result<(), sp_runtime::DispatchError>> {
+				assert_ok!(try_apply_system_transaction(
+					LedgerApi::apply_rewards_system_transaction,
+					credit([1u8; 32]).unwrap()
+				));
+				TransactionOutcome::Rollback(Ok(()))
+			});
+		let state_key = StateKey::<Test>::get();
+		assert_eq!(
+			LedgerApi::get_unclaimed_amount(&state_key, &alice),
+			Err(LedgerApiError::BeneficiaryNotFound)
+		);
+
+		// Retried with the same nonce, it applies once.
+		assert_ok!(try_apply_system_transaction(
+			LedgerApi::apply_rewards_system_transaction,
+			credit([1u8; 32]).unwrap()
+		));
+		assert_eq!(LedgerApi::get_unclaimed_amount(&StateKey::<Test>::get(), &alice), Ok(500));
+	})
+}
+
+#[test]
+fn the_rewards_and_bridge_paths_each_refuse_the_other_s_system_transactions() {
+	use midnight_node_ledger::types::active_ledger_bridge as LedgerApi;
+	use midnight_node_ledger::types::active_version::SystemTransactionError;
+
+	mock::new_test_ext().execute_with(|| {
+		init_ledger_state(BlockContext::default());
+		let not_allowed = |result: Result<(), LedgerApiError>| {
+			matches!(
+				result,
+				Err(LedgerApiError::Transaction(TransactionError::SystemTransaction(
+					SystemTransactionError::NotAllowedForCaller
+				)))
+			)
+		};
+
+		for bridge_tx in [
+			LedgerApi::construct_distribute_reserve_system_tx(0).unwrap(),
+			LedgerApi::construct_unlock_to_treasury_system_tx(0).unwrap(),
+			LedgerApi::construct_distribute_night_cardano_bridge_system_tx(
+				0, &[0u8; 32], [0u8; 32],
+			)
+			.unwrap(),
+		] {
+			assert!(not_allowed(try_apply_system_transaction(
+				LedgerApi::apply_rewards_system_transaction,
+				bridge_tx
+			)));
+		}
+		for rewards_tx in [
+			LedgerApi::construct_distribute_night_reward_system_tx(vec![(0, [0u8; 32], [0u8; 32])])
+				.unwrap(),
+			LedgerApi::construct_pay_block_rewards_to_treasury_system_tx(0).unwrap(),
+		] {
+			assert!(not_allowed(try_apply_system_transaction(
+				LedgerApi::apply_bridge_system_transaction,
+				rewards_tx
+			)));
+		}
+	})
+}
 // grcov-excl-stop
 
 /// A payload far inside the byte limit is still refused when it declares too many nodes.

@@ -86,7 +86,14 @@ midnight-primitives-federated-authority-observation.workspace = true
 midnight-primitives-session-info.workspace = true
 midnight-primitives-consensus-engine.workspace = true
 pallet-c2m-bridge.workspace = true
+pallet-candidate-registrations.workspace = true
 pallet-cnight-observation.workspace = true
+midnight-primitives-candidate-registrations.workspace = true
+pallet-night-staking.workspace = true
+midnight-primitives-night-staking.workspace = true
+pallet-snapshot.workspace = true
+pallet-rewards.workspace = true
+midnight-primitives-snapshot.workspace = true
 midnight-primitives-cnight-observation.workspace = true
 midnight-primitives.workspace = true
 pallet-federated-authority-observation.workspace = true
@@ -95,7 +102,6 @@ runtime-common.workspace = true
 [dev-dependencies]
 sp-io.workspace = true
 sp-consensus-slots.workspace = true
-plutus.workspace = true
 serde.workspace = true
 
 [build-dependencies]
@@ -140,6 +146,10 @@ std = [
     "pallet-partner-chains-bridge/std",
     "pallet-version/std",
     "pallet-c2m-bridge/std",
+    "pallet-candidate-registrations/std",
+    "pallet-night-staking/std",
+    "pallet-snapshot/std",
+    "pallet-rewards/std",
     "pallet-cnight-observation/std",
     "pallet-federated-authority-observation/std",
     "pallet-preimage/std",
@@ -179,6 +189,9 @@ std = [
     "sp-io/std",
     "midnight-primitives/std",
     "midnight-primitives-beefy/std",
+    "midnight-primitives-candidate-registrations/std",
+    "midnight-primitives-night-staking/std",
+    "midnight-primitives-snapshot/std",
     "midnight-primitives-cnight-observation/std",
     "midnight-primitives-session-info/std",
     "midnight-primitives-consensus-engine/std",
@@ -193,6 +206,10 @@ runtime-benchmarks = [
     "pallet-grandpa/runtime-benchmarks",
     "pallet-midnight/runtime-benchmarks",
     "pallet-cnight-observation/runtime-benchmarks",
+    "pallet-candidate-registrations/runtime-benchmarks",
+    "pallet-night-staking/runtime-benchmarks",
+    "pallet-snapshot/runtime-benchmarks",
+    "pallet-rewards/runtime-benchmarks",
     "pallet-c2m-bridge/runtime-benchmarks",
     "midnight-node-ledger/runtime-benchmarks",
     # TODO: Enable native-token-mgmt benchmarks when available
@@ -243,8 +260,22 @@ try-runtime = [
     "pallet-throttle/try-runtime",
     "pallet-consensus-engine/try-runtime",
     "pallet-cnight-observation/try-runtime",
+    "pallet-candidate-registrations/try-runtime",
+    "pallet-night-staking/try-runtime",
+    "pallet-snapshot/try-runtime",
+    "pallet-rewards/try-runtime",
 ]
 experimental = []
+# Permissionless candidates: NIGHT registrations of Cardano stake pools, delegation locks,
+# and the stake snapshot committee selection reads.
+#
+# The pallet crates are always dependencies: `frame_support::runtime` expands every
+# pallet's parts through its crate before it applies the pallet's `#[cfg]`, so a crate
+# missing with the feature off makes the whole runtime vanish without an error.
+decentralization = [
+    "pallet-system-parameters/decentralization",
+    "pallet-c2m-bridge/decentralization",
+]
 
 [package.metadata.cargo-shear]
 ignored = ["serde"]

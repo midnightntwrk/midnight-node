@@ -19,7 +19,8 @@ use midnight_node_res::{
 	default_cfg,
 	networks::{
 		C2MBridgeConfig, CustomNetwork, MainChainScripts, MessageConfig,
-		PermissionedCandidatesConfig, RegisteredCandidatesAddresses, UndeployedNetwork,
+		NightRegistrationsAddresses, PermissionedCandidatesConfig, RegisteredCandidatesAddresses,
+		UndeployedNetwork,
 	},
 };
 use midnight_primitives_federated_authority_observation::FederatedAuthorityObservationConfig;
@@ -268,6 +269,20 @@ impl SubstrateCli for Cfg {
 					serde_json::from_str(&c2m_bridge_config_str)
 						.map_err(|e| format!("failed to parse C2MBridgeConfig: {e}"))?;
 
+				let night_registrations_addresses_str = validated_file::safe_read_to_string(
+					self.chain_spec_cfg
+						.chainspec_night_registrations_addresses
+						.as_ref()
+						.ok_or("chainspec_night_registrations_addresses not configured")?,
+					&Self::safe_read_opts()
+						.map_err(|e| format!("failed to read safe-read-opts: {e}"))?,
+				)?;
+
+				let night_registrations_addresses: NightRegistrationsAddresses =
+					serde_json::from_str(&night_registrations_addresses_str).map_err(|e| {
+						format!("failed to parse night registrations addresses: {e}")
+					})?;
+
 				let network: CustomNetwork = CustomNetwork {
 					name: self
 						.chain_spec_cfg
@@ -299,6 +314,7 @@ impl SubstrateCli for Cfg {
 					reserve_config,
 					message_config,
 					c2m_bridge_config,
+					night_registrations_addresses,
 				};
 				chain_config(network)
 			},

@@ -53,6 +53,7 @@ use midnight_primitives::BridgeRecipient;
 use midnight_primitives_beefy::BeefyStakes;
 use midnight_primitives_cnight_observation::CardanoCursor;
 use opaque::{CrossChainKey, SessionKeys};
+pub use pallet_c2m_bridge::ReleaseSchedule as ReserveReleaseSchedule;
 pub use pallet_cnight_observation::Call as CNightObservationCall;
 use pallet_grandpa::AuthorityId as GrandpaId;
 pub use pallet_midnight::{TransactionTypeV2, pallet::Call as MidnightCall};
@@ -109,7 +110,10 @@ mod mock;
 /// epochs. The epoch length must divide 24h evenly.
 pub const SLOTS_PER_EPOCH: u32 = 300;
 
+pub mod babe_seat_weights;
 pub mod beefy;
+#[cfg(feature = "decentralization")]
+pub mod candidate_registrations;
 pub mod check_call_filter;
 mod constants;
 mod currency;
@@ -118,6 +122,8 @@ mod currency;
 #[cfg(feature = "fork-transition")]
 pub mod fork_transition;
 mod migrations;
+#[cfg(feature = "decentralization")]
+pub mod rewards;
 pub mod weights;
 
 use check_call_filter::CheckCallFilter;
@@ -217,7 +223,7 @@ pub mod opaque {
 		pub struct SessionKeys {
 			pub aura: Aura,
 			pub grandpa: Grandpa,
-			pub babe: Babe,
+			pub babe: crate::babe_seat_weights::SeatWeightedBabe<Runtime>,
 			pub beefy: Beefy,
 		}
 	}
@@ -409,6 +415,9 @@ impl frame_system::Config for Runtime {
 		// consensus-engine pallet (pre-seeds pallet-babe's GenesisSlot before its
 		// `on_initialize` sees the first BABE pre-digest).
 		crate::migrations::authority_keys::MigrateV1ToV2AddBabeAndBeefySessionKeys,
+		// Adds the Cardano epoch that selected each committee (v2 -> v3); stored committees get
+		// none.
+		pallet_session_validator_management::migrations::v3::MigrateV2ToV3<Runtime>,
 		// Resets the BEEFY genesis block to `None`, disabling BEEFY: the voters have been stuck
 		// on the unsigned mandatory block 1 since launch, and the session-key migration above
 		// does not unstick it. Governance re-enables BEEFY later with `set_new_genesis`, once a
@@ -431,6 +440,7 @@ impl frame_system::Config for Runtime {
 			Runtime,
 			TechnicalCommitteeCollectiveInstance,
 		>,
+		migrations::DecentralizationMigrations,
 	);
 	type MultiBlockMigrator = MultiBlockMigrations;
 	type PreInherents = ();
@@ -648,7 +658,7 @@ fn select_authorities_optionally_overriding(
 	input.d_parameter.num_permissioned_candidates = d_parameter.num_permissioned_candidates;
 	input.d_parameter.num_registered_candidates = d_parameter.num_registered_candidates;
 	log_if_d_param_below_permissioned_candidates(&d_parameter, &input.permissioned_candidates);
-	select_authorities(Sidechain::genesis_utxo(), input, sidechain_epoch)
+	select_authorities(input, sidechain_epoch)
 }
 
 /// Log an error when the D-parameter's permissioned slots are fewer than the available
@@ -734,6 +744,10 @@ impl pallet_midnight::Config for Runtime {
 	// Bounds RPC response size, not work. Must exceed the operations `MaxTransactionNodes`
 	// admits, so the node cap binds first.
 	type MaxDecodedTxItems = ConstU32<4096>;
+	#[cfg(feature = "decentralization")]
+	type BeforePostBlockUpdate = rewards::SettleRewards;
+	#[cfg(not(feature = "decentralization"))]
+	type BeforePostBlockUpdate = ();
 }
 
 /// Configure the pallet-midnight in pallets/midnight.
@@ -973,6 +987,116 @@ impl pallet_federated_authority_observation::Config for Runtime {
 	type WeightInfo = weights::pallet_federated_authority_observation::WeightInfo<Runtime>;
 }
 
+#[cfg(feature = "decentralization")]
+parameter_types! {
+	pub const MaxCandidateRegistrations: u32 =
+		midnight_primitives_candidate_registrations::DEFAULT_MAX_REGISTRATIONS;
+	pub const MaxRegistrationEventsPerBlock: u32 =
+		midnight_primitives_candidate_registrations::MAX_REGISTRATION_EVENTS_PER_BLOCK;
+}
+
+#[cfg(feature = "decentralization")]
+impl pallet_candidate_registrations::Config for Runtime {
+	type SessionKeyAuthority = candidate_registrations::RuntimeSessionKeyAuthority;
+	type MaxRegistrations = MaxCandidateRegistrations;
+	type MaxRegistrationEventsPerBlock = MaxRegistrationEventsPerBlock;
+	type CrossChainAccount = candidate_registrations::CrossChainAccountId;
+	// Placeholder weights until the pallet is benchmarked.
+	type WeightInfo = pallet_candidate_registrations::weights::SubstrateWeight<Runtime>;
+}
+
+#[cfg(feature = "decentralization")]
+parameter_types! {
+	pub const MaxLockEventsPerBlock: u32 =
+		midnight_primitives_night_staking::MAX_LOCK_EVENTS_PER_BLOCK;
+}
+
+#[cfg(feature = "decentralization")]
+impl pallet_night_staking::Config for Runtime {
+	type MaxLockEventsPerBlock = MaxLockEventsPerBlock;
+	// Placeholder weights until the pallet is benchmarked.
+	type WeightInfo = pallet_night_staking::weights::SubstrateWeight<Runtime>;
+}
+
+#[cfg(feature = "decentralization")]
+parameter_types! {
+	pub const MaxPoolsPerSnapshot: u32 = midnight_primitives_snapshot::DEFAULT_MAX_POOLS_PER_SNAPSHOT;
+	pub const MaxOwnersPerPool: u32 = midnight_primitives_snapshot::DEFAULT_MAX_OWNERS_PER_POOL;
+	pub const MaxStakeRowsPerBlock: u32 =
+		midnight_primitives_snapshot::DEFAULT_MAX_STAKE_ROWS_PER_BLOCK;
+	pub const MaxPrunedPerBlock: u32 = midnight_primitives_snapshot::DEFAULT_MAX_PRUNED_PER_BLOCK;
+	pub const MaxLocksVisitedPerBlock: u32 =
+		midnight_primitives_snapshot::DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK;
+	pub const MaxSettlementStepsPerBlock: u32 = pallet_rewards::DEFAULT_MAX_SETTLEMENT_STEPS_PER_BLOCK;
+	// The reward Reserve at activation, the Cardano Reserve's NIGHT: a constant of the chain,
+	// not a parameter (native rewards MIP, Terminology and units).
+	pub const InitialRewardReserve: u128 = 6_000_000_000_873_988;
+	// Version 1 of the reward parameters, the native rewards MIP's provisional values, to be
+	// ratified: `pi = 3/100`, `B = 1/4`, `T = 1/20` and six-second blocks give
+	// `R_a = 21/250` and `R = 7/438,000,000`; the subsidy is 95/100. The split form's
+	// identifier and hash and the publication hash are zero until the MIP fixes them.
+	pub InitialRewardParameters: pallet_rewards::RewardParametersV1 =
+		pallet_rewards::RewardParametersV1 {
+			version: 1,
+			activation_slot: 0,
+			initial_expansion_n: 3,
+			initial_expansion_d: 100,
+			reserve_allocation_n: 1,
+			reserve_allocation_d: 4,
+			treasury_allocation_n: 1,
+			treasury_allocation_d: 20,
+			expected_blocks_per_year: 31_536_000_000 / SLOT_DURATION,
+			distribution_rate_n: 7,
+			distribution_rate_d: 438_000_000,
+			fixed_subsidy_n: 95,
+			fixed_subsidy_d: 100,
+			recipient_split_policy: [0; 32],
+			recipient_policy_hash: [0; 32],
+			max_updates_per_block: MaxSettlementStepsPerBlock::get(),
+			publication_hash: [0; 32],
+			governance_action_hash: [0; 32],
+		};
+}
+
+/// The slot of the block being executed, for `pallet_rewards`.
+#[cfg(feature = "decentralization")]
+pub struct CurrentSlot;
+
+#[cfg(feature = "decentralization")]
+impl frame_support::traits::Get<u64> for CurrentSlot {
+	fn get() -> u64 {
+		*ConsensusEngine::current_slot()
+	}
+}
+
+#[cfg(feature = "decentralization")]
+impl pallet_snapshot::Config for Runtime {
+	type Candidates = candidate_registrations::RegisteredSnapshotCandidates;
+	type Locks = candidate_registrations::NightStakingSnapshotLocks;
+	type MaxLocksVisitedPerBlock = MaxLocksVisitedPerBlock;
+	type MaxPrunedPerBlock = MaxPrunedPerBlock;
+	type StakeWeights = candidate_registrations::SystemParametersStakeWeights;
+	type MaxPoolsPerSnapshot = MaxPoolsPerSnapshot;
+	type MaxOwnersPerPool = MaxOwnersPerPool;
+	type MaxStakeRowsPerBlock = MaxStakeRowsPerBlock;
+	// Placeholder weights until the pallet is benchmarked.
+	type WeightInfo = pallet_snapshot::weights::SubstrateWeight<Runtime>;
+}
+
+#[cfg(feature = "decentralization")]
+impl pallet_rewards::Config for Runtime {
+	type Snapshot = rewards::SnapshotForRewards;
+	type Gate = rewards::BridgeSettlementGate;
+	type Ledger = rewards::LedgerRewardLedger;
+	type MaxSettlementStepsPerBlock = MaxSettlementStepsPerBlock;
+	type BlockAuthor = rewards::CommitteeBlockAuthor;
+	type InitialRewardReserve = InitialRewardReserve;
+	type InitialParameters = InitialRewardParameters;
+	type CurrentSlot = CurrentSlot;
+	type GovernanceOrigin = EnsureRoot<AccountId>;
+	type Faults = rewards::UnmirroredReleases;
+}
+
 impl pallet_system_parameters::Config for Runtime {
 	type SystemOrigin = EnsureRoot<AccountId>;
 	type MaxCommitteeSize = MaxCommitteeSize;
@@ -1088,6 +1212,8 @@ impl pallet_c2m_bridge::Config for Runtime {
 	type MinBridgeAmountProvider = MidnightMinBridgeAmount;
 	type GovernanceOrigin = EnsureRoot<Self::AccountId>;
 	type WeightInfo = weights::pallet_c2m_bridge::WeightInfo<Runtime>;
+	#[cfg(feature = "decentralization")]
+	type SettlementHalt = Rewards;
 }
 
 // Create the runtime by composing the FRAME pallets that were previously configured.
@@ -1158,6 +1284,10 @@ mod runtime {
 	#[runtime::pallet_index(13)]
 	pub type CNightObservation = pallet_cnight_observation::Pallet<Runtime>;
 
+	#[cfg(feature = "decentralization")]
+	#[runtime::pallet_index(14)]
+	pub type CandidateRegistrations = pallet_candidate_registrations::Pallet<Runtime>;
+
 	// Utility
 	#[runtime::pallet_index(15)]
 	pub type Preimage = pallet_preimage::Pallet<Runtime>;
@@ -1181,6 +1311,18 @@ mod runtime {
 	pub type Mmr = pallet_mmr::Pallet<Runtime>;
 	#[runtime::pallet_index(23)]
 	pub type BeefyMmrLeaf = pallet_beefy_mmr::Pallet<Runtime>;
+
+	#[cfg(feature = "decentralization")]
+	#[runtime::pallet_index(24)]
+	pub type NightStaking = pallet_night_staking::Pallet<Runtime>;
+
+	#[cfg(feature = "decentralization")]
+	#[runtime::pallet_index(25)]
+	pub type Snapshot = pallet_snapshot::Pallet<Runtime>;
+
+	#[cfg(feature = "decentralization")]
+	#[runtime::pallet_index(26)]
+	pub type Rewards = pallet_rewards::Pallet<Runtime>;
 
 	#[runtime::pallet_index(32)]
 	pub type Bridge = pallet_partner_chains_bridge::Pallet<Runtime>;
@@ -1487,6 +1629,51 @@ impl_runtime_apis! {
 	impl pallet_c2m_bridge::C2MBridgeApi<Block> for Runtime {
 		fn get_approved_mc_tx_hashes() -> Vec<sidechain_domain::McTxHash> {
 			C2MBridge::get_approved_mc_tx_hashes()
+		}
+	}
+
+	#[cfg(feature = "decentralization")]
+	impl pallet_rewards::RewardsApi<Block> for Runtime {
+		fn rewards_state() -> pallet_rewards::RewardsState {
+			Rewards::rewards_state()
+		}
+
+		fn epoch_rewards(epoch: sidechain_domain::McEpochNumber) -> pallet_rewards::EpochRewards {
+			Rewards::epoch_rewards(epoch)
+		}
+
+		fn credited_rewards() -> Vec<([u8; 32], u128)> {
+			Rewards::credited_rewards()
+		}
+
+		fn reward_parameters() -> Vec<pallet_rewards::RewardParametersV1> {
+			Rewards::parameter_history()
+		}
+
+		fn active_reward_parameters() -> Option<pallet_rewards::RewardParametersV1> {
+			Rewards::active_parameters()
+		}
+
+		fn halt() -> Option<pallet_rewards::HaltRecord> {
+			Rewards::halt_state()
+		}
+	}
+
+	#[cfg(feature = "decentralization")]
+	impl pallet_c2m_bridge::ReserveReleaseApi<Block> for Runtime {
+		fn unassigned_released() -> u128 {
+			C2MBridge::unassigned_released()
+		}
+
+		fn reserve_releases(
+			from: u32,
+			max: u32,
+		) -> Vec<pallet_c2m_bridge::VersionedReserveReleaseObservation> {
+			C2MBridge::reserve_releases(from, max)
+		}
+
+		fn unmirrored_releases() -> Vec<pallet_c2m_bridge::UnmirroredRelease> {
+			C2MBridge::unmirrored_releases()
 		}
 	}
 
@@ -2023,6 +2210,152 @@ impl_runtime_apis! {
 
 		fn get_next_cardano_cursor() -> CardanoCursor {
 			pallet_cnight_observation::NextCardanoCursor::<Runtime>::get()
+		}
+	}
+
+	#[cfg(feature = "decentralization")]
+	impl midnight_primitives_candidate_registrations::CandidateRegistrationsApi<Block> for Runtime {
+		fn validator_address() -> Vec<u8> {
+			pallet_candidate_registrations::ValidatorAddress::<Runtime>::get().into_inner()
+		}
+
+		fn next_cardano_position() -> midnight_primitives_candidate_registrations::CardanoTxPosition {
+			pallet_candidate_registrations::NextCardanoPosition::<Runtime>::get()
+		}
+
+		fn max_registration_events_per_block() -> u32 {
+			MaxRegistrationEventsPerBlock::get()
+		}
+
+		fn validate_registration(
+			datum: midnight_primitives_candidate_registrations::RegistrationDatum,
+		) -> Option<midnight_primitives_candidate_registrations::RegistrationInvalidReason> {
+			CandidateRegistrations::validate_registration(&datum)
+		}
+
+		fn active_registrations(
+			for_mc_epoch: sidechain_domain::McEpochNumber,
+		) -> Option<Vec<midnight_primitives_candidate_registrations::ActiveRegistration>> {
+			CandidateRegistrations::active_registrations(for_mc_epoch)
+		}
+	}
+
+	#[cfg(feature = "decentralization")]
+	impl midnight_primitives_night_staking::NightStakingApi<Block> for Runtime {
+		fn validator_address() -> Vec<u8> {
+			pallet_night_staking::ValidatorAddress::<Runtime>::get().into_inner()
+		}
+
+		fn next_cardano_position() -> midnight_primitives_night_staking::CardanoTxPosition {
+			pallet_night_staking::NextCardanoPosition::<Runtime>::get()
+		}
+
+		fn max_lock_events_per_block() -> u32 {
+			MaxLockEventsPerBlock::get()
+		}
+
+		fn locks_of_pool(
+			snapshot: sidechain_domain::McEpochNumber,
+			pool_id: sidechain_domain::MainchainKeyHash,
+			after: Option<sidechain_domain::UtxoId>,
+			max_visited: u32,
+		) -> Option<midnight_primitives_night_staking::LocksPage> {
+			NightStaking::locks_of_pool(snapshot, pool_id, after, max_visited)
+		}
+	}
+
+	#[cfg(feature = "decentralization")]
+	impl midnight_primitives_snapshot::SnapshotApi<Block> for Runtime {
+		fn next_pool_stake() -> Option<(sidechain_domain::McEpochNumber, Vec<sidechain_domain::MainchainKeyHash>)> {
+			Snapshot::next_pool_stake()
+		}
+
+		fn pool_stake_bounds() -> (u32, u32) {
+			(MaxPoolsPerSnapshot::get(), MaxOwnersPerPool::get())
+		}
+
+		fn pool_stake(
+			snapshot: sidechain_domain::McEpochNumber,
+		) -> Option<Vec<midnight_primitives_snapshot::SnapshotPool>> {
+			Snapshot::pool_stake(snapshot)
+		}
+
+		fn cnight_weight(snapshot: sidechain_domain::McEpochNumber) -> Option<(u64, u64)> {
+			Snapshot::cnight_weight(snapshot)
+		}
+
+		fn ada_weight(snapshot: sidechain_domain::McEpochNumber) -> Option<(u64, u64)> {
+			Snapshot::ada_weight(snapshot)
+		}
+
+		fn ada_reward_weight(snapshot: sidechain_domain::McEpochNumber) -> Option<(u64, u64)> {
+			Snapshot::ada_reward_weight(snapshot)
+		}
+
+		fn cnight_reward_weight(snapshot: sidechain_domain::McEpochNumber) -> Option<(u64, u64)> {
+			Snapshot::cnight_reward_weight(snapshot)
+		}
+
+		fn pool_payees(
+			snapshot: sidechain_domain::McEpochNumber,
+			pool_id: sidechain_domain::MainchainKeyHash,
+		) -> Option<midnight_primitives_snapshot::PoolPayees> {
+			Snapshot::pool_payees(snapshot, pool_id)
+		}
+
+		fn escrow_release_address(
+			snapshot: sidechain_domain::McEpochNumber,
+			credential: midnight_primitives_snapshot::StakeCredential,
+		) -> Option<[u8; 32]> {
+			Snapshot::escrow_release_address(snapshot, credential)
+		}
+
+		fn escrow_balance(credential: midnight_primitives_snapshot::StakeCredential) -> u128 {
+			pallet_snapshot::Escrow::<Runtime>::get(credential)
+		}
+
+		fn selection_candidates(
+			for_mc_epoch: sidechain_domain::McEpochNumber,
+		) -> Option<midnight_primitives_snapshot::SelectionCandidates> {
+			let (snapshot, stakes) = Snapshot::selection_stake(for_mc_epoch)?;
+			// Keys from the same snapshot's registration point as the stake. A ready
+			// snapshot's registrations are complete, so this is `Some`.
+			let registrations: alloc::collections::BTreeMap<_, _> =
+				CandidateRegistrations::active_registrations(snapshot)?
+					.into_iter()
+					.map(|registration| (registration.pool_id, registration))
+					.collect();
+			let candidates = stakes
+				.into_iter()
+				.filter_map(|(pool_id, virtual_stake)| {
+					let registration = registrations.get(&pool_id)?;
+					Some(midnight_primitives_snapshot::SelectionCandidate {
+						pool_id,
+						virtual_stake,
+						cross_chain_pub_key: registration.cross_chain_pub_key.0.to_vec(),
+						keys: registration.keys.clone(),
+					})
+				})
+				.collect();
+			Some(midnight_primitives_snapshot::SelectionCandidates { snapshot, candidates })
+		}
+
+		fn snapshot_locks(
+			snapshot: sidechain_domain::McEpochNumber,
+			pool_id: sidechain_domain::MainchainKeyHash,
+		) -> Option<Vec<midnight_primitives_snapshot::SnapshotLock>> {
+			Snapshot::snapshot_locks(snapshot, pool_id)
+		}
+
+		fn next_stake_rows() -> Option<midnight_primitives_snapshot::StakeRowsRequest> {
+			Snapshot::next_stake_rows()
+		}
+
+		fn stake_rows(
+			snapshot: sidechain_domain::McEpochNumber,
+			pool_id: sidechain_domain::MainchainKeyHash,
+		) -> Option<Vec<(midnight_primitives_snapshot::StakeCredential, u64)>> {
+			Snapshot::stake_rows(snapshot, pool_id)
 		}
 	}
 

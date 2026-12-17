@@ -17,10 +17,20 @@
 //! Anything that is called from or passed to the pallet goes here.
 
 #[cfg(feature = "std")]
+pub mod candidate_registrations;
+#[cfg(feature = "std")]
 pub mod cnight_observation;
 #[cfg(feature = "std")]
 pub mod federated_authority_observation;
+#[cfg(feature = "std")]
+pub mod night_staking;
+#[cfg(feature = "std")]
+pub mod snapshot;
 
+#[cfg(feature = "std")]
+pub use candidate_registrations::{
+	CandidateRegistrationsInherentDataProvider, RegisteredCandidatesForSelection,
+};
 #[cfg(feature = "std")]
 pub use cnight_observation::{
 	DEFAULT_CARDANO_BLOCK_WINDOW_SIZE, IDPCreationError,
@@ -28,3 +38,7 @@ pub use cnight_observation::{
 };
 #[cfg(feature = "std")]
 pub use federated_authority_observation::FederatedAuthorityInherentDataProvider;
+#[cfg(feature = "std")]
+pub use night_staking::NightStakingInherentDataProvider;
+#[cfg(feature = "std")]
+pub use snapshot::SnapshotInherentDataProvider;

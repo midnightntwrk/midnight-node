@@ -52,9 +52,36 @@ use std::time::Duration;
 use time_source::TimeSource;
 
 use midnight_primitives_mainchain_follower::{
-	FederatedAuthorityObservationDataSource, MidnightCNightObservationDataSource,
-	idp::{FederatedAuthorityInherentDataProvider, MidnightCNightObservationInherentDataProvider},
+	CandidateRegistrationsDataSource, FederatedAuthorityObservationDataSource,
+	MidnightCNightObservationDataSource, NightStakingDataSource, SnapshotDataSource,
+	idp::{
+		CandidateRegistrationsInherentDataProvider, FederatedAuthorityInherentDataProvider,
+		MidnightCNightObservationInherentDataProvider, NightStakingInherentDataProvider,
+		RegisteredCandidatesForSelection, SnapshotInherentDataProvider,
+	},
 };
+
+/// The runtime APIs the `decentralization` pallets add, which a runtime without them
+/// does not implement.
+#[cfg(feature = "decentralization")]
+pub trait DecentralizationApis<B: BlockT>:
+	midnight_primitives_candidate_registrations::CandidateRegistrationsApi<B>
+	+ midnight_primitives_night_staking::NightStakingApi<B>
+	+ midnight_primitives_snapshot::SnapshotApi<B>
+{
+}
+#[cfg(feature = "decentralization")]
+impl<B: BlockT, A> DecentralizationApis<B> for A where
+	A: midnight_primitives_candidate_registrations::CandidateRegistrationsApi<B>
+		+ midnight_primitives_night_staking::NightStakingApi<B>
+		+ midnight_primitives_snapshot::SnapshotApi<B>
+{
+}
+/// Without the `decentralization` pallets there is nothing to require.
+#[cfg(not(feature = "decentralization"))]
+pub trait DecentralizationApis<B> {}
+#[cfg(not(feature = "decentralization"))]
+impl<B, A> DecentralizationApis<B> for A {}
 
 /// Default [`CreateInherentDataConfig::cardano_check_backoff`]: how long block verification waits
 /// before re-checking Cardano when our local Cardano observation is lagging and cannot yet
@@ -73,10 +100,13 @@ pub(crate) struct ProposalCIDP<T> {
 	client: Arc<T>,
 	mc_hash_data_source: Arc<dyn McHashDataSource + Send + Sync>,
 	authority_selection_data_source: Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
+	candidate_registrations_data_source: Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
 	cnight_observation_data_source: Arc<dyn MidnightCNightObservationDataSource + Send + Sync>,
 	federated_authority_observation_data_source:
 		Arc<dyn FederatedAuthorityObservationDataSource + Send + Sync>,
 	bridge_data_source: Arc<dyn TokenBridgeDataSource<BridgeRecipient> + Send + Sync>,
+	night_staking_data_source: Arc<dyn NightStakingDataSource + Send + Sync>,
+	snapshot_data_source: Arc<dyn SnapshotDataSource + Send + Sync>,
 }
 
 #[async_trait]
@@ -92,6 +122,7 @@ where
 		>,
 	T::Api: CNightObservationApi<Block>,
 	T::Api: FederatedAuthorityObservationApi<Block>,
+	T::Api: DecentralizationApis<Block>,
 	T::Api: TokenBridgeIDPRuntimeApi<Block>,
 {
 	type InherentDataProviders = (
@@ -102,6 +133,9 @@ where
 		MidnightCNightObservationInherentDataProvider,
 		FederatedAuthorityInherentDataProvider,
 		TokenBridgeInherentDataProvider<BridgeRecipient>,
+		CandidateRegistrationsInherentDataProvider,
+		NightStakingInherentDataProvider,
+		SnapshotInherentDataProvider,
 	);
 
 	async fn create_inherent_data_providers(
@@ -114,9 +148,12 @@ where
 			client,
 			mc_hash_data_source,
 			authority_selection_data_source,
+			candidate_registrations_data_source,
 			cnight_observation_data_source,
 			federated_authority_observation_data_source,
 			bridge_data_source,
+			night_staking_data_source,
+			snapshot_data_source,
 		} = self;
 
 		let CreateInherentDataConfig { mc_epoch_config, sc_slot_config, time_source, .. } = config;
@@ -140,6 +177,11 @@ where
 			e
 		})?;
 
+		let registered_candidates =
+			registered_candidates(client.as_ref(), parent_hash).map_err(|e| {
+				log::warn!("Failed to read registered candidates for proposal: {e}");
+				e
+			})?;
 		let ariadne_data_provider = AriadneIDP::new(
 			client.as_ref(),
 			sc_slot_config,
@@ -147,6 +189,7 @@ where
 			parent_hash,
 			*slot,
 			authority_selection_data_source.as_ref(),
+			&registered_candidates,
 			mc_hash.mc_epoch(),
 		)
 		.await
@@ -190,6 +233,42 @@ where
 			e
 		})?;
 
+		let candidate_registrations = candidate_registrations_idp(
+			client.as_ref(),
+			candidate_registrations_data_source.as_ref(),
+			parent_hash,
+			&mc_hash.mc_hash(),
+		)
+		.await
+		.map_err(|e| {
+			log::warn!("Failed to create candidate_registrations inherent data for proposal: {e}");
+			e
+		})?;
+
+		let night_staking = night_staking_idp(
+			client.as_ref(),
+			night_staking_data_source.as_ref(),
+			parent_hash,
+			&mc_hash.mc_hash(),
+		)
+		.await
+		.map_err(|e| {
+			log::warn!("Failed to create night_staking inherent data for proposal: {e}");
+			e
+		})?;
+
+		let snapshot = snapshot_idp(
+			client.as_ref(),
+			snapshot_data_source.as_ref(),
+			parent_hash,
+			&mc_hash.mc_hash(),
+		)
+		.await
+		.map_err(|e| {
+			log::warn!("Failed to create snapshot inherent data for proposal: {e}");
+			e
+		})?;
+
 		Ok((
 			slot,
 			timestamp,
@@ -198,6 +277,9 @@ where
 			cnight_observation,
 			federated_authority,
 			bridge,
+			candidate_registrations,
+			night_staking,
+			snapshot,
 		))
 	}
 }
@@ -210,10 +292,13 @@ pub struct VerifierCIDP<T> {
 	client: Arc<T>,
 	mc_hash_data_source: Arc<dyn McHashDataSource + Send + Sync>,
 	authority_selection_data_source: Arc<dyn AuthoritySelectionDataSource + Send + Sync>,
+	candidate_registrations_data_source: Arc<dyn CandidateRegistrationsDataSource + Send + Sync>,
 	cnight_observation_data_source: Arc<dyn MidnightCNightObservationDataSource + Send + Sync>,
 	federated_authority_observation_data_source:
 		Arc<dyn FederatedAuthorityObservationDataSource + Send + Sync>,
 	bridge_data_source: Arc<dyn TokenBridgeDataSource<BridgeRecipient> + Send + Sync>,
+	night_staking_data_source: Arc<dyn NightStakingDataSource + Send + Sync>,
+	snapshot_data_source: Arc<dyn SnapshotDataSource + Send + Sync>,
 }
 
 // Manual impl: a derive would require `T: Clone`, but the client is only ever held behind an `Arc`.
@@ -224,11 +309,14 @@ impl<T> Clone for VerifierCIDP<T> {
 			client: self.client.clone(),
 			mc_hash_data_source: self.mc_hash_data_source.clone(),
 			authority_selection_data_source: self.authority_selection_data_source.clone(),
+			candidate_registrations_data_source: self.candidate_registrations_data_source.clone(),
 			cnight_observation_data_source: self.cnight_observation_data_source.clone(),
 			federated_authority_observation_data_source: self
 				.federated_authority_observation_data_source
 				.clone(),
 			bridge_data_source: self.bridge_data_source.clone(),
+			night_staking_data_source: self.night_staking_data_source.clone(),
+			snapshot_data_source: self.snapshot_data_source.clone(),
 		}
 	}
 }
@@ -255,6 +343,7 @@ where
 		>,
 	T::Api: CNightObservationApi<Block>,
 	T::Api: FederatedAuthorityObservationApi<Block>,
+	T::Api: DecentralizationApis<Block>,
 	T::Api: TokenBridgeIDPRuntimeApi<Block>,
 {
 	type InherentDataProviders = (
@@ -263,6 +352,9 @@ where
 		MidnightCNightObservationInherentDataProvider,
 		FederatedAuthorityInherentDataProvider,
 		TokenBridgeInherentDataProvider<BridgeRecipient>,
+		CandidateRegistrationsInherentDataProvider,
+		NightStakingInherentDataProvider,
+		SnapshotInherentDataProvider,
 	);
 
 	async fn create_inherent_data_providers(
@@ -275,9 +367,12 @@ where
 			client,
 			mc_hash_data_source,
 			authority_selection_data_source,
+			candidate_registrations_data_source,
 			cnight_observation_data_source,
 			federated_authority_observation_data_source,
 			bridge_data_source,
+			night_staking_data_source,
+			snapshot_data_source,
 		} = self;
 
 		let CreateInherentDataConfig { mc_epoch_config, sc_slot_config, time_source, .. } = config;
@@ -322,6 +417,11 @@ where
 			}
 		};
 
+		let registered_candidates =
+			registered_candidates(client.as_ref(), parent_hash).map_err(|e| {
+				log::warn!("Failed to read registered candidates for verification: {e}");
+				e
+			})?;
 		let ariadne_data_provider = AriadneIDP::new(
 			client.as_ref(),
 			sc_slot_config,
@@ -329,6 +429,7 @@ where
 			parent_hash,
 			verified_block_slot,
 			authority_selection_data_source.as_ref(),
+			&registered_candidates,
 			mc_state_reference.epoch,
 		)
 		.await
@@ -361,6 +462,40 @@ where
 			e
 		})?;
 
+		let candidate_registrations = candidate_registrations_idp(
+			client.as_ref(),
+			candidate_registrations_data_source.as_ref(),
+			parent_hash,
+			&mc_hash,
+		)
+		.await
+		.map_err(|e| {
+			log::warn!(
+				"Failed to create candidate_registrations inherent data for verification: {e}"
+			);
+			e
+		})?;
+
+		let night_staking = night_staking_idp(
+			client.as_ref(),
+			night_staking_data_source.as_ref(),
+			parent_hash,
+			&mc_hash,
+		)
+		.await
+		.map_err(|e| {
+			log::warn!("Failed to create night_staking inherent data for verification: {e}");
+			e
+		})?;
+
+		let snapshot =
+			snapshot_idp(client.as_ref(), snapshot_data_source.as_ref(), parent_hash, &mc_hash)
+				.await
+				.map_err(|e| {
+					log::warn!("Failed to create snapshot inherent data for verification: {e}");
+					e
+				})?;
+
 		let bridge = TokenBridgeInherentDataProvider::new(
 			client.as_ref(),
 			parent_hash,
@@ -373,7 +508,16 @@ where
 			e
 		})?;
 
-		Ok((timestamp, ariadne_data_provider, cnight_observation, federated_authority, bridge))
+		Ok((
+			timestamp,
+			ariadne_data_provider,
+			cnight_observation,
+			federated_authority,
+			bridge,
+			candidate_registrations,
+			night_staking,
+			snapshot,
+		))
 	}
 }
 
@@ -500,6 +644,92 @@ fn timestamp_and_slot_cidp(
 		slot_duration,
 	);
 	(slot, timestamp)
+}
+
+/// The registered candidates committee selection takes: none without the
+/// `decentralization` pallets.
+fn registered_candidates<'a, T>(
+	client: &'a T,
+	parent_hash: <Block as BlockT>::Hash,
+) -> Result<RegisteredCandidatesForSelection<'a>, Box<dyn Error + Send + Sync>>
+where
+	T: ProvideRuntimeApi<Block> + Sync,
+	T::Api: DecentralizationApis<Block>,
+{
+	#[cfg(feature = "decentralization")]
+	return RegisteredCandidatesForSelection::new(client, parent_hash);
+	#[cfg(not(feature = "decentralization"))]
+	return {
+		let _ = (client, parent_hash);
+		Ok(RegisteredCandidatesForSelection::from_fn(|_| Ok(Vec::new())))
+	};
+}
+
+/// Registration events since the runtime's cursor; none without the `decentralization`
+/// pallets.
+async fn candidate_registrations_idp<T>(
+	client: &T,
+	data_source: &(dyn CandidateRegistrationsDataSource + Send + Sync),
+	parent_hash: <Block as BlockT>::Hash,
+	mc_hash: &McBlockHash,
+) -> Result<CandidateRegistrationsInherentDataProvider, Box<dyn Error + Send + Sync>>
+where
+	T: ProvideRuntimeApi<Block>,
+	T::Api: DecentralizationApis<Block>,
+{
+	#[cfg(feature = "decentralization")]
+	return CandidateRegistrationsInherentDataProvider::new(
+		client,
+		data_source,
+		parent_hash,
+		mc_hash,
+	)
+	.await;
+	#[cfg(not(feature = "decentralization"))]
+	return {
+		let _ = (client, data_source, parent_hash, mc_hash);
+		Ok(CandidateRegistrationsInherentDataProvider { observation: None })
+	};
+}
+
+/// Lock events since the runtime's cursor; none without the `decentralization` pallets.
+async fn night_staking_idp<T>(
+	client: &T,
+	data_source: &(dyn NightStakingDataSource + Send + Sync),
+	parent_hash: <Block as BlockT>::Hash,
+	mc_hash: &McBlockHash,
+) -> Result<NightStakingInherentDataProvider, Box<dyn Error + Send + Sync>>
+where
+	T: ProvideRuntimeApi<Block>,
+	T::Api: DecentralizationApis<Block>,
+{
+	#[cfg(feature = "decentralization")]
+	return NightStakingInherentDataProvider::new(client, data_source, parent_hash, mc_hash).await;
+	#[cfg(not(feature = "decentralization"))]
+	return {
+		let _ = (client, data_source, parent_hash, mc_hash);
+		Ok(NightStakingInherentDataProvider { observation: None })
+	};
+}
+
+/// What is due of the stake snapshot; nothing without the `decentralization` pallets.
+async fn snapshot_idp<T>(
+	client: &T,
+	data_source: &(dyn SnapshotDataSource + Send + Sync),
+	parent_hash: <Block as BlockT>::Hash,
+	mc_hash: &McBlockHash,
+) -> Result<SnapshotInherentDataProvider, Box<dyn Error + Send + Sync>>
+where
+	T: ProvideRuntimeApi<Block>,
+	T::Api: DecentralizationApis<Block>,
+{
+	#[cfg(feature = "decentralization")]
+	return SnapshotInherentDataProvider::new(client, data_source, parent_hash, mc_hash).await;
+	#[cfg(not(feature = "decentralization"))]
+	return {
+		let _ = (client, data_source, parent_hash, mc_hash);
+		Ok(SnapshotInherentDataProvider { observation: None })
+	};
 }
 
 #[cfg(test)]
