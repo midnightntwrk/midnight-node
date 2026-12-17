@@ -27,6 +27,7 @@ use core::marker::PhantomData;
 pub trait WeightInfo {
 	fn set_pool_stake(n: u32) -> Weight;
 	fn set_stake_rows(n: u32, p: u32) -> Weight;
+	fn lock_pass_page(s: u32, a: u32, k: u32) -> Weight;
 }
 
 /// Weights for `pallet_snapshot` using the Substrate node and recommended hardware.
@@ -56,6 +57,23 @@ impl<T: frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().writes(5_u64))
 			.saturating_add(T::DbWeight::get().writes(4_u64.saturating_mul(p.into())))
 	}
+
+	/// One lock pass page: `s` staking and `a` address locks counted, `k` entries visited
+	/// but not counted. Measured with `benchmark pallet` (50 steps, 20 repeats, compiled
+	/// Wasm) on a development workstation, not reference hardware, one benchmark per kind
+	/// of entry: 4.6 µs, a read and a write per staking lock; 9.8 µs, three reads and three
+	/// writes per address lock, its copy and its two address maps; 2.2 µs and a read per
+	/// entry skipped.
+	fn lock_pass_page(s: u32, a: u32, k: u32) -> Weight {
+		Weight::from_parts(35_000_000, 260)
+			.saturating_add(Weight::from_parts(4_600_000, 119).saturating_mul(s.into()))
+			.saturating_add(Weight::from_parts(9_800_000, 119).saturating_mul(a.into()))
+			.saturating_add(Weight::from_parts(2_200_000, 119).saturating_mul(k.into()))
+			.saturating_add(T::DbWeight::get().reads(11_u64))
+			.saturating_add(T::DbWeight::get().reads((s + 3 * a + k).into()))
+			.saturating_add(T::DbWeight::get().writes(7_u64))
+			.saturating_add(T::DbWeight::get().writes((s + 3 * a).into()))
+	}
 }
 
 // For backwards compatibility and tests.
@@ -64,6 +82,9 @@ impl WeightInfo for () {
 		Weight::zero()
 	}
 	fn set_stake_rows(_n: u32, _p: u32) -> Weight {
+		Weight::zero()
+	}
+	fn lock_pass_page(_s: u32, _a: u32, _k: u32) -> Weight {
 		Weight::zero()
 	}
 }

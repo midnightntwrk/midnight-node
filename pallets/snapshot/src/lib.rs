@@ -178,6 +178,16 @@ pub trait SnapshotLocksSource {
 	/// by the snapshot point of `settled + 1`, and returns how many. Resumes where the last
 	/// call stopped; fewer than `max` means nothing is left.
 	fn prune_spent(settled: McEpochNumber, max: u32) -> u32;
+
+	/// Stores `locks` as locks naming `pool_id`, counted by `snapshot` or, if not `counted`,
+	/// visited but not counted by it, with lock events read through its snapshot point.
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_locks(
+		snapshot: McEpochNumber,
+		pool_id: MainchainKeyHash,
+		locks: alloc::vec::Vec<midnight_primitives_snapshot::SnapshotLock>,
+		counted: bool,
+	);
 }
 
 #[frame_support::pallet]
@@ -914,7 +924,7 @@ pub mod pallet {
 		/// One block's share of the lock pass: one page of one pool's locks, at most
 		/// `MaxLocksVisitedPerBlock` entries visited. Waits while lock events have not been
 		/// read through the snapshot point.
-		fn lock_pass_step() -> Weight {
+		pub(crate) fn lock_pass_step() -> Weight {
 			let db = T::DbWeight::get();
 			let Some(mut cursor) = CurrentLocks::<T>::get() else {
 				return db.reads(1);
@@ -931,7 +941,11 @@ pub mod pallet {
 			else {
 				return visited;
 			};
-			let written = locks.len() as u64;
+			let staking = locks.iter().filter(|l| !l.is_address_lock()).count() as u32;
+			let address = locks.len() as u32 - staking;
+			// The source reports only the locks it counted; the rest of the page it visited
+			// is charged as skipped.
+			let skipped = max_visited.saturating_sub(staking + address);
 			let cnight: u128 = locks.iter().map(|l| l.cnight).fold(0, u128::saturating_add);
 			// Fixed with the headers, which start the pass.
 			if let Some(weights) = SnapshotStakeWeights::<T>::get(cursor.snapshot) {
@@ -976,7 +990,7 @@ pub mod pallet {
 			} else {
 				CurrentLocks::<T>::put(cursor);
 			}
-			visited.saturating_add(db.writes(written.saturating_add(4)))
+			T::WeightInfo::lock_pass_page(staking, address, skipped)
 		}
 
 		/// Records the weights noted at the start of the previous block under every epoch that

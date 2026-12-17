@@ -261,6 +261,25 @@ impl SnapshotLocksSource for MockLocks {
 			if p.1.is_empty() { 0 } else { p.1.remove(0) }
 		})
 	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_locks(
+		snapshot: McEpochNumber,
+		pool_id: MainchainKeyHash,
+		locks: Vec<SnapshotLock>,
+		counted: bool,
+	) {
+		LOCKS.with(|l| {
+			let (through, stored) = &mut *l.borrow_mut();
+			*through = (*through).max(snapshot.0);
+			// Thread-local, so earlier benchmark runs' locks are still here.
+			stored.retain(|(pool, _)| *pool != pool_id);
+			// The mock has no entries that are visited but not counted.
+			if counted {
+				stored.extend(locks.into_iter().map(|lock| (pool_id, lock)));
+			}
+		});
+	}
 }
 
 impl pallet_snapshot::Config for Test {
