@@ -405,6 +405,14 @@ mod tests {
 		assert!(try_get_default_storage::<ParityDb>().is_none());
 	}
 
+	/// A `StateKey` whose ledger version this binary does not dispatch is unknown, not missing.
+	#[test]
+	fn ledger_state_stored_is_none_for_an_unsupported_version() {
+		assert_eq!(super::ledger_state_stored(false, b"midnight:ledger-state[v99]:"), None);
+		assert_eq!(super::ledger_state_stored(false, b"not a state key"), None);
+		assert!(!super::has_ledger_state(false, b"midnight:ledger-state[v99]:"));
+	}
+
 	/// Ledger-state versions whose `StateKey` contract is pinned by tests: zero end-of-block
 	/// `block_fullness` and a golden block-0 `StateKey` shared with midnight-indexer.
 	const STATE_KEY_CONTRACT_VERSIONS: &[u32] = &[13, 18, 19];
