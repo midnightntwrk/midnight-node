@@ -1420,3 +1420,17 @@ mod midnight_tx_extension {
 		});
 	}
 }
+
+/// Nodes hold the cNIGHT observation frontier only on runtimes reporting this API
+/// version, so the runtime must report it.
+#[test]
+fn runtime_reports_the_frontier_holding_cnight_observation_api() {
+	use midnight_primitives_cnight_observation::{
+		CNightObservationApi, FRONTIER_HOLDS_API_VERSION,
+	};
+	use sp_api::RuntimeApiInfo;
+	assert_eq!(
+		crate::VERSION.api_version(&<dyn CNightObservationApi<crate::Block>>::ID),
+		Some(FRONTIER_HOLDS_API_VERSION)
+	);
+}
