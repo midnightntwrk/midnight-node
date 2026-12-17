@@ -135,15 +135,21 @@ observed_async_trait!(
 			data_checkpoint: BridgeDataCheckpoint,
 			max_transfers: u32,
 			current_mc_block_hash: McBlockHash,
-		) -> Result<
-			(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
-			Box<dyn std::error::Error + Send + Sync>,
-		> {
+		) -> Result<TransfersQueryResult<RecipientAddress>, Box<dyn std::error::Error + Send + Sync>>
+		{
 			self.set_cache_mc_scripts(main_chain_scripts.clone()).await;
 
 			let to_block = self.get_block_by_hash(&current_mc_block_hash).await?.number.into();
 
-			let resolved_checkpoint = self.resolve_data_checkpoint(&data_checkpoint).await?;
+			let Some(resolved_checkpoint) = self.resolve_data_checkpoint(&data_checkpoint).await?
+			else {
+				return Ok(TransfersQueryResult::CheckpointNotFound);
+			};
+			if let Some(after_reference) =
+				checkpoint_after_reference(&resolved_checkpoint, to_block)
+			{
+				return Ok(after_reference);
+			}
 
 			let max_txs = max_txs_to_read(max_transfers);
 
@@ -263,38 +269,40 @@ impl CachedTokenBridgeDataSourceImpl {
 			.map(|block| block.number.into()))
 	}
 
+	/// Position of the checkpoint transaction, `None` if it is not on Cardano
 	async fn resolve_tx_position(
 		&self,
 		tx_hash: &McTxHash,
-	) -> Result<TxOrderingKey, Box<dyn Error + Send + Sync>> {
+	) -> Result<Option<TxOrderingKey>, Box<dyn Error + Send + Sync>> {
 		if let Some(position) = self.cache.lock().await.try_resolve_tx_position_from_cache(tx_hash)
 		{
-			return Ok(position);
+			return Ok(Some(position));
 		}
-		let TxBlockInfo { block_number, tx_ix } =
-			get_block_info_for_tx_hash(&self.pool, (*tx_hash).into())
-				.await?
-				.ok_or(format!("Could not find block info for tx: {tx_hash:?}"))?;
-		Ok((block_number, tx_ix))
+		Ok(get_block_info_for_tx_hash(&self.pool, (*tx_hash).into())
+			.await?
+			.map(|TxBlockInfo { block_number, tx_ix }| (block_number, tx_ix)))
 	}
 
+	/// `None` if the checkpoint transaction is not on Cardano
 	async fn resolve_data_checkpoint(
 		&self,
 		data_checkpoint: &BridgeDataCheckpoint,
-	) -> Result<ResolvedBridgeDataCheckpoint, Box<dyn Error + Send + Sync>> {
-		match data_checkpoint {
+	) -> Result<Option<ResolvedBridgeDataCheckpoint>, Box<dyn Error + Send + Sync>> {
+		Ok(match data_checkpoint {
 			BridgeDataCheckpoint::Block(number) => {
-				Ok(ResolvedBridgeDataCheckpoint::Block { number: (*number).into() })
+				Some(ResolvedBridgeDataCheckpoint::Block { number: (*number).into() })
 			},
 			BridgeDataCheckpoint::Tx(tx_hash) => {
-				let (block_number, tx_ix) = self.resolve_tx_position(tx_hash).await?;
-				Ok(ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix })
+				self.resolve_tx_position(tx_hash).await?.map(|(block_number, tx_ix)| {
+					ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix }
+				})
 			},
 			BridgeDataCheckpoint::TxReserveTransfer(tx) => {
-				let (block_number, tx_ix) = self.resolve_tx_position(tx).await?;
-				Ok(ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix })
+				self.resolve_tx_position(tx).await?.map(|(block_number, tx_ix)| {
+					ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix }
+				})
 			},
-		}
+		})
 	}
 
 	async fn get_block_by_hash(

@@ -387,19 +387,29 @@ pub mod pallet {
 			Ok(())
 		}
 
-		/// Changes the main chain scripts used for observing native token transfers along with a new data checkpoint.
+		/// Changes the main chain scripts used for observing native token transfers, the data
+		/// checkpoint, or both. A `None` argument leaves the stored value unchanged.
+		///
+		/// The data checkpoint advances with every block that handles transfers, so a value fixed
+		/// at proposal time is stale by the time a governance motion executes. Pass one only to
+		/// switch the bridge on or to move the checkpoint deliberately. Observation stays inactive
+		/// until both scripts with non-empty addresses and a checkpoint are stored.
 		///
 		/// This extrinsic must be run either using `sudo` or some other chain governance mechanism.
-		#[pallet::call_index(1)]
+		#[pallet::call_index(2)]
 		#[pallet::weight(T::WeightInfo::set_main_chain_scripts())]
 		pub fn set_main_chain_scripts(
 			origin: OriginFor<T>,
-			new_scripts: MainChainScripts,
-			data_checkpoint: BridgeDataCheckpoint,
+			new_scripts: Option<MainChainScripts>,
+			data_checkpoint: Option<BridgeDataCheckpoint>,
 		) -> DispatchResult {
 			T::GovernanceOrigin::ensure_origin(origin)?;
-			MainChainScriptsConfiguration::<T>::put(new_scripts);
-			DataCheckpoint::<T>::put(data_checkpoint);
+			if let Some(new_scripts) = new_scripts {
+				MainChainScriptsConfiguration::<T>::put(new_scripts);
+			}
+			if let Some(data_checkpoint) = data_checkpoint {
+				DataCheckpoint::<T>::put(data_checkpoint);
+			}
 			Ok(())
 		}
 	}
