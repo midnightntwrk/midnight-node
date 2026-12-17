@@ -7,7 +7,10 @@ license-file.workspace = true
 
 [dependencies]
 parity-scale-codec.workspace = true
+midnight-primitives-candidate-registrations.workspace = true
 midnight-primitives-cnight-observation.workspace = true
+midnight-primitives-night-staking.workspace = true
+midnight-primitives-snapshot.workspace = true
 midnight-primitives-federated-authority-observation.workspace = true
 async-trait = { workspace = true, optional = true }
 sidechain-domain.workspace = true
@@ -19,10 +22,13 @@ sp-core.workspace = true
 sp-keyring.workspace = true
 thiserror = { workspace = true, optional = true }
 cardano-serialization-lib = { workspace = true, optional = true }
+minicbor = { workspace = true, optional = true }
 sqlx = { version = "0.8.5",  optional = true,  default-features = false, features = ["runtime-tokio-rustls", "postgres", "macros", "chrono", "migrate", "bigdecimal", "json"]}
 db-sync-sqlx = { workspace = true, optional = true }
 log.workspace = true
 prometheus-endpoint = { workspace = true, optional = true }
+itertools = { workspace = true, optional = true }
+rand = { workspace = true }
 authority-selection-inherents = { workspace = true, features = ["std"], optional = true }
 partner-chains-plutus-data = { workspace = true, optional = true }
 figment = { workspace = true, optional = true }
@@ -31,6 +37,7 @@ serde = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["full"], optional = true }
 
 [dev-dependencies]
+testcontainers = { workspace = true, features = ["watchdog"] }
 tokio = { workspace = true, features = ["full"]}
 
 [features]
@@ -38,9 +45,12 @@ default = ["std"]
 std = [
     "parity-scale-codec/std",
     "sp-runtime/std",
+    "midnight-primitives-candidate-registrations/std",
     "sidechain-domain/std",
     "midnight-primitives-federated-authority-observation/std",
     "midnight-primitives-cnight-observation/std",
+    "midnight-primitives-night-staking/std",
+    "midnight-primitives-snapshot/std",
     "async-trait",
     "sp-inherents/std",
     "sp-api/std",
@@ -49,10 +59,14 @@ std = [
     "sp-keyring/std",
     "thiserror",
     "cardano-serialization-lib",
+    "minicbor",
     "sqlx",
     "db-sync-sqlx",
     "log/std",
     "prometheus-endpoint",
+    "itertools",
+    "rand/std",
+    "rand/thread_rng",
     "authority-selection-inherents",
     "partner-chains-plutus-data",
     "figment",

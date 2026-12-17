@@ -33,6 +33,17 @@ pub fn is_unlock_to_treasury_system_tx(tx: &SystemTransaction) -> bool {
 	matches!(tx, SystemTransaction::UnlockToTreasury { .. })
 }
 
+/// The block-rewards operations: crediting reward addresses out of `block_reward_pool`
+/// (`DistributeNight` of kind `Reward`) and paying the treasury out of it.
+pub fn is_rewards_system_tx(tx: &SystemTransaction) -> bool {
+	use crate::ledger_10::mn_ledger_local::structure::ClaimKind;
+	matches!(
+		tx,
+		SystemTransaction::DistributeNight(ClaimKind::Reward, _)
+			| SystemTransaction::PayBlockRewardsToTreasury { .. }
+	)
+}
+
 /// Not applicable to ledger-10: the block-rewards-to-treasury system tx was
 /// removed for v9 (only the ledger-8 bridge exposes this host fn, so the ledger-8
 /// WASM can be executed across the 8->9 hardfork).

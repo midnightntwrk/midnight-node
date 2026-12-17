@@ -1,5 +1,5 @@
 use crate::MaybeFromCandidateKeys;
-use crate::authority_selection_inputs::AuthoritySelectionInputs;
+use crate::authority_selection_inputs::{AuthoritySelectionInputs, RegisteredCandidate};
 use crate::filter_invalid_candidates::RegisterValidatorSignedMessage;
 use crate::select_authorities::select_authorities;
 use hex_literal::hex;
@@ -195,7 +195,6 @@ fn ariadne_all_permissioned_test() {
 		d_parameter,
 	);
 	let calculated_committee = select_authorities::<AccountId, AccountKeys, MaxValidators>(
-		UtxoId::default(),
 		authority_selection_inputs,
 		ScEpochNumber::zero(),
 	);
@@ -227,7 +226,6 @@ fn ariadne_only_permissioned_candidates_are_present_test() {
 		d_parameter,
 	);
 	let calculated_committee = select_authorities::<AccountId, AccountKeys, MaxValidators>(
-		UtxoId::default(),
 		authority_selection_inputs,
 		ScEpochNumber::zero(),
 	);
@@ -259,7 +257,6 @@ fn ariadne_3_to_2_test() {
 		d_parameter,
 	);
 	let calculated_committee = select_authorities::<AccountId, AccountKeys, MaxValidators>(
-		UtxoId::default(),
 		authority_selection_inputs,
 		ScEpochNumber::zero(),
 	);
@@ -290,7 +287,6 @@ fn ariadne_3_to_2_with_more_available_candidates_test() {
 		d_parameter,
 	);
 	let calculated_committee = select_authorities::<AccountId, AccountKeys, MaxValidators>(
-		UtxoId::default(),
 		authority_selection_inputs,
 		ScEpochNumber::zero(),
 	);
@@ -328,7 +324,6 @@ fn ariadne_4_to_7_test() {
 		d_parameter,
 	);
 	let calculated_committee = select_authorities::<AccountId, AccountKeys, MaxValidators>(
-		UtxoId::default(),
 		authority_selection_inputs,
 		ScEpochNumber::zero(),
 	);
@@ -355,7 +350,6 @@ fn ariadne_does_not_return_empty_committee() {
 		DParameter { num_permissioned_candidates: 1, num_registered_candidates: 1 },
 	);
 	let calculated_committee = select_authorities::<AccountId, AccountKeys, MaxValidators>(
-		UtxoId::default(),
 		authority_selection_inputs,
 		ScEpochNumber::zero(),
 	);
@@ -366,47 +360,18 @@ fn ariadne_does_not_return_empty_committee() {
 
 const DUMMY_EPOCH_NONCE: &[u8] = &[1u8, 2u8, 3u8];
 
-fn create_epoch_candidates_idp(validators: &[MockValidator]) -> Vec<CandidateRegistrations> {
+fn create_epoch_candidates_idp(validators: &[MockValidator]) -> Vec<RegisteredCandidate> {
 	let mainchain_key_pair: ed25519::Pair = ed25519::Pair::from_seed_slice(&[7u8; 32]).unwrap();
 
-	let candidates: Vec<CandidateRegistrations> = validators
+	validators
 		.iter()
-		.map(|validator| {
-			let signed_message = RegisterValidatorSignedMessage {
-				genesis_utxo: UtxoId::default(),
-				sidechain_pub_key: validator.sidechain_pub_key().0,
-				registration_utxo: UtxoId::default(),
-			};
-
-			let signed_message_encoded = minicbor::to_vec(signed_message.to_datum()).unwrap();
-
-			let mainchain_signature = mainchain_key_pair.sign(&signed_message_encoded[..]);
-			let sidechain_signature = validator.ecdsa_pair().sign(&signed_message_encoded[..]);
-			let sidechain_signature_bytes_no_recovery = sidechain_signature.0[..64].to_vec();
-
-			let registration_data = RegistrationData {
-				registration_utxo: signed_message.registration_utxo,
-				sidechain_signature: SidechainSignature(
-					sidechain_signature_bytes_no_recovery.clone(),
-				),
-				mainchain_signature: MainchainSignature(mainchain_signature.0),
-				cross_chain_signature: CrossChainSignature(sidechain_signature_bytes_no_recovery),
-				sidechain_pub_key: validator.sidechain_pub_key(),
-				keys: validator.keys(),
-				cross_chain_pub_key: CrossChainPublicKey(validator.sidechain_pub_key().0),
-				utxo_info: UtxoInfo::default(),
-				tx_inputs: vec![signed_message.registration_utxo],
-			};
-
-			CandidateRegistrations {
-				stake_pool_public_key: StakePoolPublicKey(mainchain_key_pair.public().0),
-				registrations: vec![registration_data],
-				stake_delegation: Some(StakeDelegation(validator.stake)),
-			}
+		.map(|validator| RegisteredCandidate {
+			pool_id: MainchainKeyHash::from_vkey(&mainchain_key_pair.public().0),
+			cross_chain_pub_key: validator.sidechain_pub_key(),
+			keys: validator.keys(),
+			stake: StakeDelegation(validator.stake),
 		})
-		.collect();
-
-	candidates
+		.collect()
 }
 
 pub fn create_authority_selection_inputs(
@@ -460,4 +425,66 @@ fn maybe_from_candidate_keys_extracts_returns_none_when_some_key_is_missing() {
 		bytes: [1u8; 32].to_vec(),
 	};
 	assert_eq!(AccountKeys::maybe_from(&CandidateKeys(vec![key1])), None);
+}
+
+#[test]
+fn registered_seats_carry_their_pool_id() {
+	let d_parameter = DParameter { num_permissioned_candidates: 0, num_registered_candidates: 2 };
+	let mut inputs = create_authority_selection_inputs(&[], &[], d_parameter);
+	let pool_id = MainchainKeyHash([9; 28]);
+	inputs.registered_candidates = vec![RegisteredCandidate {
+		pool_id,
+		cross_chain_pub_key: DAVE.sidechain_pub_key(),
+		keys: DAVE.keys(),
+		stake: StakeDelegation(DAVE.stake),
+	}];
+
+	let committee =
+		select_authorities::<AccountId, AccountKeys, MaxValidators>(inputs, ScEpochNumber::zero())
+			.unwrap();
+
+	assert_eq!(committee.len(), 2);
+	for member in committee {
+		assert_eq!(
+			member,
+			crate::CommitteeMember::Registered {
+				id: DAVE.account_id(),
+				keys: DAVE.session_keys(),
+				pool_id
+			}
+		);
+	}
+}
+
+#[test]
+fn invalid_registered_candidates_are_filtered_out() {
+	let valid = |validator: &MockValidator| RegisteredCandidate {
+		pool_id: MainchainKeyHash([validator.stake as u8; 28]),
+		cross_chain_pub_key: validator.sidechain_pub_key(),
+		keys: validator.keys(),
+		stake: StakeDelegation(validator.stake),
+	};
+	let no_stake = RegisteredCandidate { stake: StakeDelegation(0), ..valid(&ALICE) };
+	let bad_cross_chain_key =
+		RegisteredCandidate { cross_chain_pub_key: SidechainPublicKey(vec![2; 32]), ..valid(&BOB) };
+	let missing_key = RegisteredCandidate {
+		keys: CandidateKeys(vec![CandidateKey {
+			id: *b"sr25",
+			bytes: CHARLIE.session_keys().aura.encode(),
+		}]),
+		..valid(&CHARLIE)
+	};
+
+	let filtered = crate::filter_invalid_registered_candidates::<AccountId, AccountKeys>(vec![
+		no_stake,
+		bad_cross_chain_key,
+		missing_key,
+		valid(&DAVE),
+	]);
+
+	let accepted: Vec<_> = filtered
+		.into_iter()
+		.map(|(candidate, weight)| (account_id_to_name(candidate.account_id().clone()), weight))
+		.collect();
+	assert_eq!(accepted, vec![("dave", u128::from(DAVE.stake))]);
 }

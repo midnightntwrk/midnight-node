@@ -126,9 +126,9 @@ use alloc::vec::*;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
 use scale_info::TypeInfo;
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "std")]
-use sidechain_domain::McBlockHash;
-use sidechain_domain::{AssetId, AssetName, MainchainAddress, McBlockNumber, McTxHash, PolicyId};
+use sidechain_domain::{
+	AssetId, AssetName, MainchainAddress, McBlockHash, McBlockNumber, McTxHash, PolicyId, UtxoId,
+};
 use sp_inherents::*;
 
 #[cfg(feature = "std")]
@@ -258,7 +258,9 @@ impl<RecipientAddress> BridgeTransferV1<RecipientAddress> {
 	/// This is a conscious trade-off in favor of code simplicity over marginal performance gain.
 	pub fn checkpoint(&self) -> BridgeDataCheckpoint {
 		match self.recipient {
-			TransferRecipient::Reserve => BridgeDataCheckpoint::TxReserveTransfer(self.mc_tx_hash),
+			TransferRecipient::Reserve { .. } => {
+				BridgeDataCheckpoint::TxReserveTransfer(self.mc_tx_hash)
+			},
 			TransferRecipient::Address { .. } | TransferRecipient::Invalid => {
 				BridgeDataCheckpoint::Tx(self.mc_tx_hash)
 			},
@@ -277,12 +279,52 @@ pub enum TransferRecipient<RecipientAddress> {
 		/// Address of the transfer recipient
 		recipient: RecipientAddress,
 	},
-	/// Transfer to the reserve
+	/// Transfer to the reserve: NIGHT that left the Reserve, a Reserve release under Midnight's
+	/// Reserve logic
 	#[codec(index = 1)]
-	Reserve,
+	Reserve {
+		/// What the transaction did to the Reserve's state
+		release: ReserveRelease,
+	},
 	/// Invalid transfer. Amount was deposited but kind designation / recipient was not encoded properly
 	#[codec(index = 2)]
 	Invalid,
+}
+
+/// The Cardano side of a Reserve release, as Midnight's Reserve logic (`reserve_logic_v2`) records
+/// it in the inline datum of the Reserve's state UTXO, the one holding the forever NFT
+///
+/// A field is `None` when the transaction does not have it in that form, which no transaction the
+/// Reserve logic accepts does: the runtime decides what to make of such a transaction.
+#[derive(
+	Clone, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, PartialEq, Eq, MaxEncodedLen,
+)]
+pub struct ReserveRelease {
+	/// Hash of the Cardano block that holds the transaction
+	pub cardano_block_hash: McBlockHash,
+	/// Number of the Cardano block that holds the transaction
+	pub cardano_block_number: u32,
+	/// The Reserve state UTXO the transaction spent
+	pub reserve_input: Option<UtxoId>,
+	/// The Reserve state before the transaction
+	pub state_before: Option<ReserveRewardState>,
+	/// The Reserve state after the transaction
+	pub state_after: Option<ReserveRewardState>,
+}
+
+/// The Reserve's release state: `reserve_logic_v2`'s `ReserveRewardState` datum
+#[derive(
+	Clone, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, PartialEq, Eq, MaxEncodedLen,
+)]
+pub struct ReserveRewardState {
+	/// NIGHT the release curve has not released yet, in STAR
+	pub curve_remaining_star: u128,
+	/// NIGHT released so far, in STAR
+	pub cumulative_released_star: u128,
+	/// POSIX time in milliseconds at which the next release interval starts
+	pub next_interval_start_ms: u64,
+	/// Whether releases are paused
+	pub paused: bool,
 }
 
 /// Structure representing all token bridge transfers incoming from Cardano that are to be
@@ -324,11 +366,93 @@ impl IsFatalError for InherentError {
 pub enum TokenBridgeInherentDataProvider<RecipientAddress> {
 	/// Inert IDP. Will not provide inherent data and will never fail.
 	Inert,
-	/// Version 1
+	/// Version 1: for pallet version 1, whose reserve transfers carry no [ReserveRelease]
+	///
+	/// The data is encoded as [pallet_v1::TokenBridgeTransfers], which leaves out every
+	/// [TransferRecipient::Reserve]'s `release`.
 	ActiveV1 {
 		/// Token bridge transfer data
 		data: TokenBridgeTransfersV1<RecipientAddress>,
 	},
+	/// Version 2: for pallet version 2, whose reserve transfers carry a [ReserveRelease]
+	ActiveV2 {
+		/// Token bridge transfer data
+		data: TokenBridgeTransfersV1<RecipientAddress>,
+	},
+}
+
+/// The highest pallet version whose inherent data format [TokenBridgeInherentDataProvider] knows
+#[cfg(feature = "std")]
+pub const HIGHEST_SUPPORTED_PALLET_VERSION: u32 = 2;
+
+/// Inherent data as pallet version 1 decodes it
+///
+/// Pallet version 1's [TransferRecipient::Reserve] has no fields. The types here borrow the
+/// current ones and encode them in that format, so a node can still author and import blocks of a
+/// runtime that has pallet version 1.
+#[cfg(feature = "std")]
+pub mod pallet_v1 {
+	use super::*;
+
+	/// Pallet version 1's [super::TransferRecipient]
+	#[derive(Encode)]
+	pub enum TransferRecipient<'a, RecipientAddress> {
+		/// Transfer to the specified recipient address
+		#[codec(index = 0)]
+		Address {
+			/// Address of the transfer recipient
+			recipient: &'a RecipientAddress,
+		},
+		/// Transfer to the reserve
+		#[codec(index = 1)]
+		Reserve,
+		/// Invalid transfer
+		#[codec(index = 2)]
+		Invalid,
+	}
+
+	/// Pallet version 1's [super::BridgeTransferV1]
+	#[derive(Encode)]
+	pub struct BridgeTransfer<'a, RecipientAddress> {
+		/// Cardano transaction for this transfer
+		pub mc_tx_hash: &'a McTxHash,
+		/// Amount of tokens transferred
+		pub amount: u64,
+		/// Transfer recipient on the Partner Chain
+		pub recipient: TransferRecipient<'a, RecipientAddress>,
+	}
+
+	/// Pallet version 1's [super::TokenBridgeTransfersV1]
+	#[derive(Encode)]
+	pub struct TokenBridgeTransfers<'a, RecipientAddress> {
+		/// Transfers to be handled in one Partner Chain block
+		pub transfers: Vec<BridgeTransfer<'a, RecipientAddress>>,
+		/// Pointer to last data processed
+		pub data_checkpoint: &'a BridgeDataCheckpoint,
+	}
+
+	impl<'a, RecipientAddress> From<&'a TokenBridgeTransfersV1<RecipientAddress>>
+		for TokenBridgeTransfers<'a, RecipientAddress>
+	{
+		fn from(data: &'a TokenBridgeTransfersV1<RecipientAddress>) -> Self {
+			let transfers = data
+				.transfers
+				.iter()
+				.map(|transfer| BridgeTransfer {
+					mc_tx_hash: &transfer.mc_tx_hash,
+					amount: transfer.amount,
+					recipient: match &transfer.recipient {
+						super::TransferRecipient::Address { recipient } => {
+							TransferRecipient::Address { recipient }
+						},
+						super::TransferRecipient::Reserve { .. } => TransferRecipient::Reserve,
+						super::TransferRecipient::Invalid => TransferRecipient::Invalid,
+					},
+				})
+				.collect();
+			Self { transfers, data_checkpoint: &data.data_checkpoint }
+		}
+	}
 }
 
 /// Value specifying the point in time up to which bridge transfers have been processed
@@ -409,6 +533,10 @@ impl<RecipientAddress: Encode + Send + Sync> sp_inherents::InherentDataProvider
 		match self {
 			Self::Inert => {},
 			Self::ActiveV1 { data } => {
+				inherent_data
+					.put_data(INHERENT_IDENTIFIER, &pallet_v1::TokenBridgeTransfers::from(data))?;
+			},
+			Self::ActiveV2 { data } => {
 				inherent_data.put_data(INHERENT_IDENTIFIER, data)?;
 			},
 		}
@@ -474,9 +602,11 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 
 		match api.get_pallet_version(parent_hash)? {
 			1 => Self::new_v1(api, parent_hash, current_mc_hash, data_source).await,
-			unsupported_version => {
-				Err(InherentDataCreationError::UnsupportedPalletVersion(unsupported_version, 1))
-			},
+			2 => Self::new_v2(api, parent_hash, current_mc_hash, data_source).await,
+			unsupported_version => Err(InherentDataCreationError::UnsupportedPalletVersion(
+				unsupported_version,
+				HIGHEST_SUPPORTED_PALLET_VERSION,
+			)),
 		}
 	}
 
@@ -491,18 +621,49 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		Block: BlockT,
 		Api: TokenBridgeIDPRuntimeApi<Block>,
 	{
+		let data = Self::fetch_transfers(api, parent_hash, current_mc_hash, data_source).await?;
+		Ok(data.map_or(Self::Inert, |data| Self::ActiveV1 { data }))
+	}
+
+	/// Creates new [TokenBridgeInherentDataProvider::ActiveV2]
+	pub async fn new_v2<'a, Block, Api>(
+		api: sp_api::ApiRef<'a, Api>,
+		parent_hash: Block::Hash,
+		current_mc_hash: McBlockHash,
+		data_source: &dyn TokenBridgeDataSource<RecipientAddress>,
+	) -> Result<Self, InherentDataCreationError>
+	where
+		Block: BlockT,
+		Api: TokenBridgeIDPRuntimeApi<Block>,
+	{
+		let data = Self::fetch_transfers(api, parent_hash, current_mc_hash, data_source).await?;
+		Ok(data.map_or(Self::Inert, |data| Self::ActiveV2 { data }))
+	}
+
+	/// Fetches the transfers after the pallet's checkpoint, or `None` if the pallet is not
+	/// fully configured
+	async fn fetch_transfers<'a, Block, Api>(
+		api: sp_api::ApiRef<'a, Api>,
+		parent_hash: Block::Hash,
+		current_mc_hash: McBlockHash,
+		data_source: &dyn TokenBridgeDataSource<RecipientAddress>,
+	) -> Result<Option<TokenBridgeTransfersV1<RecipientAddress>>, InherentDataCreationError>
+	where
+		Block: BlockT,
+		Api: TokenBridgeIDPRuntimeApi<Block>,
+	{
 		let max_transfers = api.get_max_transfers_per_block(parent_hash)?;
 		let Some(last_checkpoint) = api.get_last_data_checkpoint(parent_hash)? else {
 			log::debug!(
 				"💤 Skipping token bridge transfer observation. Pallet last data checkpoint not configured."
 			);
-			return Ok(Self::Inert);
+			return Ok(None);
 		};
 		let Some(main_chain_scripts) = api.get_main_chain_scripts(parent_hash)? else {
 			log::debug!(
 				"💤 Skipping token bridge transfer observation. Pallet main chain addresses are not configured."
 			);
-			return Ok(Self::Inert);
+			return Ok(None);
 		};
 
 		let (transfers, new_checkpoint) = data_source
@@ -510,9 +671,7 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 			.await
 			.map_err(InherentDataCreationError::DataSourceError)?;
 
-		Ok(Self::ActiveV1 {
-			data: TokenBridgeTransfersV1 { transfers, data_checkpoint: new_checkpoint },
-		})
+		Ok(Some(TokenBridgeTransfersV1 { transfers, data_checkpoint: new_checkpoint }))
 	}
 }
 
@@ -596,12 +755,123 @@ mod tests {
 		assert!(matches!(create(1).await, Ok(TokenBridgeInherentDataProvider::ActiveV1 { .. })));
 	}
 
+	#[tokio::test]
+	async fn creates_v2_provider_for_pallet_version_2() {
+		assert!(matches!(create(2).await, Ok(TokenBridgeInherentDataProvider::ActiveV2 { .. })));
+	}
+
 	/// The runtime API version stays 1 here, so only the pallet version can reject the data.
 	#[tokio::test]
 	async fn rejects_pallet_version_unknown_to_the_node() {
 		assert!(matches!(
-			create(2).await,
-			Err(InherentDataCreationError::UnsupportedPalletVersion(2, 1))
+			create(3).await,
+			Err(InherentDataCreationError::UnsupportedPalletVersion(3, 2))
 		));
+	}
+
+	/// Pallet version 1's types, as they were before [ReserveRelease] was added
+	mod pallet_v1_types {
+		use super::*;
+
+		#[derive(Debug, Decode, PartialEq)]
+		pub enum TransferRecipient<RecipientAddress> {
+			#[codec(index = 0)]
+			Address { recipient: RecipientAddress },
+			#[codec(index = 1)]
+			Reserve,
+			#[codec(index = 2)]
+			Invalid,
+		}
+
+		#[derive(Debug, Decode, PartialEq)]
+		pub struct BridgeTransferV1<RecipientAddress> {
+			pub mc_tx_hash: McTxHash,
+			pub amount: u64,
+			pub recipient: TransferRecipient<RecipientAddress>,
+		}
+
+		#[derive(Debug, Decode, PartialEq)]
+		pub struct TokenBridgeTransfersV1<RecipientAddress> {
+			pub transfers: Vec<BridgeTransferV1<RecipientAddress>>,
+			pub data_checkpoint: BridgeDataCheckpoint,
+		}
+	}
+
+	fn transfers() -> TokenBridgeTransfersV1<u32> {
+		let release = ReserveRelease {
+			cardano_block_hash: McBlockHash([7; 32]),
+			cardano_block_number: 42,
+			reserve_input: Some(UtxoId::new([8; 32], 1)),
+			state_before: None,
+			state_after: Some(ReserveRewardState {
+				curve_remaining_star: 100,
+				cumulative_released_star: 5,
+				next_interval_start_ms: 1_000,
+				paused: false,
+			}),
+		};
+		TokenBridgeTransfersV1 {
+			transfers: vec![
+				BridgeTransferV1 {
+					mc_tx_hash: McTxHash([1; 32]),
+					amount: 5,
+					recipient: TransferRecipient::Reserve { release },
+				},
+				BridgeTransferV1 {
+					mc_tx_hash: McTxHash([1; 32]),
+					amount: 3,
+					recipient: TransferRecipient::Address { recipient: 9 },
+				},
+				BridgeTransferV1::new_invalid(McTxHash([2; 32]), 4),
+			],
+			data_checkpoint: BridgeDataCheckpoint::Tx(McTxHash([2; 32])),
+		}
+	}
+
+	async fn provided(idp: TokenBridgeInherentDataProvider<u32>) -> InherentData {
+		let mut inherent_data = InherentData::new();
+		idp.provide_inherent_data(&mut inherent_data).await.unwrap();
+		inherent_data
+	}
+
+	#[tokio::test]
+	async fn v1_provider_encodes_reserve_transfers_without_release() {
+		use pallet_v1_types as v1;
+		let inherent_data =
+			provided(TokenBridgeInherentDataProvider::ActiveV1 { data: transfers() }).await;
+		let decoded: v1::TokenBridgeTransfersV1<u32> =
+			inherent_data.get_data(&INHERENT_IDENTIFIER).unwrap().unwrap();
+		assert_eq!(
+			decoded,
+			v1::TokenBridgeTransfersV1 {
+				transfers: vec![
+					v1::BridgeTransferV1 {
+						mc_tx_hash: McTxHash([1; 32]),
+						amount: 5,
+						recipient: v1::TransferRecipient::Reserve,
+					},
+					v1::BridgeTransferV1 {
+						mc_tx_hash: McTxHash([1; 32]),
+						amount: 3,
+						recipient: v1::TransferRecipient::Address { recipient: 9 },
+					},
+					v1::BridgeTransferV1 {
+						mc_tx_hash: McTxHash([2; 32]),
+						amount: 4,
+						recipient: v1::TransferRecipient::Invalid,
+					},
+				],
+				data_checkpoint: BridgeDataCheckpoint::Tx(McTxHash([2; 32])),
+			}
+		);
+	}
+
+	#[tokio::test]
+	async fn v2_provider_encodes_reserve_transfers_with_release() {
+		let inherent_data =
+			provided(TokenBridgeInherentDataProvider::ActiveV2 { data: transfers() }).await;
+		let decoded: TokenBridgeTransfersV1<u32> =
+			inherent_data.get_data(&INHERENT_IDENTIFIER).unwrap().unwrap();
+		assert_eq!(decoded, transfers());
 	}
 }

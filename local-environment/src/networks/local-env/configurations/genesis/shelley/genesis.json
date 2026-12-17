@@ -75,7 +75,7 @@
       },
       "2eaf5dd92b64a6de9bfbb43bc0fb448ac0d681d35e5561925af668ed": {
         "cost": 0,
-        "margin": 0,
+        "margin": 0.1,
         "metadata": null,
         "owners": [],
         "pledge": 0,
@@ -91,7 +91,7 @@
       },
       "eb9a6a32ea722df3f2548e07b16345c3cb40cfa3ab013a508b017ab3": {
         "cost": 0,
-        "margin": 0,
+        "margin": 0.25,
         "metadata": null,
         "owners": [],
         "pledge": 0,
@@ -107,7 +107,7 @@
       },
       "aa23dc01768ddef9238eddf7e63e3389118df762b0308187844d9743": {
         "cost": 0,
-        "margin": 0,
+        "margin": 0.01,
         "metadata": null,
         "owners": [],
         "pledge": 0,

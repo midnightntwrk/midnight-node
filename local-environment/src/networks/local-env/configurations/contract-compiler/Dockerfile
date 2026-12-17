@@ -18,7 +18,8 @@
 # BASE STAGE: Common dependencies for all architectures
 # =============================================================================
 # renovate: datasource=docker depName=node
-FROM node:24-slim@sha256:3638d9a6fe4030bd716be989438248074489337ba3275657f93595428be4fc03 AS base
+# midnight-reserve-contracts pins Node 26 and pnpm in its package.json `devEngines`.
+FROM node:26.13-slim@sha256:e6bedef217677b276c591795e169840edd9096dbf13f29df8ef8d1856b8820bc AS base
 
 # Install required tools. apt packages are deliberately unpinned: Debian drops
 # superseded versions from its mirrors, so exact pins break the build within
@@ -28,9 +29,15 @@ RUN apt-get update && \
         jq \
         curl \
         ca-certificates \
-        vim \
-        unzip && \
+        vim && \
     rm -rf /var/lib/apt/lists/*
+
+# pnpm, as midnight-reserve-contracts' `devEngines.packageManager` pins it. Node 25+
+# no longer ships corepack. `vp`/`vpx` (Vite+) come from the repository's own dev
+# dependencies at `pnpm install` time.
+# renovate: datasource=npm depName=pnpm
+ENV PNPM_VERSION=12.18.0
+RUN npm install -g "pnpm@${PNPM_VERSION}"
 
 # Tool versions (shared across stages)
 # renovate: datasource=github-releases depName=aiken-lang/aiken
@@ -39,8 +46,6 @@ ENV AIKEN_VERSION=1.1.21
 ENV JUST_VERSION=1.46.0
 # renovate: datasource=github-releases depName=gnprice/toml-cli
 ENV TOML_CLI_VERSION=0.2.3
-# renovate: datasource=github-releases depName=oven-sh/bun
-ENV BUN_VERSION=1.3.6
 
 # =============================================================================
 # AMD64 STAGE: Download pre-built binaries
@@ -52,7 +57,6 @@ FROM base AS tools-amd64
 ENV AIKEN_SHA256=9fe0bb94efbb79f4d351664def3da0d58c7e30716fcb65590ff9b6c6b0ffb715
 ENV JUST_SHA256=79966e6e353f535ee7d1c6221641bcc8e3381c55b0d0a6dc6e54b34f9db36eaa
 ENV TOML_CLI_SHA256=ba12ae6b53fc593a9dcae3d6ef5d50f0382b3f77708603dc237e9145ba7988fc
-ENV BUN_SHA256=1954abee08900de610a8b4692f5fffa6c6b15d8afde7d1de4d3f88cfc60e7d5f
 
 # Install aiken
 RUN curl -fsSL "https://github.com/aiken-lang/aiken/releases/download/v${AIKEN_VERSION}/aiken-x86_64-unknown-linux-musl.tar.gz" -o /tmp/aiken.tgz && \
@@ -77,24 +81,14 @@ RUN curl -fsSL "https://github.com/gnprice/toml-cli/releases/download/v${TOML_CL
     chmod +x /usr/local/bin/toml && \
     rm -rf /tmp/toml.tar.gz /tmp/toml-${TOML_CLI_VERSION}-x86_64-linux
 
-# Install bun
-RUN curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64-baseline.zip" -o /tmp/bun.zip && \
-    echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - && \
-    unzip -q /tmp/bun.zip -d /tmp && \
-    mv /tmp/bun-linux-x64-baseline/bun /usr/local/bin/bun && \
-    chmod +x /usr/local/bin/bun && \
-    ln -s /usr/local/bin/bun /usr/local/bin/bunx && \
-    rm -rf /tmp/bun.zip /tmp/bun-linux-x64-baseline
-
 # =============================================================================
 # ARM64 STAGE: Build from source where pre-built binaries unavailable
 # =============================================================================
 FROM base AS tools-arm64
 
-# SHA256 hashes for ARM64 binaries (just and bun have ARM64 releases)
+# SHA256 hashes for ARM64 binaries (just has ARM64 releases)
 # To update: curl -sL "<url>" | sha256sum
 ENV JUST_SHA256=b81970c8247fa64cfb30d2a3da0e487e4253f9f2d01865ed5e7d53cdc7b02188
-ENV BUN_SHA256=5afd12b366ba2d8297245cc29c039416334dd872152c1db02e5c8aa8c66e96b1
 
 # Install Rust build dependencies (unpinned, see above)
 RUN apt-get update && \
@@ -131,15 +125,6 @@ RUN curl -fsSL "https://github.com/casey/just/releases/download/${JUST_VERSION}/
     tar -xzf /tmp/just.tar.gz -C /usr/local/bin just && \
     chmod +x /usr/local/bin/just && \
     rm /tmp/just.tar.gz
-
-# Install bun (pre-built ARM64 binary available)
-RUN curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-aarch64.zip" -o /tmp/bun.zip && \
-    echo "${BUN_SHA256}  /tmp/bun.zip" | sha256sum -c - && \
-    unzip -q /tmp/bun.zip -d /tmp && \
-    mv /tmp/bun-linux-aarch64/bun /usr/local/bin/bun && \
-    chmod +x /usr/local/bin/bun && \
-    ln -s /usr/local/bin/bun /usr/local/bin/bunx && \
-    rm -rf /tmp/bun.zip /tmp/bun-linux-aarch64
 
 # Clean up Rust toolchain and build dependencies to reduce image size
 RUN rustup self uninstall -y && \

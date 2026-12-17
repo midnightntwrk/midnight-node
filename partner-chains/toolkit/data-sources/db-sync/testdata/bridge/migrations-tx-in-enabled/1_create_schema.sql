@@ -106,6 +106,8 @@ CREATE TABLE datum (
     hash hash32type NOT NULL,
     tx_id bigint NOT NULL,
     value JSONB,
+    -- The datum's CBOR. NOT NULL in db-sync; nullable here for the rows no query reads as bytes.
+    bytes BYTEA,
     CONSTRAINT datum_id PRIMARY KEY (id)
 );
 

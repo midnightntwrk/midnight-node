@@ -1,6 +1,6 @@
 //! Functionality related to filtering invalid candidates from the candidates
 
-use crate::{CommitteeMember, MaybeFromCandidateKeys};
+use crate::{CommitteeMember, MaybeFromCandidateKeys, RegisteredCandidate};
 use frame_support::pallet_prelude::TypeInfo;
 use parity_scale_codec::{Decode, Encode};
 use plutus::*;
@@ -28,8 +28,8 @@ pub struct RegisterValidatorSignedMessage {
 #[derive(Clone, Debug, Encode, Decode, PartialEq, Eq, PartialOrd, Ord)]
 /// Type representing a registered candidate.
 pub struct CandidateWithStake<TAccountId, TAccountKeys> {
-	/// Stake pool public key of the registered candidate
-	pub stake_pool_pub_key: StakePoolPublicKey,
+	/// Id of the registered candidate's stake pool: the hash of its cold verification key
+	pub pool_id: MainchainKeyHash,
 	/// Amount of ADA staked/locked by the Authority Candidate
 	pub stake_delegation: StakeDelegation,
 	/// Account id of the registered candidate
@@ -68,7 +68,7 @@ impl<AuthorityId, AuthorityKeys> From<Candidate<AuthorityId, AuthorityKeys>>
 			Candidate::Registered(member) => Self::Registered {
 				id: member.account_id,
 				keys: member.account_keys,
-				stake_pool_pub_key: member.stake_pool_pub_key,
+				pool_id: member.pool_id,
 			},
 		}
 	}
@@ -122,6 +122,35 @@ where
 		})
 		.collect()
 }
+/// Filters invalid candidates from a list of [RegisteredCandidate], weighting each valid one
+/// by its stake.
+///
+/// A candidate is valid if it has stake, its cross-chain public key is a compressed ECDSA key
+/// and its keys hold every key `TAccountKeys` requires. Registration signatures are not checked
+/// here: the candidates come from runtime state that admitted them.
+pub fn filter_invalid_registered_candidates<TAccountId, TAccountKeys: MaybeFromCandidateKeys>(
+	registered_candidates: Vec<RegisteredCandidate>,
+) -> Vec<(Candidate<TAccountId, TAccountKeys>, selection::Weight)>
+where
+	TAccountId: From<ecdsa::Public>,
+{
+	registered_candidates
+		.into_iter()
+		.filter_map(|candidate| {
+			let stake_delegation = validate_stake(Some(candidate.stake)).ok()?;
+			let cross_chain_pub_key: [u8; 33] = candidate.cross_chain_pub_key.0.try_into().ok()?;
+			let account_keys = MaybeFromCandidateKeys::maybe_from(&candidate.keys)?;
+			let candidate = CandidateWithStake {
+				pool_id: candidate.pool_id,
+				stake_delegation,
+				account_id: ecdsa::Public::from(cross_chain_pub_key).into(),
+				account_keys,
+			};
+			Some((Candidate::Registered(candidate), stake_delegation.0.into()))
+		})
+		.collect()
+}
+
 /// Filters invalid candidates from a list of [PermissionedCandidateData].
 pub fn filter_invalid_permissioned_candidates<TAccountId, TAccountKeys: MaybeFromCandidateKeys>(
 	permissioned_candidates: Vec<PermissionedCandidateData>,
@@ -170,7 +199,7 @@ where
 		account_id: account_id.into(),
 		account_keys,
 		stake_delegation,
-		stake_pool_pub_key,
+		pool_id: MainchainKeyHash::from_vkey(&stake_pool_pub_key.0),
 	})
 }
 

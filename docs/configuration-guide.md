@@ -86,6 +86,7 @@ NAME:          chainspec_federated_authority_config
 NAME:          chainspec_system_parameters_config
 NAME:          chainspec_permissioned_candidates_config
 NAME:          chainspec_registered_candidates_addresses
+NAME:          chainspec_night_registrations_addresses
 NAME:          chainspec_ics_config
 ```
 
@@ -113,6 +114,7 @@ chainspec_federated_authority_config = "res/qanet/federated-authority-config.jso
 chainspec_system_parameters_config = "res/qanet/system-parameters-config.json"
 chainspec_permissioned_candidates_config = "res/qanet/permissioned-candidates-config.json"
 chainspec_registered_candidates_addresses = "res/qanet/registered-candidates-addresses.json"
+chainspec_night_registrations_addresses = "res/qanet/night_registrations_addresses.json"
 chainspec_ics_config = "res/qanet/ics-config.json"
 ```
 
@@ -293,6 +295,23 @@ Contains the Cardano address used to track registered candidate (SPO) registrati
 ```
 
 This address is monitored by the main-chain-follower to detect when SPOs register as validators.
+
+## `night_registrations_addresses.json`
+
+Contains the Cardano validator address that SPO registrations for `pallet-candidate-registrations`
+are deposited at:
+
+```json
+{
+    "validator_address": "<cardano_enterprise_script_address>"
+}
+```
+
+By design the validator and the Registration Token minting policy are one script, so no policy id
+is configured: nodes derive it from the script hash in the address's payment credential. The
+address must therefore be an enterprise script address (`addr1w…` / `addr_test1w…`); chain-spec
+building rejects anything else. Leave it empty (`""`) while the validator is not deployed — the
+pallet is then left unconfigured and nodes do not observe registrations.
 
 ## Generating All Genesis Configs
 

@@ -100,14 +100,49 @@ impl crate::Config for Test {
 	type MidnightSystemTransactionExecutor = Mock;
 	type MinBridgeAmountProvider = Mock;
 	type WeightInfo = ();
+	#[cfg(feature = "decentralization")]
+	type SettlementHalt = MockHalt;
+}
+
+#[cfg(feature = "decentralization")]
+std::thread_local! {
+	/// Every halt the bridge reported, in order.
+	pub static HALTS: core::cell::RefCell<Vec<(pallet_rewards::HaltReason, Option<sidechain_domain::McTxHash>)>> =
+		const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records the halts the bridge reports.
+#[cfg(feature = "decentralization")]
+pub struct MockHalt;
+
+#[cfg(feature = "decentralization")]
+impl pallet_rewards::SettlementHalt for MockHalt {
+	fn halt(reason: pallet_rewards::HaltReason, cardano_tx: Option<sidechain_domain::McTxHash>) {
+		HALTS.with(|h| h.borrow_mut().push((reason, cardano_tx)));
+	}
+}
+
+/// The halts reported so far.
+#[cfg(feature = "decentralization")]
+pub fn halts() -> Vec<(pallet_rewards::HaltReason, Option<sidechain_domain::McTxHash>)> {
+	HALTS.with(|h| h.borrow().clone())
 }
 
 pub fn new_test_ext() -> sp_io::TestExternalities {
+	#[cfg(feature = "decentralization")]
+	HALTS.with(|h| h.borrow_mut().clear());
 	let mut t: TestExternalities =
 		frame_system::GenesisConfig::<Test>::default().build_storage().unwrap().into();
 	// Frame system drops events from block 0
 	t.execute_with(|| {
 		frame_system::Pallet::<Test>::set_block_number(1);
+		// A fifth of the curve left each six hours, so the test amounts stay small.
+		#[cfg(feature = "decentralization")]
+		crate::ReserveReleaseSchedule::<Test>::put(crate::ReleaseSchedule {
+			release_factor_n: 1,
+			release_factor_d: 5,
+			release_interval_ms: 21_600_000,
+		});
 	});
 	t
 }

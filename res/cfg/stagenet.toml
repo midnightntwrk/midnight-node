@@ -14,4 +14,5 @@ chainspec_federated_authority_config = "res/stagenet/federated-authority-config.
 chainspec_system_parameters_config = "res/stagenet/system-parameters-config.json"
 chainspec_permissioned_candidates_config = "res/stagenet/permissioned-candidates-config.json"
 chainspec_registered_candidates_addresses = "res/stagenet/registered-candidates-addresses.json"
+chainspec_night_registrations_addresses = "res/stagenet/night_registrations_addresses.json"
 chainspec_c2m_bridge_config = "res/stagenet/c2m-bridge-config.json"

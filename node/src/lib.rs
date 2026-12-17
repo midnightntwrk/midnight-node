@@ -39,6 +39,7 @@ pub mod ledger_stats_rpc;
 pub mod main_chain_follower;
 pub mod memory_monitor;
 pub mod metrics_push;
+pub mod night_registration_signatures;
 pub mod openrpc;
 pub mod partner_chains;
 pub mod payload;

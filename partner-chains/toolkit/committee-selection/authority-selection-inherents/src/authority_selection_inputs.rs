@@ -14,9 +14,34 @@ pub struct AuthoritySelectionInputs {
 	/// List of permissioned candidates for committee selection.
 	pub permissioned_candidates: Vec<PermissionedCandidateData>,
 	/// List of registered candidates for committee selection
-	pub registered_candidates: Vec<CandidateRegistrations>,
+	pub registered_candidates: Vec<RegisteredCandidate>,
 	/// Nonce for queried epoch.
 	pub epoch_nonce: EpochNonce,
+}
+
+/// A candidate registered by a Cardano stake pool, with the stake it is weighted by.
+#[derive(Clone, Debug, Encode, Decode, DecodeWithMemTracking, TypeInfo, PartialEq, Eq)]
+pub struct RegisteredCandidate {
+	/// The stake pool's id: the hash of its cold verification key.
+	pub pool_id: MainchainKeyHash,
+	/// The candidate's cross-chain public key, from which its authority id is derived.
+	pub cross_chain_pub_key: SidechainPublicKey,
+	/// The candidate's session keys.
+	pub keys: CandidateKeys,
+	/// The stake delegated to the pool.
+	pub stake: StakeDelegation,
+}
+
+/// Provides the registered candidates for committee selection.
+#[cfg(feature = "std")]
+#[async_trait::async_trait]
+pub trait RegisteredCandidatesSource {
+	/// Returns the registered candidates, weighted by the stake effective for the given
+	/// main chain epoch.
+	async fn get_registered_candidates(
+		&self,
+		for_epoch: McEpochNumber,
+	) -> Result<Vec<RegisteredCandidate>, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 #[cfg(feature = "std")]
@@ -44,6 +69,9 @@ pub enum AuthoritySelectionInputsCreationError {
 	)]
 	/// Failed to get registered candidates for epoch
 	GetCandidatesQuery(McEpochNumber, String, Box<dyn std::error::Error + Send + Sync>),
+	#[cfg_attr(feature = "std", error("Failed to get registered candidates for epoch: {0}: {1}."))]
+	/// Failed to get registered candidates for epoch
+	GetRegisteredCandidatesQuery(McEpochNumber, Box<dyn std::error::Error + Send + Sync>),
 	#[cfg_attr(feature = "std", error("Failed to get epoch nonce for epoch: {0}: {1}."))]
 	/// Failed to get epoch nonce for epoch
 	GetEpochNonceQuery(McEpochNumber, Box<dyn std::error::Error + Send + Sync>),
@@ -99,6 +127,7 @@ impl AuthoritySelectionInputs {
 	#[cfg(feature = "std")]
 	pub(crate) async fn from_mc_data(
 		candidate_data_source: &(dyn AuthoritySelectionDataSource + Send + Sync),
+		registered_candidates_source: &(dyn RegisteredCandidatesSource + Send + Sync),
 		for_epoch: McEpochNumber,
 		scripts: sp_session_validator_management::MainChainScripts,
 	) -> Result<Self, AuthoritySelectionInputsCreationError> {
@@ -133,15 +162,12 @@ impl AuthoritySelectionInputs {
 			Some(permissioned_candidates) => permissioned_candidates,
 		};
 
-		if d_parameter.num_registered_candidates > 0 {
-			log::warn!(
-				"D-parameter for Cardano epoch {} reserves {} registered seat(s), but querying registered candidates is disabled. Those seats will be filled with permissioned candidates ({} permissioned seat(s) configured). The R part of the D-parameter should be 0",
-				for_epoch,
-				d_parameter.num_registered_candidates,
-				d_parameter.num_permissioned_candidates,
-			);
-		}
-		let registered_candidates: Vec<CandidateRegistrations> = Vec::new();
+		let registered_candidates = registered_candidates_source
+			.get_registered_candidates(for_epoch)
+			.await
+			.map_err(|err| {
+				AuthoritySelectionInputsCreationError::GetRegisteredCandidatesQuery(for_epoch, err)
+			})?;
 		let epoch_nonce = candidate_data_source
 			.get_epoch_nonce(for_epoch)
 			.await

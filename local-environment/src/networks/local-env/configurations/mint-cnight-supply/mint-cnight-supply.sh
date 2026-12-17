@@ -51,9 +51,9 @@ CNIGHT_PLUTUS=/tmp/cnight_policy.plutus
 # (C.* == M.*) is the canary that keeps these in sync. Total minted = S =
 # 24,000,000,000 NIGHT. The ICS seed is only the 1.2B treasury baseline; the faucet
 # bridge transfer below moves a further 1B faucet→ICS as a normal observed transfer.
-RESERVE_STARS=5000000000873988      # C.R = M.R (reserve_pool)
+RESERVE_STARS=6000000000873988      # C.R = M.R (reserve_pool), mainnet's Reserve
 ICS_STARS=1200000000000000          # C.L = treasury baseline (ics-config total_amount)
-FAUCET_STARS=17799999999126012      # C.U = S - C.R - C.L (circulating; funds the bridge transfer)
+FAUCET_STARS=16799999999126012      # C.U = S - C.R - C.L (circulating; funds the bridge transfer)
 TOTAL_MINT_STARS=24000000000000000  # S
 MIN_UTXO_LOVELACE=1500000
 

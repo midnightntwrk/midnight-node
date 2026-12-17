@@ -114,6 +114,7 @@ These files contain Cardano smart contract addresses and must be configured befo
 | `federated-authority-addresses.json` | Federated authority governance contract addresses |
 | `permissioned-candidates-addresses.json` | Permissioned candidates policy ID |
 | `registered-candidates-addresses.json` | Initial registered block producer candidates |
+| `night_registrations_addresses.json` | Validator address of NIGHT (SPO) registrations; empty while not deployed |
 
 ### Configuration Files
 

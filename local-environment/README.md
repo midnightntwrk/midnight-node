@@ -315,21 +315,112 @@ chain epochs.
 #### Startup phases
 
 `docker compose up` brings the stack up in dependency order: the one-shot jobs
-(`contract-compiler` → `mint-cnight-supply` → `midnight-setup-configs` →
-`midnight-setup-genesis` → `midnight-setup` → `init-mnight-faucet`) each run to
-completion (`exit 0`) before the next phase starts.
+(`contract-compiler` → `init-night-registration` → `init-night-staking` → `mint-cnight-supply` →
+`midnight-setup-configs` → `midnight-setup-genesis` → `midnight-setup` →
+`init-mnight-faucet`, `sign-night-registrations` → `register-night-candidates`,
+`reserve-release-register` → `reserve-release-promote`) each run to completion (`exit 0`) before
+the next phase starts; `reserve-release-keeper` then keeps running.
 
 | Phase | Container(s)                          | Does                                                                                                                        |
 | ----: | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 |     0 | `cardano-node-1`, `postgres`          | base                                                                                                                        |
 |     1 | `ogmios`, `kupo`, `db-sync`           | Cardano API + chain indexing                                                                                                |
 |     2 | `contract-compiler`                   | compile + deploy the Aiken governance contracts                                                                             |
+|   2.5 | `init-night-registration`             | deploy the NIGHT registration set (`night_registration`): register its stake credential, `Init` the set                    |
+|   2.6 | `init-night-staking`                  | deploy NIGHT staking (`night_staking`): register its stake credential, which every lock transaction withdraws from        |
 |     3 | `mint-cnight-supply`                  | mint the cNIGHT supply → Reserve / ICS / faucet pools, then send the c2m bridge transfer funding wallet `0x..01` (1B NIGHT) |
 |     4 | `midnight-setup-configs`              | patch `res/local/*` with the deployed addresses, policy ids and UTxOs (bridge checkpoint + pre-approved faucet tx)          |
 |     5 | `midnight-setup-genesis`              | build the genesis ledger state with `${TOOLKIT_IMAGE}` into `/shared/genesis`                                               |
 |     6 | `midnight-setup`                      | build the chainspec from the patched configs + that genesis, then wait for the D-parameter                                  |
 |     7 | `midnight-node-1` … `midnight-node-6` | nodes 1–5: validators; produce + finalize blocks. node 6: non-validator archive follower                                    |
 |     8 | `init-mnight-faucet`                  | claim the bridged NIGHT + DUST-register wallet `0x..01`                                                                     |
+|     8 | `sign-night-registrations`            | sign nodes 4 and 5's NIGHT registrations with their nodes' keys (`midnight-node night-registration-signatures`)           |
+|     9 | `register-night-candidates`           | register node 4's and node 5's pools in the NIGHT registration set (one `Create` each)                                     |
+|    10 | `demo-stake`                          | the rewards demo's stake: alice (900 ADA to node 5, with a lock), bob (500 ADA to node 4, no lock), a cNIGHT lock on node 4 |
+|     7 | `reserve-release-register`            | register `reserve_logic_v2`'s stake credential and mint its one-shot `"main"`/`"staging"` init tokens                      |
+|     8 | `reserve-release-promote`             | stage and promote `reserve_logic_v2` to the Reserve's logic, then `Init` the Reserve under the same governance, burning the `"main"` init token (one UTxO: forever NFT, NIGHT, state) |
+|     9 | `reserve-release-keeper`              | release one interval to the ICS every minute from the Reserve's single UTxO; Midnight's bridge mirrors each                |
+
+#### NIGHT staking
+
+`init-night-staking` deploys midnight-reserve-contracts' `night_staking`, the script holding
+delegation locks. `contract-compiler` builds it with the local `night_registration` hash and
+cNIGHT policy; it needs no initialization, only its stake credential registered.
+`midnight-setup-configs` writes its address to
+`res/local/night_registrations_addresses.json` as `staking_validator_address`, from which a node
+built with the `decentralization` feature observes locks.
+
+`configurations/init-night-staking/staking.sh` runs the lock scripts against a running
+local-env from the host. `--owner alice|bob` signs as a `demo-stake` delegator, whose stake key owns
+the lock; without it the funded wallet owns. The funded wallet pays every fee and deposit.
+
+```sh
+cd src/networks/local-env/configurations/init-night-staking
+./staking.sh list-locks.sh                                  # refs, owners, cNIGHT, unbonding state
+./staking.sh --pool 4 --owner bob create-lock.sh /pool <reward hex> [cNIGHT STAR]
+./staking.sh --owner bob unlock-address-lock.sh <tx#ix>     # a lock without cNIGHT: at once
+./staking.sh --owner bob unbond-lock.sh <tx#ix>             # a cNIGHT lock: first unbond...
+./staking.sh --owner bob unlock-cnight-lock.sh <tx#ix>      # ...then unlock after 4 epochs
+```
+
+A lock without cNIGHT only names where its owner's ADA delegation is paid, so the contract
+unlocks it at once. A cNIGHT lock is unbonded first: it counts for no snapshot from then on.
+It can be unlocked `unbonding_delay_ms` (4 minutes here, four Cardano epochs) after its
+`unbond_at`; `unlock-cnight-lock.sh` waits for that unless `NO_WAIT` is set, then returns the
+cNIGHT to the lock's return address.
+
+#### Reserve release
+
+The Reserve releases NIGHT to the ICS on the fixed timer of the Reserve release MIP, through
+midnight-reserve-contracts' `reserve_logic_v2` (its `docs/transactions/reserve.typ`, diagrams 10,
+12a, 13, 16 and 17). `contract-compiler` compiles it with its init-token seed (simple-tx output 17)
+and the release anchor set to the deploy time; `config.local` sets one-minute intervals and the
+mainnet Reserve of 6,000,000,000,873,988 STAR, which `mint-cnight-supply` seeds. After
+`midnight-setup`, `reserve-release-register` and `reserve-release-promote` make `reserve_logic_v2`
+the Reserve's logic, and `reserve-release-keeper` submits `Init` once and then one `Release` per
+ended interval. Each `Release` reaches Midnight as a bridge Reserve transfer, which
+`pallet-c2m-bridge` applies with `DistributeReserve` and, with the `decentralization` feature,
+records with the Reserve state before and after it.
+
+#### Rewards demo
+
+With the `decentralization` feature, registered pools are selected by virtual stake from the
+stake snapshot of each Cardano epoch, and their blocks draw block rewards (`pallet-rewards`),
+which settle once the Reserve release covers them: each reward address's share is credited to its
+unclaimed rewards in the ledger, out of `block_reward_pool`, and claimable with `ClaimRewards`.
+
+`demo-stake` puts one payee of each kind behind the two registered pools, and the pools register
+with a fixed cost of 10 NIGHT per Cardano epoch, below what a pool earns in local-env's one-minute
+epochs. A few Cardano epochs after start-up, report the rewards with:
+
+```sh
+python3 src/networks/local-env/configurations/rewards/rewards-report.py
+```
+
+It prints the reward Reserve (outstanding, drawn, released and not yet settled), each recent
+Cardano epoch's split per pool (operator, delegators, locks) and what each reward address has been
+credited: the pools' operators, alice's lock address, the cNIGHT lock's address, and bob's share
+once his escrow has an address to go to (it has none here, so it stays in escrow).
+
+#### NIGHT registration set
+
+`init-night-registration` deploys midnight-reserve-contracts' `night_registration` and
+`midnight-setup-configs` writes its address to `res/local/night_registrations_addresses.json`,
+from which the node derives the Registration Token's policy. `register-night-candidates` then
+registers the local pools with `configurations/init-night-registration/create-registration.sh`;
+`deregister-registration.sh` next to it deactivates one (`Deactivate`). Both run in
+`${CARDANO_IMAGE}`; their headers show the `docker run` invocation. `Init` reserves the
+`crch` of nodes 1–3, the permissioned candidates on Cardano. The chain spec starts the
+chain with all five nodes of `res/local/permissioned-candidates-config.json`, but
+`contract-compiler` posts only the first `CARDANO_PERMISSIONED_CANDIDATES` (3) to Cardano, and
+the local D-parameter is 3 permissioned and 2 registered seats. Nodes 4 and 5 hold those seats
+as registered pools once their registrations are observed; until then the permissioned nodes fill them,
+so the chain starts and finalizes without waiting for the registration.
+`sign-night-registrations` signs each registration with the node's own keys, read from its
+`seeds/` or `keystore/` (a missing BABE key falls back to AURA, a missing BEEFY key to the
+cross-chain key), over the genesis hash of the running chain, so Midnight admits the pools
+as active registrations. Without a signatures file, `create-registration.sh` posts
+placeholders and Midnight records the registration as invalid.
 
 #### Genesis is built at bring-up, not read from the repo
 
