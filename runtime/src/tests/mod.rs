@@ -1306,7 +1306,7 @@ mod midnight_tx_extension {
 				"CheckNonce",
 				"CheckWeight",
 				"CheckThrottle",
-				"AuthorizeMidnightTx",
+				"AuthorizeCall",
 				"WeightReclaim"
 			]
 		);
@@ -1345,7 +1345,7 @@ mod midnight_tx_extension {
 	}
 
 	/// A rejection carrying the Midnight pallet index can only come from
-	/// `AuthorizeMidnightTx`, so the extensions ahead of it let the call through.
+	/// `send_mn_transaction`'s `authorize`, so the extensions ahead of it let the call through.
 	#[test]
 	fn general_send_mn_transaction_reaches_midnight_validation() {
 		match validate_general(send_mn_transaction()) {
@@ -1381,13 +1381,47 @@ mod midnight_tx_extension {
 	fn general_send_mn_transaction_needs_canonical_era_and_nonce() {
 		for (era, nonce) in [(Era::Immortal, 1), (Era::mortal(64, 0), 0)] {
 			let mut ext = canonical_ext();
-			ext.6 = frame_system::CheckEra::from(era);
-			ext.7 = frame_system::CheckNonce::from(nonce);
+			ext.5 = frame_system::CheckEra::from(era);
+			ext.6 = frame_system::CheckNonce::from(nonce);
 			assert_eq!(
 				validate_general_with(ext, || (), send_mn_transaction()),
 				Err(TransactionValidityError::Invalid(InvalidTransaction::Call)),
 				"{era:?}, nonce {nonce}"
 			);
+		}
+	}
+
+	#[test]
+	fn bare_send_mn_transaction_is_refused_by_the_pool() {
+		let xt = UncheckedExtrinsic::new_bare(send_mn_transaction());
+		let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+		let res = sp_io::TestExternalities::from(t).execute_with(|| {
+			Executive::validate_transaction(TransactionSource::External, xt, Default::default())
+		});
+		assert!(res.is_err(), "{res:?}");
+	}
+
+	/// A block author can still include a bare `send_mn_transaction`: it reaches dispatch with
+	/// the `None` origin and `ensure_authorized` refuses it there.
+	#[test]
+	fn bare_send_mn_transaction_in_a_block_fails_its_origin_check() {
+		use frame_support::dispatch::GetDispatchInfo;
+		use parity_scale_codec::Encode;
+		use sp_runtime::traits::{Applyable, Checkable};
+
+		let call = send_mn_transaction();
+		let xt = UncheckedExtrinsic::new_bare(call.clone());
+		let len = xt.encode().len();
+		let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+		let res = sp_io::TestExternalities::from(t).execute_with(|| {
+			let info = call.get_dispatch_info();
+			let checked =
+				Checkable::check(xt, &frame_system::ChainContext::<Runtime>::default()).unwrap();
+			checked.apply::<Runtime>(&info, len)
+		});
+		match res {
+			Ok(Err(e)) => assert_eq!(e.error, sp_runtime::DispatchError::BadOrigin),
+			other => panic!("expected a failed dispatch, got {other:?}"),
 		}
 	}
 

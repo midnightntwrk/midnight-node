@@ -1,8 +1,8 @@
 #runtime #client #breaking
 # `send_mn_transaction` must be submitted as a General extrinsic
 
-`Midnight::send_mn_transaction` is now authorized by a transaction extension
-(`AuthorizeMidnightTx`) instead of `ValidateUnsigned`. The bare (unsigned v4/v5) form is rejected.
+`Midnight::send_mn_transaction` is now authorized by its `#[pallet::authorize]` callback,
+run by `frame_system::AuthorizeCall`, instead of `ValidateUnsigned`. The bare (unsigned v4/v5) form is rejected.
 Clients must submit it as a General (v5) extrinsic in exactly one encoding: no signer, immortal
 era, nonce 0. Any other era or nonce, or a signed submission, is rejected with
 `InvalidTransaction::Call`, so a Midnight transaction has a single extrinsic hash.
@@ -21,8 +21,8 @@ The encoded extrinsic is the compact length prefix followed by:
 ```
 
 Only the era and nonce extensions encode any bytes; they appear in metadata as `CheckMortality`
-and `CheckNonce`. `CheckCallFilter` now precedes them in the extension list, which changes
-the metadata but not the encoding.
+and `CheckNonce`. `CheckCallFilter` now precedes them in the extension list, and `AuthorizeCall`
+moves from first to just before `WeightReclaim`. Both change the metadata but not the encoding.
 
 ## subxt (0.50)
 

@@ -21,7 +21,6 @@ extern crate alloc;
 // Re-export pallet items so that they can be accessed from the crate namespace.
 pub use pallet::*;
 
-pub mod extensions;
 pub mod migrations;
 
 mod runtime_api;
@@ -161,6 +160,9 @@ pub mod pallet {
 	/// Lower bound on DAG nodes per operation; the latest ledger module's
 	/// `byte_limited_payload_cannot_declare_unbounded_work` asserts it.
 	pub const NODES_PER_OPERATION: u32 = 4;
+
+	/// Blocks a transaction may stay in the pool before it must be revalidated.
+	const TX_LONGEVITY: u64 = 600;
 	type MaxNetworkIdLength = ConstU32<64>;
 	// Tagged arena key of the ledger's `Ledger` wrapper, whose `block_fullness` is zero at the end
 	// of every block; external consumers such as the indexer reproduce it from the ledger state.
@@ -403,8 +405,10 @@ pub mod pallet {
 	impl<T: Config> Pallet<T> {
 		#[pallet::call_index(0)]
 		#[pallet::weight(Pallet::<T>::get_tx_weight(midnight_tx))]
+		#[pallet::authorize(Pallet::<T>::authorize_send_mn_transaction)]
+		// `send_mn_transaction`'s own weight already covers the ledger-benchmarked cost.
+		#[pallet::weight_of_authorize(Weight::zero())]
 		pub fn send_mn_transaction(origin: OriginFor<T>, midnight_tx: Vec<u8>) -> DispatchResult {
-			// Only `extensions::AuthorizeMidnightTx` grants this origin to this call.
 			ensure_authorized(origin)?;
 
 			let state_key = StateKey::<T>::get();
@@ -506,9 +510,102 @@ pub mod pallet {
 			LedgerApi::get_contract_state(&state_key, contract_address)
 		}
 
+		/// `#[pallet::authorize]` callback for [`Pallet::send_mn_transaction`].
+		///
+		/// In a block it runs the strict check that decides block validity; anywhere else it
+		/// runs the mempool validation against the expected next block time.
+		fn authorize_send_mn_transaction(
+			source: TransactionSource,
+			midnight_tx: &Vec<u8>,
+		) -> TransactionValidityWithRefund {
+			if source == TransactionSource::InBlock {
+				// Skip ledger work for a transaction that cannot fit: `CheckWeight` only checks
+				// block fullness in `prepare`, after every extension's `validate` has run.
+				Self::ensure_fits_in_block(midnight_tx)?;
+			}
+			Self::ensure_declared_nodes_within_limit(midnight_tx)
+				.map_err(Self::invalid_transaction)?;
+
+			let state_key = StateKey::<T>::get();
+			let runtime_version = <frame_system::Pallet<T>>::runtime_version().spec_version;
+			let mut block_context = Self::get_block_context();
+
+			if source == TransactionSource::InBlock {
+				LedgerApi::validate_guaranteed_execution(
+					&state_key,
+					midnight_tx,
+					block_context,
+					runtime_version,
+				)
+				.map_err(Self::invalid_transaction)?;
+				return Ok((ValidTransaction::default(), Weight::zero()));
+			}
+
+			// Outside block execution the stored Timestamp is still the last block's, so assume
+			// the next block's time plus `MaxSkippedSlots` slots of margin. Otherwise transactions
+			// valid next block fail `OutOfDustValidityWindow` on `ctime > tblock`.
+			let slot_duration: u64 = T::SlotDuration::get().unique_saturated_into();
+			let slot_duration_secs = slot_duration.saturating_div(1000);
+			let skipped_slots_margin =
+				slot_duration_secs.saturating_mul(MaxSkippedSlots::<T>::get() as u64);
+			block_context.tblock = block_context
+				.tblock
+				.saturating_add(slot_duration_secs)
+				.saturating_add(skipped_slots_margin);
+
+			let max_weight = T::BlockWeights::get().max_block.ref_time();
+			let tx_hash = LedgerApi::validate_transaction(
+				&state_key,
+				midnight_tx,
+				block_context,
+				runtime_version,
+				max_weight,
+			)
+			.map_err(Self::invalid_transaction)?;
+
+			let valid_tx = ValidTransaction::with_tag_prefix("Midnight")
+				.longevity(TX_LONGEVITY)
+				.and_provides(tx_hash)
+				.build()?;
+			Ok((valid_tx, Weight::zero()))
+		}
+
+		fn invalid_transaction(error: LedgerApiError) -> TransactionValidityError {
+			let index = <Self as PalletInfoAccess>::index() as u8;
+			TransactionValidityError::Invalid(InvalidTransaction::Module(
+				sp_runtime::ModuleInvalidity { index, error: u8::from(error).into() },
+			))
+		}
+
+		/// Whether the call still fits the block's normal-class weight. Relaxed compared to
+		/// `frame_system`'s `calculate_consumed_weight`, which `CheckWeight::prepare` runs later.
+		fn ensure_fits_in_block(midnight_tx: &[u8]) -> Result<(), TransactionValidityError> {
+			let maximum_weight = T::BlockWeights::get();
+			let limit_per_class = maximum_weight.get(DispatchClass::Normal);
+			let extrinsic_weight =
+				Self::get_tx_weight(midnight_tx).saturating_add(limit_per_class.base_extrinsic);
+			let (max_total_limit, reserved_limit) =
+				match (limit_per_class.max_total, limit_per_class.reserved) {
+					(Some(max_total), Some(reserved)) => (max_total, reserved),
+					_ => return Ok(()),
+				};
+
+			let mut all_weight = <frame_system::Pallet<T>>::block_weight();
+			all_weight
+				.checked_accrue(extrinsic_weight, DispatchClass::Normal)
+				.map_err(|_| InvalidTransaction::ExhaustsResources)?;
+
+			let per_class = *all_weight.get(DispatchClass::Normal);
+			let class_limit_hit = per_class.any_gt(max_total_limit);
+			let block_limit_hit = all_weight.total().any_gt(maximum_weight.max_block)
+				&& per_class.any_gt(reserved_limit);
+			ensure!(!class_limit_hit && !block_limit_hit, InvalidTransaction::ExhaustsResources);
+			Ok(())
+		}
+
 		/// Refuse a payload declaring more structure than any real transaction has, before
 		/// the ledger deserializes it. Reachable with arbitrary bytes over the runtime API
-		/// and, via `AuthorizeMidnightTx`, once per submitted extrinsic ahead of any fee.
+		/// and, via `authorize_send_mn_transaction`, once per submitted extrinsic ahead of any fee.
 		pub fn ensure_declared_nodes_within_limit(tx: &[u8]) -> Result<(), LedgerApiError> {
 			match LedgerTypes::declared_node_count(tx) {
 				Ok(nodes) if nodes > MaxTransactionNodes::<T>::get() => {

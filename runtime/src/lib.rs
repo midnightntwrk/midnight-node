@@ -1222,7 +1222,6 @@ pub type Header = generic::Header<BlockNumber, BlakeTwo256>;
 pub type Block = generic::Block<Header, UncheckedExtrinsic>;
 /// The TransactionExtension to the basic transaction logic.
 pub type TxExtension = (
-	frame_system::AuthorizeCall<Runtime>,
 	frame_system::CheckNonZeroSender<Runtime>,
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
@@ -1232,7 +1231,8 @@ pub type TxExtension = (
 	frame_system::CheckNonce<Runtime>,
 	frame_system::CheckWeight<Runtime>,
 	pallet_throttle::CheckThrottle<Runtime>,
-	pallet_midnight::extensions::AuthorizeMidnightTx<Runtime>,
+	// After the filter, era/nonce and weight checks, so ledger validation runs last.
+	frame_system::AuthorizeCall<Runtime>,
 	frame_system::WeightReclaim<Runtime>,
 );
 
@@ -1293,7 +1293,6 @@ where
 {
 	fn create_extension() -> Self::Extension {
 		(
-			frame_system::AuthorizeCall::<Runtime>::new(),
 			frame_system::CheckNonZeroSender::<Runtime>::new(),
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
@@ -1303,7 +1302,7 @@ where
 			frame_system::CheckNonce::<Runtime>::from(0),
 			frame_system::CheckWeight::<Runtime>::new(),
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
-			pallet_midnight::extensions::AuthorizeMidnightTx::<Runtime>::default(),
+			frame_system::AuthorizeCall::<Runtime>::new(),
 			frame_system::WeightReclaim::<Runtime>::new(),
 		)
 	}
@@ -1331,7 +1330,6 @@ where
 			.saturating_sub(1);
 		let era = generic::Era::mortal(period, current_block);
 		let tx_ext: TxExtension = (
-			frame_system::AuthorizeCall::<Runtime>::new(),
 			frame_system::CheckNonZeroSender::<Runtime>::new(),
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
@@ -1341,7 +1339,7 @@ where
 			frame_system::CheckNonce::<Runtime>::from(nonce),
 			frame_system::CheckWeight::<Runtime>::new(),
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
-			pallet_midnight::extensions::AuthorizeMidnightTx::<Runtime>::default(),
+			frame_system::AuthorizeCall::<Runtime>::new(),
 			frame_system::WeightReclaim::<Runtime>::new(),
 		);
 

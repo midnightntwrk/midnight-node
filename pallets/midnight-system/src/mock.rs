@@ -29,7 +29,7 @@ use sp_runtime::{
 type Block = frame_system::mocking::MockBlock<
 	Test,
 	sp_runtime::testing::TestSignature,
-	pallet_midnight::extensions::AuthorizeMidnightTx<Test>,
+	frame_system::AuthorizeCall<Test>,
 >;
 
 // Configure a mock runtime to test the pallet.

@@ -15,10 +15,7 @@
 #![allow(deprecated)]
 
 use super::*;
-use crate::{
-	extensions::AuthorizeMidnightTx,
-	mock::{self, RuntimeOrigin, Test},
-};
+use crate::mock::{self, RuntimeOrigin, Test};
 use assert_matches::assert_matches;
 use frame_support::{
 	assert_err, assert_ok,
@@ -39,7 +36,7 @@ use midnight_node_res::{
 use parity_scale_codec::Encode as _;
 use sp_runtime::{
 	ApplyExtrinsicResultWithInfo, ModuleInvalidity,
-	traits::{DispatchTransaction as _, TransactionExtension},
+	traits::DispatchTransaction as _,
 	transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
 };
 use test_log::test;
@@ -94,7 +91,7 @@ fn uncached_block_ts(block_context: &BlockContext) -> u64 {
 }
 
 fn apply_midnight_tx(midnight_tx: Vec<u8>) -> ApplyExtrinsicResultWithInfo<PostDispatchInfo> {
-	let tx_ext = crate::extensions::AuthorizeMidnightTx::<Test>::default();
+	let tx_ext = frame_system::AuthorizeCall::<Test>::new();
 
 	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
 	let info = call.get_dispatch_info();
@@ -102,15 +99,18 @@ fn apply_midnight_tx(midnight_tx: Vec<u8>) -> ApplyExtrinsicResultWithInfo<PostD
 	tx_ext.dispatch_transaction(RuntimeOrigin::none(), call, &info, len, 0)
 }
 
-fn prepare_midnight_tx(midnight_tx: Vec<u8>) -> Result<(), TransactionValidityError> {
+fn validate_in_block(midnight_tx: Vec<u8>) -> Result<(), TransactionValidityError> {
 	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
-	AuthorizeMidnightTx::<Test>::default().prepare(
-		(),
-		&RuntimeOrigin::none(),
-		&call,
-		&call.get_dispatch_info(),
-		call.encoded_size(),
-	)
+	frame_system::AuthorizeCall::<Test>::new()
+		.validate_only(
+			RuntimeOrigin::none(),
+			&call,
+			&call.get_dispatch_info(),
+			call.encoded_size(),
+			TransactionSource::InBlock,
+			0,
+		)
+		.map(|_| ())
 }
 
 fn module_invalidity(error: LedgerApiError) -> TransactionValidityError {
@@ -260,6 +260,51 @@ fn test_get_unclaimed_amount_beneficiary_not_found() {
 	})
 }
 
+/// `AuthorizeCall` runs `authorize` only for an unauthorized origin, so a `Signed` origin
+/// stays `Signed` and the call's `ensure_authorized` refuses it.
+#[test]
+fn test_signed_origin_is_not_authorized() {
+	let (midnight_tx, block_context) =
+		midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
+
+	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
+	mock::new_test_ext().execute_with(|| {
+		init_ledger_state(block_context.into());
+
+		let signed: RuntimeOrigin = frame_system::RawOrigin::Signed(Default::default()).into();
+		let (_, _, origin) = frame_system::AuthorizeCall::<Test>::new()
+			.validate_only(
+				signed,
+				&call,
+				&call.get_dispatch_info(),
+				call.encoded_size(),
+				TransactionSource::External,
+				0,
+			)
+			.expect("a signed origin is passed through");
+		assert!(frame_system::ensure_authorized(origin).is_err(), "Signed must not pass");
+	})
+}
+
+/// In a block, a transaction that cannot fit is refused before any ledger work: garbage bytes
+/// fail with `ExhaustsResources`, not with a deserialization error.
+#[test]
+fn test_in_block_authorize_checks_block_fullness_first() {
+	mock::new_test_ext().execute_with(|| {
+		init_ledger_state(BlockContext::default());
+		let max = <Test as frame_system::Config>::BlockWeights::get().max_block;
+		frame_system::Pallet::<Test>::register_extra_weight_unchecked(
+			max,
+			frame_support::dispatch::DispatchClass::Normal,
+		);
+
+		assert_err!(
+			validate_in_block(vec![1, 2, 3]),
+			TransactionValidityError::Invalid(InvalidTransaction::ExhaustsResources)
+		);
+	});
+}
+
 #[test]
 fn test_validation_works() {
 	let (midnight_tx, block_context) =
@@ -269,7 +314,7 @@ fn test_validation_works() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.into());
 
-		let auth = AuthorizeMidnightTx::<Test>::default();
+		let auth = frame_system::AuthorizeCall::<Test>::new();
 		let (_valid_tx, _val, origin) = auth
 			.validate_only(
 				RuntimeOrigin::none(),
@@ -294,7 +339,7 @@ fn test_validation_fails() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(BlockContext::default());
 
-		let auth = AuthorizeMidnightTx::<Test>::default();
+		let auth = frame_system::AuthorizeCall::<Test>::new();
 		let res = auth.validate_only(
 			RuntimeOrigin::none(),
 			&call,
@@ -312,69 +357,56 @@ fn test_validation_fails() {
 }
 
 #[test]
-fn test_prepare_accepts_valid_transaction() {
+fn test_in_block_validation_accepts_valid_transaction() {
 	let (midnight_tx, block_context) =
 		midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
 
-	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.into());
 
-		let auth = AuthorizeMidnightTx::<Test>::default();
-		let res = auth.prepare(
-			(),
-			&RuntimeOrigin::none(),
-			&call,
-			&call.get_dispatch_info(),
-			call.encoded_size(),
-		);
+		let res = validate_in_block(midnight_tx);
 
 		assert_ok!(res);
 	})
 }
 
 #[test]
-fn test_prepare_rejects_contract_not_present() {
+fn test_in_block_validation_rejects_contract_not_present() {
 	// STORE_TX requires a deployed contract, so without DEPLOY_TX it will fail
 	// This tests the DDoS mitigation: transactions that would fail the guaranteed
-	// part are rejected at prepare time, before consuming blockspace.
+	// part are rejected by in-block validation, before consuming blockspace.
 	let (midnight_tx, block_context) =
 		midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(STORE_TX);
 
-	let call = mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx });
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(block_context.into());
 		// Note: DEPLOY_TX not applied - contract doesn't exist
 
-		let auth = AuthorizeMidnightTx::<Test>::default();
-		let res = auth.prepare(
-			(),
-			&RuntimeOrigin::none(),
-			&call,
-			&call.get_dispatch_info(),
-			call.encoded_size(),
-		);
+		let res = validate_in_block(midnight_tx);
 
-		assert!(res.is_err(), "prepare should reject transaction with missing contract dependency");
+		assert!(
+			res.is_err(),
+			"in-block validation should reject transaction with missing contract dependency"
+		);
 	});
 }
 
 #[test]
-fn test_prepare_rejects_malformed_transaction() {
+fn test_in_block_validation_rejects_malformed_transaction() {
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(BlockContext::default());
 
 		assert_err!(
-			prepare_midnight_tx(vec![1, 2, 3]),
+			validate_in_block(vec![1, 2, 3]),
 			module_invalidity(LedgerApiError::Deserialization(DeserializationError::Transaction))
 		);
 	});
 }
 
 /// PR367-TC-0003-02: ReplayProtection Rejection
-/// Verify that a replayed transaction is rejected at `prepare`.
+/// Verify that a replayed transaction is rejected by in-block validation.
 #[test]
-fn test_prepare_rejects_replay_attack() {
+fn test_in_block_validation_rejects_replay_attack() {
 	mock::new_test_ext().execute_with(|| {
 		// Set up ledger state and deploy contract
 		let (deploy_tx, block_context_deploy) =
@@ -394,18 +426,18 @@ fn test_prepare_rejects_replay_attack() {
 		let store_tx_clone = store_tx.clone();
 		assert_matches!(apply_midnight_tx(store_tx), Ok(Ok(_)));
 
-		// Step 3: Try to replay the same STORE_TX via prepare
+		// Step 3: Try to replay the same STORE_TX via in-block validation
 		// This should fail because the replay protection counter has been consumed
-		let result = prepare_midnight_tx(store_tx_clone);
+		let result = validate_in_block(store_tx_clone);
 
-		assert!(result.is_err(), "prepare should reject replayed transaction");
+		assert!(result.is_err(), "in-block validation should reject replayed transaction");
 	});
 }
 
 /// PR367-TC-0003-05: Validation Does Not Modify State
-/// Verify that `validate_guaranteed_execution` (via prepare) is read-only.
+/// Verify that `validate_guaranteed_execution` (via in-block validation) is read-only.
 #[test]
-fn test_prepare_validation_does_not_modify_state() {
+fn test_in_block_validation_does_not_modify_state() {
 	mock::new_test_ext().execute_with(|| {
 		let (tx, block_context) =
 			midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(DEPLOY_TX);
@@ -416,7 +448,7 @@ fn test_prepare_validation_does_not_modify_state() {
 		let state_root_before =
 			mock::Midnight::get_zswap_state_root().expect("Should be able to get state root");
 
-		let _result = prepare_midnight_tx(tx);
+		let _result = validate_in_block(tx);
 
 		// Record state after validation
 		let state_root_after =
@@ -425,14 +457,14 @@ fn test_prepare_validation_does_not_modify_state() {
 		// State should be unchanged - validation must be read-only
 		assert_eq!(
 			state_root_before, state_root_after,
-			"State should not be modified by prepare validation"
+			"State should not be modified by in-block validation"
 		);
 	});
 }
 
 /// PR367-TC-0003-05 (variant): Verify validation doesn't modify state even for failing validation
 #[test]
-fn test_prepare_validation_does_not_modify_state_on_failure() {
+fn test_in_block_validation_does_not_modify_state_on_failure() {
 	mock::new_test_ext().execute_with(|| {
 		// STORE_TX will fail (no contract deployed) but should not modify state
 		let (tx, block_context) =
@@ -444,8 +476,8 @@ fn test_prepare_validation_does_not_modify_state_on_failure() {
 		let state_root_before =
 			mock::Midnight::get_zswap_state_root().expect("Should be able to get state root");
 
-		let result = prepare_midnight_tx(tx);
-		assert!(result.is_err(), "prepare should fail for missing contract");
+		let result = validate_in_block(tx);
+		assert!(result.is_err(), "in-block validation should fail for missing contract");
 
 		// Record state after validation
 		let state_root_after =
@@ -454,7 +486,7 @@ fn test_prepare_validation_does_not_modify_state_on_failure() {
 		// State should be unchanged - even failed validation must be read-only
 		assert_eq!(
 			state_root_before, state_root_after,
-			"State should not be modified by failed prepare validation"
+			"State should not be modified by failed in-block validation"
 		);
 	});
 }
@@ -660,7 +692,7 @@ fn test_tblock_correction_does_not_affect_mempool_validation() {
 
 		let call =
 			mock::RuntimeCall::Midnight(crate::Call::send_mn_transaction { midnight_tx: tx });
-		assert_ok!(AuthorizeMidnightTx::<Test>::default().validate_only(
+		assert_ok!(frame_system::AuthorizeCall::<Test>::new().validate_only(
 			RuntimeOrigin::none(),
 			&call,
 			&call.get_dispatch_info(),

@@ -84,7 +84,6 @@ pub fn create_benchmark_extrinsic(
 		.map(|c| c / 2)
 		.unwrap_or(2) as u64;
 	let tx_ext: runtime::TxExtension = (
-		frame_system::AuthorizeCall::<runtime::Runtime>::new(),
 		frame_system::CheckNonZeroSender::<runtime::Runtime>::new(),
 		frame_system::CheckSpecVersion::<runtime::Runtime>::new(),
 		frame_system::CheckTxVersion::<runtime::Runtime>::new(),
@@ -97,7 +96,7 @@ pub fn create_benchmark_extrinsic(
 		frame_system::CheckNonce::<runtime::Runtime>::from(nonce),
 		frame_system::CheckWeight::<runtime::Runtime>::new(),
 		pallet_throttle::CheckThrottle::<runtime::Runtime>::new(),
-		pallet_midnight::extensions::AuthorizeMidnightTx::<runtime::Runtime>::default(),
+		frame_system::AuthorizeCall::<runtime::Runtime>::new(),
 		frame_system::WeightReclaim::<runtime::Runtime>::new(),
 	);
 

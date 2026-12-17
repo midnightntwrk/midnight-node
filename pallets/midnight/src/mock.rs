@@ -39,7 +39,7 @@ frame_support::construct_runtime!(
 	}
 );
 
-type TxExtension = crate::extensions::AuthorizeMidnightTx<Test>;
+type TxExtension = frame_system::AuthorizeCall<Test>;
 pub type Extrinsic = TestXt<RuntimeCall, TxExtension>;
 
 impl<LocalCall> frame_system::offchain::CreateTransactionBase<LocalCall> for Test

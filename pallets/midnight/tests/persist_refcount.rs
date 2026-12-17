@@ -31,13 +31,12 @@ use midnight_node_res::{
 };
 use pallet_midnight::{
 	Call as MidnightCall,
-	extensions::AuthorizeMidnightTx,
 	mock::{self, RuntimeOrigin, Test},
 };
 use parity_scale_codec::Encode as _;
 use sp_runtime::{
 	DispatchError, ModuleInvalidity,
-	traits::{DispatchTransaction as _, TransactionExtension as _},
+	traits::DispatchTransaction as _,
 	transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
 };
 
@@ -46,7 +45,7 @@ use sp_runtime::{
 const NO_LEDGER_STATE: u8 = 151;
 
 fn validate(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
-	AuthorizeMidnightTx::<Test>::default()
+	frame_system::AuthorizeCall::<Test>::new()
 		.validate_only(
 			RuntimeOrigin::none(),
 			call,
@@ -58,14 +57,17 @@ fn validate(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
 		.map(|_| ())
 }
 
-fn prepare(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
-	AuthorizeMidnightTx::<Test>::default().prepare(
-		(),
-		&RuntimeOrigin::none(),
-		call,
-		&call.get_dispatch_info(),
-		call.encoded_size(),
-	)
+fn validate_in_block(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
+	frame_system::AuthorizeCall::<Test>::new()
+		.validate_only(
+			RuntimeOrigin::none(),
+			call,
+			&call.get_dispatch_info(),
+			call.encoded_size(),
+			TransactionSource::InBlock,
+			0,
+		)
+		.map(|_| ())
 }
 
 fn authorized() -> RuntimeOrigin {
@@ -128,7 +130,7 @@ fn keep_alive_invariants() {
 		);
 
 		assert_ok!(validate(&deploy_call));
-		assert_ok!(prepare(&deploy_call));
+		assert_ok!(validate_in_block(&deploy_call));
 		assert_eq!(current_state_key(), genesis_key);
 		assert_eq!(
 			get_state_root_count(&genesis_key),
@@ -161,7 +163,7 @@ fn keep_alive_invariants() {
 		assert_ok!(mock::Midnight::get_transaction_cost(&store_tx));
 		// These fixtures' dust proofs don't survive `validate`'s block-context
 		// skew, so only assert the state resolved: rejection is fine, `NoLedgerState` isn't.
-		for outcome in [validate(&store_call), prepare(&store_call)] {
+		for outcome in [validate(&store_call), validate_in_block(&store_call)] {
 			assert_ne!(
 				outcome,
 				Err(TransactionValidityError::Invalid(InvalidTransaction::Module(
