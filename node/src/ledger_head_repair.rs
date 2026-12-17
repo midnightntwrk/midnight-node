@@ -47,12 +47,14 @@ fn ledger_state_present(
 	else {
 		return Ok(None);
 	};
-	// Tags this binary cannot read are not evidence of missing state; the versions match
-	// `has_ledger_state`'s dispatch.
-	if !matches!(midnight_node_ledger::ledger_state_tag_version(&key), Some(13 | 16..=19)) {
-		return Ok(None);
+	let stored = midnight_node_ledger::ledger_state_stored(false, &key);
+	if stored.is_none() {
+		log::warn!(
+			target: LOG_TARGET,
+			"Cannot check the ledger state of block {hash:?}: its ledger version is not supported by this binary"
+		);
 	}
-	Ok(Some(midnight_node_ledger::has_ledger_state(false, &key)))
+	Ok(stored)
 }
 
 /// Repairs the head of the chain after an unclean shutdown on separate storage. Blocks whose ledger
