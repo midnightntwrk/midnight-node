@@ -101,6 +101,14 @@ Node-1 to node-3 are permissioned and draw no rewards.
 - Bob's escrow drains to a lock's reward address about six minutes after the lock is created.
 - A cNIGHT lock unlocks four minutes after its unbond; a lock without cNIGHT at once.
 
+## Mainnet-sized stake snapshots
+
+`configurations/snapshot-load/snapshot-load.sh` (run on the host) adds synthetic delegators to
+db-sync's `epoch_stake`: by default mainnet's 1,290,949, to the newest epoch only, which
+snapshot `epoch + 2` then loads in about 646 blocks while later snapshots queue behind it.
+`--rows N` scales it, `--watch` repeats it every epoch, `--remove` undoes it. Rows added to an
+epoch whose snapshot already counted its delegators stall that snapshot.
+
 ## Checking results
 
 - Rewards: `python3 configurations/rewards/rewards-report.py [--url http://127.0.0.1:9933]`

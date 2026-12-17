@@ -8,6 +8,7 @@ license-file.workspace = true
 [dependencies]
 frame-support.workspace = true
 frame-system.workspace = true
+frame-benchmarking = { workspace = true, optional = true }
 midnight-primitives-snapshot.workspace = true
 sidechain-domain.workspace = true
 parity-scale-codec.workspace = true
@@ -22,6 +23,7 @@ sp-core.workspace = true
 [features]
 default = ["std"]
 std = [
+    "frame-benchmarking?/std",
     "frame-support/std",
     "frame-system/std",
     "log/std",
@@ -32,6 +34,7 @@ std = [
     "sp-runtime/std",
 ]
 runtime-benchmarks = [
+    "frame-benchmarking/runtime-benchmarks",
     "frame-support/runtime-benchmarks",
     "frame-system/runtime-benchmarks",
 ]

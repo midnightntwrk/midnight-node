@@ -1082,3 +1082,10 @@ mod pruning_locks_and_registrations {
 		});
 	}
 }
+
+#[test]
+fn a_page_s_pool_count_is_its_runs_of_one_pool() {
+	assert_eq!(crate::pallet::pools_on_page(&[]), 0);
+	assert_eq!(crate::pallet::pools_on_page(&[row(1, 1), row(1, 2)]), 1);
+	assert_eq!(crate::pallet::pools_on_page(&[row(1, 1), row(2, 1), row(2, 2), row(3, 1)]), 3);
+}

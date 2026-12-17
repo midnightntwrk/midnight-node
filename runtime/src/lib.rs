@@ -1499,40 +1499,52 @@ where
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benches {
-	define_benchmarks!(
-		[frame_benchmarking, BaselineBench::<Runtime>]
-		[frame_system, SystemBench::<Runtime>]
-		// The `TxExtension` checks every signed transaction pays for. Without this
-		// entry `frame_system::Config::ExtensionsWeightInfo` falls back to upstream's
-		// `()` impl, whose numbers are Parity's reference hardware and RocksDB —
-		// this runtime is ParityDb.
-		[frame_system_extensions, SystemExtensionsBench::<Runtime>]
-		[pallet_beefy_mmr, BeefyMmrLeaf]
-		[pallet_grandpa, Grandpa]
-		[pallet_timestamp, Timestamp]
-		[pallet_mmr, Mmr]
-		[pallet_migrations, MultiBlockMigrations]
-		[pallet_preimage, Preimage]
-		[pallet_scheduler, Scheduler]
-		[pallet_tx_pause, TxPause]
-		// Load-bearing since #2079 made safe mode the failed-migration handler.
-		// `enter`/`extend`/`release_deposit` report Weightless here: deposits are
-		// disabled in this runtime, so those calls are unusable by design.
-		[pallet_safe_mode, SafeMode]
-		[pallet_collective, Council]
-		[pallet_collective, TechnicalCommittee]
-		[pallet_membership, CouncilMembership]
-		[pallet_membership, TechnicalCommitteeMembership]
-		[pallet_session_validator_management, SessionCommitteeManagement]
-		[pallet_federated_authority, FederatedAuthority]
-		[pallet_federated_authority_observation, FederatedAuthorityObservation]
-		[pallet_system_parameters, SystemParameters]
-		[pallet_cnight_observation, CNightObservation]
-		[pallet_c2m_bridge, C2MBridge]
-		[pallet_partner_chains_bridge, Bridge]
-		// No extrinsics; the benchmark measures the per-block `on_initialize` digest write.
-		[pallet_version, NodeVersion]
-	);
+	// `define_benchmarks!` takes one fixed list, so the pallets of the `decentralization`
+	// feature are passed in as extra entries.
+	macro_rules! runtime_benchmarks {
+		($($extra:tt)*) => {
+			define_benchmarks!(
+				[frame_benchmarking, BaselineBench::<Runtime>]
+				[frame_system, SystemBench::<Runtime>]
+				// The `TxExtension` checks every signed transaction pays for. Without this
+				// entry `frame_system::Config::ExtensionsWeightInfo` falls back to upstream's
+				// `()` impl, whose numbers are Parity's reference hardware and RocksDB —
+				// this runtime is ParityDb.
+				[frame_system_extensions, SystemExtensionsBench::<Runtime>]
+				[pallet_beefy_mmr, BeefyMmrLeaf]
+				[pallet_grandpa, Grandpa]
+				[pallet_timestamp, Timestamp]
+				[pallet_mmr, Mmr]
+				[pallet_migrations, MultiBlockMigrations]
+				[pallet_preimage, Preimage]
+				[pallet_scheduler, Scheduler]
+				[pallet_tx_pause, TxPause]
+				// Load-bearing since #2079 made safe mode the failed-migration handler.
+				// `enter`/`extend`/`release_deposit` report Weightless here: deposits are
+				// disabled in this runtime, so those calls are unusable by design.
+				[pallet_safe_mode, SafeMode]
+				[pallet_collective, Council]
+				[pallet_collective, TechnicalCommittee]
+				[pallet_membership, CouncilMembership]
+				[pallet_membership, TechnicalCommitteeMembership]
+				[pallet_session_validator_management, SessionCommitteeManagement]
+				[pallet_federated_authority, FederatedAuthority]
+				[pallet_federated_authority_observation, FederatedAuthorityObservation]
+				[pallet_system_parameters, SystemParameters]
+				[pallet_cnight_observation, CNightObservation]
+				[pallet_c2m_bridge, C2MBridge]
+				[pallet_partner_chains_bridge, Bridge]
+				// No extrinsics; the benchmark measures the per-block `on_initialize` digest write.
+				[pallet_version, NodeVersion]
+				$($extra)*
+			);
+		};
+	}
+
+	#[cfg(not(feature = "decentralization"))]
+	runtime_benchmarks!();
+	#[cfg(feature = "decentralization")]
+	runtime_benchmarks!([pallet_snapshot, Snapshot]);
 }
 
 impl_runtime_apis! {
