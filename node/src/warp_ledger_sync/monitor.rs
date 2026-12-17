@@ -61,7 +61,7 @@ pub async fn run_recovery_monitor<B, Client, BE, Network>(
 	//    Some(DownloadingBlocks)`, so a status-based check re-detects "warp" and needlessly re-gates
 	//    + re-downloads the arena on every restart until the gap is filled.
 	if let Some((finalized_hash, finalized_number)) = client.info().finalized_state {
-		match super::read_state_key::<B, Client, BE>(&client, finalized_hash) {
+		match crate::util::read_state_key::<B, Client, BE>(&client, finalized_hash) {
 			Ok(Some(state_key)) => {
 				if midnight_node_ledger::has_ledger_state(unified, &state_key) {
 					log::debug!(

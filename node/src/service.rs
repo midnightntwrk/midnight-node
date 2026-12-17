@@ -231,7 +231,7 @@ pub type HostFunctions = (
 pub type RuntimeExecutor = LedgerContextExecutor<sc_executor::WasmExecutor<HostFunctions>>;
 
 pub(crate) type FullClient = sc_service::TFullClient<Block, RuntimeApi, RuntimeExecutor>;
-type FullBackend = sc_service::TFullBackend<Block>;
+pub(crate) type FullBackend = sc_service::TFullBackend<Block>;
 type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
 
 /// The minimum period of blocks on which justifications will be
@@ -658,6 +658,11 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 				babe_authoring_block_import,
 			),
 	} = new_partial_components;
+
+	// Only when the node runs, not in subcommands; the ledger extensions are installed by now.
+	if !warp_ledger_unified {
+		crate::ledger_head_repair::repair_missing_ledger_state(&client, &backend);
+	}
 
 	let mut net_config = sc_network::config::FullNetworkConfiguration::<_, _, Network>::new(
 		&config.network,
