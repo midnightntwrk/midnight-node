@@ -1401,10 +1401,10 @@ mod midnight_tx_extension {
 		assert!(res.is_err(), "{res:?}");
 	}
 
-	/// A block author can still include a bare `send_mn_transaction`: it reaches dispatch with
-	/// the `None` origin and `ensure_authorized` refuses it there.
+	/// A validity error, not a failed dispatch: an author skips the extrinsic, and a block
+	/// that includes it anyway is invalid.
 	#[test]
-	fn bare_send_mn_transaction_in_a_block_fails_its_origin_check() {
+	fn bare_send_mn_transaction_cannot_be_applied() {
 		use frame_support::dispatch::GetDispatchInfo;
 		use parity_scale_codec::Encode;
 		use sp_runtime::traits::{Applyable, Checkable};
@@ -1419,10 +1419,7 @@ mod midnight_tx_extension {
 				Checkable::check(xt, &frame_system::ChainContext::<Runtime>::default()).unwrap();
 			checked.apply::<Runtime>(&info, len)
 		});
-		match res {
-			Ok(Err(e)) => assert_eq!(e.error, sp_runtime::DispatchError::BadOrigin),
-			other => panic!("expected a failed dispatch, got {other:?}"),
-		}
+		assert_eq!(res.map(|_| ()), Err(InvalidTransaction::Call.into()));
 	}
 
 	#[test]

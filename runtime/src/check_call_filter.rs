@@ -28,7 +28,9 @@ use sp_runtime::{
 	traits::{
 		AsSystemOriginSigner, DispatchInfoOf, Implication, TransactionExtension, ValidateResult,
 	},
-	transaction_validity::{InvalidTransaction, TransactionValidityError, ValidTransaction},
+	transaction_validity::{
+		InvalidTransaction, TransactionValidity, TransactionValidityError, ValidTransaction,
+	},
 };
 
 /// Filter that whitelists Governance calls
@@ -117,12 +119,12 @@ impl Contains<RuntimeCall> for FederatedMotionCalls {
 pub struct CallFilter;
 impl Contains<RuntimeCall> for CallFilter {
 	fn contains(call: &RuntimeCall) -> bool {
-		GovernanceAuthorityCallFilter::contains(call)
-			|| matches!(
-				call,
-				RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction { .. })
-			)
+		GovernanceAuthorityCallFilter::contains(call) || is_midnight_tx(call)
 	}
+}
+
+fn is_midnight_tx(call: &RuntimeCall) -> bool {
+	matches!(call, RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction { .. }))
 }
 
 /// A collective's calls are accepted only from its current members.
@@ -167,10 +169,6 @@ impl TransactionExtension<RuntimeCall> for CheckCallFilter {
 		inherited_implication: &impl Implication,
 		_source: TransactionSource,
 	) -> ValidateResult<Self::Val, RuntimeCall> {
-		let is_midnight_tx = matches!(
-			call,
-			RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction { .. })
-		);
 		// Era and nonce are the only explicit bytes of the later extensions: immortal era, nonce 0.
 		let is_canonical = || {
 			origin.as_system_origin_signer().is_none()
@@ -180,12 +178,34 @@ impl TransactionExtension<RuntimeCall> for CheckCallFilter {
 		// included, fail, and cost its sender nothing, since no extension here charges a fee.
 		if !CallFilter::contains(call)
 			|| !<Runtime as frame_system::Config>::BaseCallFilter::contains(call)
-			|| (is_midnight_tx && !is_canonical())
+			|| (is_midnight_tx(call) && !is_canonical())
 			|| !signer_may_submit(&origin, call)
 		{
 			return Err(TransactionValidityError::Invalid(InvalidTransaction::Call));
 		}
 		Ok((ValidTransaction::default(), (), origin))
+	}
+
+	fn bare_validate(
+		call: &RuntimeCall,
+		info: &DispatchInfoOf<RuntimeCall>,
+		len: usize,
+	) -> TransactionValidity {
+		Self::bare_validate_and_prepare(call, info, len).map(|()| ValidTransaction::default())
+	}
+
+	/// Bare extrinsics skip `AuthorizeCall`, so a bare `send_mn_transaction` could only fail at
+	/// dispatch. Refusing it here makes block authors skip it instead: the pool can still hand
+	/// them one the previous runtime accepted, in the first block after the upgrade.
+	fn bare_validate_and_prepare(
+		call: &RuntimeCall,
+		_info: &DispatchInfoOf<RuntimeCall>,
+		_len: usize,
+	) -> Result<(), TransactionValidityError> {
+		if is_midnight_tx(call) {
+			return Err(InvalidTransaction::Call.into());
+		}
+		Ok(())
 	}
 
 	impl_tx_ext_default!(RuntimeCall; weight prepare);
