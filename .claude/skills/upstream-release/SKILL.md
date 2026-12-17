@@ -1,6 +1,6 @@
 ---
 name: upstream-release
-description: "Bring a public release branch (release/node-*) back into main after the release ships: triage each release commit (apply, already equivalent on main, or wrong for main), agree the triage with the human, replay in release order, archive the release's change files, then merge with -s ours so the release becomes an ancestor of main. Use for: upstream a release, merge a release back into main, forward-port release fixes."
+description: "Bring a public release branch (release/node-*) back into main after the release ships: triage each release commit (apply, already equivalent on main, or wrong for main), agree the triage with the human, replay in release order, archive the release's change files, then merge with -s ours so the release becomes an ancestor of main, and carry it into any newer release branch. Use for: upstream a release, merge a release back into main, forward-port release fixes."
 ---
 
 # Upstream a release
@@ -203,7 +203,14 @@ main commit.
       - The agreed triage table, collapsed, with each row's main commit filled in.
       - Blockers: the repo-settings PR below, and any open signature or DCO item (see
         Signatures and DCO).
-    - Merge with a **merge commit**, never squash: squashing destroys the 1:1 record.
+    - Add a change file, `changes/node/changed/merge-back-<version>.md`, that ends
+      with `PR: <this PR's URL>`. The `check-changes` job fails without one.
+    - Merge with a **merge commit**, never squash: squashing destroys the 1:1 record
+      and drops the `-s ours` merge, and undoing it means rewriting `main`. Open the
+      body with a GitHub `> [!CAUTION]` alert headed "DO NOT SQUASH-MERGE THIS PR"
+      that gives the `gh pr merge <n> --merge` command and the reason, and add the
+      `status:blocked` label until the blockers clear. A line inside the overview is
+      too easy to miss.
 
 ## Phase 5: merge (needs two repo-settings PRs)
 
@@ -223,6 +230,29 @@ code in the org's infrastructure repo, so change it there, never in the GitHub U
    step 1 and land it. Until it lands, other PRs merge without the queue, so tell the
    team when the queue goes off and when it comes back. In 2.1.101 the queue was off for
    18 hours. Aim for less.
+
+## Phase 6: carry the release into newer release branches
+
+A release branch cut from `main` before this PR merged (2.1.300: `release/node-3.0.0`)
+lacks the release's fixes. It needs its own PR, which is a backport (`main` →
+`release/*`):
+
+1. Branch from the newer release branch. Run `git cherry-pick -x` on each replayed
+   commit of the merged PR in order (`git log --first-parent --reverse` over its range).
+   Leave out the skip commits, the DCO remediation commits, the metadata rebuild,
+   the `-s ours` merge and merges of `main`.
+2. Rebuild metadata on this branch, and run `cargo clippy` and `cargo metadata --locked`.
+3. Run `git merge -s ours origin/release/node-<version>`, so the old release becomes an
+   ancestor of the newer one too. `git diff HEAD^1 HEAD` must print nothing.
+4. Add this PR's link as a second `PR:` line in the merge-back change file. The
+   `check-changes` job looks for a change file containing `pull/<this PR>`.
+5. Open a draft PR against the newer release branch, with the same "DO NOT
+   SQUASH-MERGE" alert. `release-protection` has no merge queue and no linear-history
+   rule, and does not require `DCO`, so no settings PR is needed. Merge with
+   `gh pr merge <n> --merge`.
+
+Reference run: https://github.com/midnightntwrk/midnight-node/pull/2642 (2.1.300 into
+3.0.0).
 
 ## Signatures and DCO
 
@@ -260,19 +290,24 @@ needs someone else takes days, so ask early.
    unremediated commit fails twice: once as the original and once as its copy (if it
    is replayed).
 
-3. **Remediation.** `.github/dco.yml` decides who can remediate. With
-   `thirdParty: false`, only a commit's author can certify it:
+3. **Remediation.** `.github/dco.yml` on the default branch decides who can
+   remediate. `main` has `thirdParty: true` (since
+   https://github.com/midnightntwrk/midnight-node/pull/2636), so the human can certify
+   anyone's commit:
    - Your own or `giles-bot`'s commits: the human appends one empty remediation commit,
      with a line for each SHA. Use the `dco` skill for the wording. An agent never
      authors one, and never adds `--signoff`.
-   - Someone else's commit: ask that author to push the remediation, listing both the
-     original SHA and the copy's SHA. A copy's SHA changes if the replay is redone, so
-     send the request once the branch is final.
-   - An author who cannot be reached: the original still fails even if you drop its
-     copy. Raise it with the human, whose options are an admin bypass, or a repo PR
-     setting `thirdParty: true`.
+   - Someone else's commit: the human either asks that author to push the remediation
+     (listing both the original SHA and the copy's SHA), or adds a third-party line
+     (`On behalf of <author>, I, <me>, hereby add my Signed-off-by to this commit:
+     <sha>`) to the same remediation commit. A copy's SHA changes if the replay is
+     redone, so remediate once the branch is final.
+   - If `dco.yml` is back to `thirdParty: false`, only the author can certify their
+     commit. Raise any author who cannot be reached with the human.
 
    One remediation commit covers the whole PR. Push it last, just before the merge.
+   An admin can also mark `DCO` as passed in the PR's checks UI, but the override
+   lasts only until the next push.
 
 The release's own DCO remediation commits are `not-for-main`. Each one certifies
 release SHAs by name, and the replayed copies have new SHAs, so replaying it certifies
