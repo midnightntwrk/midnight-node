@@ -519,8 +519,9 @@ pub mod pallet {
 			midnight_tx: &Vec<u8>,
 		) -> TransactionValidityWithRefund {
 			if source == TransactionSource::InBlock {
-				// Skip ledger work for a transaction that cannot fit: `CheckWeight` only checks
-				// block fullness in `prepare`, after every extension's `validate` has run.
+				// Saves ledger work while authoring: near a full block, the builder keeps trying
+				// candidates that `CheckWeight::prepare` would reject, and `prepare` only runs
+				// after every extension's `validate`, this one included.
 				Self::ensure_fits_in_block(midnight_tx)?;
 			}
 			Self::ensure_declared_nodes_within_limit(midnight_tx)
