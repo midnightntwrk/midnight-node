@@ -150,6 +150,18 @@ enum Finalized {
 	Fallback { watch_reason: String },
 }
 
+/// Runtimes that authorize `send_mn_transaction` through `CheckCallFilter` put it ahead of
+/// `CheckMortality`; older ones only accept it as a bare extrinsic.
+pub fn expects_general_mn_tx(metadata: &subxt::Metadata) -> bool {
+	let ids: Vec<_> = metadata
+		.extrinsic()
+		.transaction_extensions_to_use_for_encoding()
+		.map(|e| e.identifier())
+		.collect();
+	let pos = |id| ids.iter().position(|i| *i == id);
+	matches!((pos("CheckCallFilter"), pos("CheckMortality")), (Some(f), Some(m)) if f < m)
+}
+
 /// Builds a General (v5) extrinsic with no signer, immortal era and nonce 0.
 pub fn create_general<T, C, Call>(
 	tx: &TransactionsClient<T, C>,
@@ -273,10 +285,18 @@ impl Sender {
 			RawTransaction::Midnight(tx) => {
 				let mn_tx = mn_meta::tx().midnight().send_mn_transaction(tx.clone());
 				tracing::debug!(url = client.url, "send_tx_no_wait: created mn_tx");
-				let tx_client = client.client.api.tx().await.map_err(|e| {
+				let at_block = client.client.api.at_current_block().await.map_err(|e| {
 					SenderError::SendToUrlError { url: client.url.clone(), source: e.into() }
 				})?;
-				create_general(&tx_client, &mn_tx).expect("failed to create general extrinsic")
+				if expects_general_mn_tx(at_block.metadata_ref()) {
+					create_general(&at_block.tx(), &mn_tx)
+						.expect("failed to create general extrinsic")
+				} else {
+					at_block
+						.tx()
+						.create_unsigned(&mn_tx)
+						.expect("failed to create unsigned extrinsic")
+				}
 			},
 			RawTransaction::System(tx) => {
 				let mn_tx = mn_meta::tx().midnight_system().send_mn_system_transaction(tx.clone());
@@ -665,6 +685,17 @@ mod tests {
 		fn metadata_for_spec_version(&self, _: u32) -> Option<subxt::ArcMetadata> {
 			Some(self.0.clone())
 		}
+	}
+
+	#[test]
+	fn expects_general_mn_tx_only_from_3_0_0() {
+		let decode = |b: &[u8]| subxt::Metadata::decode_from(b).unwrap();
+		assert!(!expects_general_mn_tx(&decode(include_bytes!(
+			"../../../metadata/static/midnight_metadata_2.1.300.scale"
+		))));
+		assert!(expects_general_mn_tx(&decode(include_bytes!(
+			"../../../metadata/static/midnight_metadata_3.0.0.scale"
+		))));
 	}
 
 	#[test]
