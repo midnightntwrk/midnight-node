@@ -26,13 +26,10 @@ sp-sidechain = { workspace = true, features = ["std"] }
 sidechain-domain = { workspace = true, features = ["std"] }
 sidechain-block-search = { workspace = true }
 authority-selection-inherents = { workspace = true, features = ["std"] }
-thiserror = { workspace = true }
-plutus = { workspace = true }
 
 [dev-dependencies]
 sp-std = { workspace = true }
 hex-literal = { workspace = true }
-minicbor = { workspace = true }
 tokio = { workspace = true }
 authority-selection-inherents = { workspace = true, features = ["mock"] }
 

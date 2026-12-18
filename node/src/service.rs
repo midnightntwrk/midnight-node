@@ -58,7 +58,6 @@ use crate::consensus_engine_dispatch::{
 	AuraWeightBlockImport, EngineDispatchBlockImport, EngineDispatchVerifier, in_block_gap,
 };
 use crate::engine_digests::EngineSlotExtractor;
-use crate::filtering_pool::{FilteringMetrics, FilteringTransactionPool, TxFilterConfig};
 use crate::reference_hardware::MIDNIGHT_REFERENCE_HARDWARE;
 use mmr_gadget::MmrGadget;
 use sc_partner_chains_consensus::{
@@ -216,6 +215,7 @@ pub type HostFunctions = (
 	frame_benchmarking::benchmarking::HostFunctions,
 	midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
 	midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
+	midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
 );
 /// Otherwise we only use the default Substrate host functions.
 #[cfg(not(feature = "runtime-benchmarks"))]
@@ -223,6 +223,7 @@ pub type HostFunctions = (
 	sp_io::SubstrateHostFunctions,
 	midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
 	midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
+	midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
 );
 
 /// A specialized `WasmExecutor` intended to use across the substrate node. It provides all the
@@ -237,7 +238,7 @@ type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
 /// imported and generated.
 const GRANDPA_JUSTIFICATION_PERIOD: u32 = 512;
 
-type TransactionPool = FilteringTransactionPool<Block, FullClient>;
+type TransactionPool = sc_transaction_pool::TransactionPoolHandle<Block>;
 
 type GrandpaBlockImport =
 	sc_consensus_grandpa::GrandpaBlockImport<FullBackend, Block, FullClient, FullSelectChain>;
@@ -292,7 +293,6 @@ pub fn new_partial(
 	epoch_config: MainchainEpochConfig,
 	midnight_cfg: MidnightCfg,
 	storage_config: StorageInit,
-	tx_filter_config: TxFilterConfig,
 ) -> Result<MidnightService, ServiceError> {
 	let mc_follower_metrics = register_metrics_warn_errors(config.prometheus_registry());
 	let midnight_metrics =
@@ -352,8 +352,7 @@ pub fn new_partial(
 		backend.clone(),
 		executor.clone(),
 		genesis_extrinsics?,
-	)
-	.unwrap();
+	)?;
 
 	let (client, backend, keystore_container, task_manager) =
 		sc_service::new_full_parts_with_genesis_builder::<
@@ -370,8 +369,6 @@ pub fn new_partial(
 			false,
 		)?;
 	let client = Arc::new(client);
-
-	BabeKeyProbe::log_babe_public_keys(keystore_container.keystore());
 
 	// Register Prometheus Ledger Metrics
 	let ledger_metrics =
@@ -414,16 +411,6 @@ pub fn new_partial(
 	.with_options(config.transaction_pool.clone())
 	.with_prometheus(config.prometheus_registry())
 	.build();
-
-	let transaction_pool = {
-		let metrics = FilteringMetrics::new(config.prometheus_registry());
-		Arc::new(FilteringTransactionPool::new(
-			tx_filter_config,
-			transaction_pool,
-			client.clone(),
-			metrics,
-		))
-	};
 
 	let (grandpa_block_import, grandpa_link) = sc_consensus_grandpa::block_import(
 		client.clone(),
@@ -543,6 +530,8 @@ pub fn new_partial(
 	// committee `set` inherent. Wrapping it in `PartnerChainsBlockImport` runs the real check with
 	// the full `VerifierCIDP` and withholds the body from BABE, so BABE's redundant check is skipped.
 	// A clone of the raw import shares `babe_link`'s epoch tree with the import-queue instance.
+	// It does not wait for missing Cardano data: our own block is worthless once its slot has
+	// passed, so it is dropped at once rather than stalling the slot worker for minutes.
 	let babe_authoring_block_import: sc_consensus::BoxBlockImport<Block> =
 		Box::new(PartnerChainsBlockImport::<
 			_,
@@ -551,7 +540,11 @@ pub fn new_partial(
 			Block,
 			EngineSlotExtractor,
 			McHashInherentDigest,
-		>::new(babe_block_import.clone(), client.clone(), verifier_cidp.clone()));
+		>::new(
+			babe_block_import.clone(),
+			client.clone(),
+			verifier_cidp.without_cardano_retries(),
+		));
 
 	let babe_block_import =
 		PartnerChainsBlockImport::<_, _, _, Block, EngineSlotExtractor, McHashInherentDigest>::new(
@@ -572,6 +565,10 @@ pub fn new_partial(
 				client.clone(),
 				babe_link.clone(),
 			)),
+			{
+				let client = client.clone();
+				Arc::new(move |hash| client.header(hash).map_err(|e| e.to_string()))
+			},
 			aura_verifier,
 			babe_verifier,
 		),
@@ -627,16 +624,18 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	storage_config: StorageInit,
 	metrics_push_config: Option<MetricsPushConfig>,
 	hwbench: Option<sc_sysinfo::HwBench>,
-	tx_filter_config: TxFilterConfig,
 	max_finality_subscriptions: u32,
 	serve_warp_ledger_sync: bool,
-) -> Result<(TaskManager, Arc<FullBackend>), ServiceError> {
+) -> Result<TaskManager, ServiceError> {
+	if !matches!(config.network.sync_mode, sc_network::config::SyncMode::Full) {
+		return Err(ServiceError::Other("only --sync full is supported".into()));
+	}
 	let database_source = config.database.clone();
 	// Captured before `storage_config` is moved into `new_partial`: selects the ParityDb layout the
 	// warp ledger-sync server/importer dispatch to.
 	let warp_ledger_unified = matches!(storage_config.separation, StorageSeparation::Unified);
 	let new_partial_components =
-		new_partial(&config, epoch_config.clone(), midnight_cfg, storage_config, tx_filter_config)?;
+		new_partial(&config, epoch_config.clone(), midnight_cfg, storage_config)?;
 
 	let sc_service::PartialComponents {
 		client,
@@ -659,6 +658,11 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 				babe_authoring_block_import,
 			),
 	} = new_partial_components;
+
+	// Only when the node runs, not in subcommands; the ledger extensions are installed by now.
+	if !warp_ledger_unified {
+		crate::ledger_head_repair::repair_missing_ledger_state(&client, &backend);
+	}
 
 	let mut net_config = sc_network::config::FullNetworkConfiguration::<_, _, Network>::new(
 		&config.network,
@@ -689,7 +693,9 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		sc_consensus_beefy::communication::request_response::BeefyJustifsRequestHandler::new::<
 			_,
 			Network,
-		>(&genesis_hash, config.chain_spec.fork_id(), client.clone(), prometheus_registry.clone());
+		>(
+			&genesis_hash, config.chain_spec.fork_id(), client.clone(), prometheus_registry.clone()
+		);
 
 	// enable beefy
 	let (beefy_notification_config, beefy_notification_service) =
@@ -706,12 +712,10 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	// Midnight ledger arena after warp+state-sync. The server handler is spawned after the network
 	// is built; `ledger_sync_protocol_name` is reused by the client driver in the monitor.
 	//
-	// Non-validators serve by default. Validators don't — arena serialization is the protocol's
-	// most CPU-expensive operation and must not compete with authoring/finality (a remote DoS
-	// vector) — unless the operator opts in via `--serve-warp-ledger-sync` (for small or local
-	// networks with no non-validator nodes to serve). Every node still registers the protocol as
-	// a client, so it can warp-sync and recover its own arena regardless.
-	let serve_ledger_sync = !config.role.is_authority() || serve_warp_ledger_sync;
+	// Nodes serve only when the operator opts in via `--serve-warp-ledger-sync`: arena
+	// serialization is the protocol's most CPU-expensive operation. Every node still registers
+	// the protocol as a client, so it can recover its own arena.
+	let serve_ledger_sync = serve_warp_ledger_sync;
 	if serve_warp_ledger_sync && config.role.is_authority() {
 		log::warn!(
 			"--serve-warp-ledger-sync is enabled on an authority: serializing ledger snapshots \
@@ -767,9 +771,8 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	// also gates the import queue) is shared with the monitor (which flips its flags) and the
 	// authoring SyncOracle (which reads them).
 
-	// Serve ledger snapshots to warp-syncing peers (non-validators, plus validators that opted in
-	// via `--serve-warp-ledger-sync`; see above). When not serving, `ledger_sync_handler` is
-	// `None` and no server task is spawned.
+	// Serve ledger snapshots to warp-syncing peers when opted in via `--serve-warp-ledger-sync`.
+	// When not serving, `ledger_sync_handler` is `None` and no server task is spawned.
 	if let Some(ledger_sync_handler) = ledger_sync_handler {
 		// `spawn_blocking`: on a cache miss the handler serializes + compresses the multi-million
 		// node arena synchronously — seconds of CPU work that must not stall the shared async
@@ -825,6 +828,10 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 
 	let is_offchain_indexing_enabled = config.offchain_worker.indexing_enabled;
 	let role = config.role;
+	let keystore_path = match &config.keystore {
+		sc_service::config::KeystoreConfig::Path { path, .. } => Some(path.clone()),
+		_ => None,
+	};
 	let force_authoring = config.force_authoring;
 	// Backoff with some additional time before stall. Around 1 day plus 1 session
 	let backoff_authoring_blocks: Option<BackoffAuthoringOnFinalizedHeadLagging<_>> =
@@ -950,6 +957,11 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 	}
 
 	if role.is_authority() {
+		crate::session_key_check::log_session_keys(
+			&*keystore_container.keystore(),
+			keystore_path.as_deref(),
+		);
+
 		let sc_slot_config = sidechain_slots::runtime_api_client::slot_config(&*client)
 			.map_err(sp_blockchain::Error::from)?;
 		let time_source = Arc::new(SystemTimeSource);
@@ -975,17 +987,21 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 			)
 		};
 
+		// One basic proposer factory for both workers: its Prometheus collectors have fixed names,
+		// so a second factory on the same registry would fail to register them and run without
+		// proposer metrics.
+		let basic_proposer_factory = sc_basic_authorship::ProposerFactory::new(
+			task_manager.spawn_handle(),
+			client.clone(),
+			transaction_pool.clone(),
+			prometheus_registry.as_ref(),
+			telemetry.as_ref().map(|x| x.handle()),
+		);
+
 		// --- AURA authoring worker (active before the consensus flip) ---
 		let aura_proposer_factory = {
-			let basic = sc_basic_authorship::ProposerFactory::new(
-				task_manager.spawn_handle(),
-				client.clone(),
-				transaction_pool.clone(),
-				prometheus_registry.as_ref(),
-				telemetry.as_ref().map(|x| x.handle()),
-			);
 			let pc: PartnerChainsProposerFactory<_, _, McHashInherentDigest> =
-				PartnerChainsProposerFactory::new(basic);
+				PartnerChainsProposerFactory::new(basic_proposer_factory.clone());
 			// Attach a BABE `SecondaryPlain` pre-runtime digest to every AURA block this node
 			// authors: `pallet-consensus-engine` requires it from the block that activates it.
 			crate::babe_pre_digest_proposer::BabePreDigestProposerFactory::new(pc, client.clone())
@@ -1026,13 +1042,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		// --- BABE authoring worker (active after the consensus flip) ---
 		// No pre-digest shim here: the BABE slot worker adds its own pre-runtime digest.
 		let babe_proposer_factory: PartnerChainsProposerFactory<_, _, McHashInherentDigest> =
-			PartnerChainsProposerFactory::new(sc_basic_authorship::ProposerFactory::new(
-				task_manager.spawn_handle(),
-				client.clone(),
-				transaction_pool.clone(),
-				prometheus_registry.as_ref(),
-				telemetry.as_ref().map(|x| x.handle()),
-			));
+			PartnerChainsProposerFactory::new(basic_proposer_factory);
 
 		let babe_worker = sc_consensus_babe::start_babe(sc_consensus_babe::BabeParams {
 			keystore: AuraToBabeMigrationKeystore::new_arc(keystore_container.keystore()),
@@ -1236,7 +1246,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		}
 	}
 
-	Ok((task_manager, backend))
+	Ok(task_manager)
 }
 
 #[cfg(test)]

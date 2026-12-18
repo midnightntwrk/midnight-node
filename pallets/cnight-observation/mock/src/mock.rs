@@ -29,6 +29,8 @@ type AccountId = u64;
 type Block = frame_system::mocking::MockBlock<Test>;
 
 #[frame_support::pallet]
+// clippy 1.100 lints FRAME-generated code; these fire on macro output, not on this module.
+#[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
 pub mod mock_pallet {
 	use frame_support::pallet_prelude::*;
 	use sidechain_domain::*;
@@ -164,7 +166,7 @@ pub fn new_test_ext() -> sp_io::TestExternalities {
 		midnight: MidnightConfig {
 			_config: Default::default(),
 			network_id: UndeployedNetwork.id().to_string(),
-			genesis_state_key: midnight_node_ledger::ledger_9::storage::get_root(
+			genesis_state_key: midnight_node_ledger::latest::storage::get_root(
 				UndeployedNetwork.genesis_state(),
 				Some(UndeployedNetwork.id()),
 			)

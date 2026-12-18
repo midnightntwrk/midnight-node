@@ -68,13 +68,6 @@ impl BlockDataSourceMock {
 		Self { mc_epoch_duration_millis }
 	}
 
-	/// Creates new data source, reading configuration from environment
-	pub fn new_from_env() -> Result<Self> {
-		let mc_epoch_duration_millis: u32 =
-			std::env::var("MC__EPOCH_DURATION_MILLIS")?.parse::<u32>()?;
-		Ok(Self::new(mc_epoch_duration_millis))
-	}
-
 	fn block_per_epoch(&self) -> u32 {
 		self.mc_epoch_duration_millis / 20000
 	}

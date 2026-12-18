@@ -91,7 +91,7 @@ pub fn open<H: Clone + AsRef<[u8]>>(
 
 	// Set init options for ParityDb backend
 	if storage_config.separation == StorageSeparation::Separate {
-		midnight_node_ledger::ledger_9::storage::set_init_options_paritydb(
+		midnight_node_ledger::latest::storage::set_init_options_paritydb(
 			&mut config,
 			NUM_COLUMNS_POLKADOT,
 			true,
@@ -109,8 +109,8 @@ pub fn open<H: Clone + AsRef<[u8]>>(
 
 	match storage_config.separation {
 		StorageSeparation::Separate => {
-			// Version-aware: a ledger-9 node may boot on a ledger-8 genesis during
-			// the 8->9 hardfork; seed the arena with the deserializer matching the
+			// Version-aware: the node may boot on an older ledger's genesis, ahead of
+			// the hardfork that migrates it; seed the arena with the deserializer matching the
 			// genesis `ledger-state[vN]` tag (see `init_ledger_storage_separate`).
 			midnight_node_ledger::init_ledger_storage_separate(
 				&storage_config.db_path,

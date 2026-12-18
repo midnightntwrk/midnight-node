@@ -39,7 +39,7 @@ mod common;
 
 use common::{test_image, wait_for_node::wait_for_finalized_block};
 use midnight_ledger_unsafe_helpers::IndexerClient;
-use midnight_ledger_unsafe_helpers::ledger_9::{
+use midnight_ledger_unsafe_helpers::ledger_10::{
 	BuilderContext, DefaultDB, IndexerContext, IntoWalletAddress, UnshieldedWallet, WalletSeed,
 };
 use midnight_node_toolkit::client::MidnightNodeClient;
@@ -426,7 +426,10 @@ fn unshielded_values(wallet: serde_json::Value) -> Vec<u64> {
 /// the fallback is silent apart from its warning, and would leave the fast-sync checks comparing
 /// the replay with itself.
 fn run_toolkit(env: &Env, args: &[&str]) -> (String, String) {
-	let output = Command::new(env!("CARGO_BIN_EXE_midnight-node-toolkit"))
+	// Run from a nextest archive, the compile-time path doesn't exist; nextest passes the extracted one.
+	let bin = std::env::var_os("NEXTEST_BIN_EXE_midnight-node-toolkit")
+		.unwrap_or_else(|| env!("CARGO_BIN_EXE_midnight-node-toolkit").into());
+	let output = Command::new(bin)
 		.args(args)
 		// The fast-sync report is an info line from the helpers crate, which the default filter
 		// hides.

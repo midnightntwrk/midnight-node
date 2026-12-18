@@ -21,6 +21,8 @@ extern crate alloc;
 // Re-export pallet items so that they can be accessed from the crate namespace.
 pub use pallet::*;
 
+pub mod migrations;
+
 mod runtime_api;
 pub use runtime_api::*;
 
@@ -40,6 +42,8 @@ mod tests;
 mod benchmarking;
 
 #[frame_support::pallet]
+// clippy 1.100 lints FRAME-generated code; these fire on macro output, not on this module.
+#[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
 pub mod pallet {
 	use crate::alloc::string::ToString;
 	use frame_support::dispatch::GetDispatchInfo;
@@ -99,7 +103,9 @@ pub mod pallet {
 		}
 	}
 
-	const STORAGE_VERSION: StorageVersion = StorageVersion::new(2);
+	// v3: ledger v9 -> v10 state translation (see `migrations::v3`). A ledger-9 runtime is
+	// at on-chain version 2; a fresh ledger-10 genesis starts at version 3.
+	const STORAGE_VERSION: StorageVersion = StorageVersion::new(3);
 
 	// Manually add ~1% of block weight
 	pub const EXTRA_WEIGHT_TX_SIZE: Weight = Weight::from_parts(20_000_000_000, 0);
@@ -152,7 +158,7 @@ pub mod pallet {
 	///
 	/// Theoretical maximum: 40 + 1 + 1024 = 1065 bytes
 	pub type StateKeyLength = ConstU32<1065>;
-	/// Lower bound on DAG nodes per operation; ledger_9's
+	/// Lower bound on DAG nodes per operation; the latest ledger module's
 	/// `byte_limited_payload_cannot_declare_unbounded_work` asserts it.
 	pub const NODES_PER_OPERATION: u32 = 4;
 	type MaxNetworkIdLength = ConstU32<64>;

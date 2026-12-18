@@ -116,10 +116,17 @@ pub async fn execute(
 				fork_wallet_result_v8(result)
 			},
 			|ctx| {
+				let seed_v9 = crate::tx_generator::builder::builders::ledger_9::type_convert::convert_wallet_seed(seed.clone());
 				let result = crate::commands::fork::ledger_9::show_wallet::show_wallet_from_seed(
-					&ctx, seed.clone(), args.debug,
+					&ctx, seed_v9, args.debug,
 				);
 				fork_wallet_result_v9(result)
+			},
+			|ctx| {
+				let result = crate::commands::fork::ledger_10::show_wallet::show_wallet_from_seed(
+					&ctx, seed.clone(), args.debug,
+				);
+				fork_wallet_result_v10(result)
 			},
 		))
 	} else {
@@ -150,10 +157,17 @@ pub async fn execute(
 				fork_wallet_result_v8(result)
 			},
 			|ctx| {
+				let addr_v9 = crate::tx_generator::builder::builders::ledger_9::type_convert::convert_wallet_address(&address_clone);
 				let result = crate::commands::fork::ledger_9::show_wallet::show_wallet_from_address(
-					&ctx, address,
+					&ctx, addr_v9,
 				);
 				fork_wallet_result_v9(result)
+			},
+			|ctx| {
+				let result = crate::commands::fork::ledger_10::show_wallet::show_wallet_from_address(
+					&ctx, address,
+				);
+				fork_wallet_result_v10(result)
 			},
 		))
 	}
@@ -182,9 +196,17 @@ async fn execute_indexer(
 	let synced =
 		sync_indexer(&args.source, indexer_url, std::slice::from_ref(&seed), &schemes).await?;
 	let result = match &synced.context {
+		IndexerLedgerContext::Ledger10(ctx) => {
+			use crate::commands::fork::ledger_10::show_wallet::show_wallet_from_indexer;
+			fork_wallet_result_v10(show_wallet_from_indexer(ctx, seed, args.debug).await)
+		},
 		IndexerLedgerContext::Ledger9(ctx) => {
 			use crate::commands::fork::ledger_9::show_wallet::show_wallet_from_indexer;
-			fork_wallet_result_v9(show_wallet_from_indexer(ctx, seed, args.debug).await)
+			let seed_v9 =
+				crate::tx_generator::builder::builders::ledger_9::type_convert::convert_wallet_seed(
+					seed,
+				);
+			fork_wallet_result_v9(show_wallet_from_indexer(ctx, seed_v9, args.debug).await)
 		},
 		IndexerLedgerContext::Ledger8(ctx) => {
 			use crate::commands::fork::ledger_8::show_wallet::show_wallet_from_indexer;
@@ -198,6 +220,16 @@ async fn execute_indexer(
 	synced.save_cache().await;
 
 	Ok(result)
+}
+
+fn fork_wallet_result_v10(
+	result: crate::commands::fork::ledger_10::show_wallet::ShowWalletResult,
+) -> ShowWalletResult {
+	use crate::commands::fork::ledger_10::show_wallet::ShowWalletResult as R;
+	match result {
+		R::Debug(s, u) => ShowWalletResult::Debug(s, u),
+		R::Json(j) => ShowWalletResult::Json(j),
+	}
 }
 
 fn fork_wallet_result_v9(
@@ -269,6 +301,7 @@ mod tests {
 				indexer_concurrency:
 					midnight_ledger_unsafe_helpers::indexer_client::DEFAULT_WALLET_SYNC_CONCURRENCY,
 				no_fast_sync: false,
+				blockfrost_project_id: None,
 			},
 			seed: None,
 			address: Some(cli::wallet_address(addr).unwrap()),
@@ -304,6 +337,11 @@ mod tests {
 			if utxos.is_empty() && coins.is_empty() && dust_utxos.is_empty();
 		"unfunded-unshielded-seed"
 	)]
+	#[test_case(test_fixture!("0000000000000000000000000000000000000000000000000000000000002019", "genesis/genesis_block_undeployed.mn") =>
+	matches Ok(ShowWalletResult::Json(WalletInfoJson {utxos, coins, dust_utxos, ..}))
+			if !utxos.is_empty() && !coins.is_empty() && !dust_utxos.is_empty();
+		"funded-last-dev-seed"
+	)]
 	#[tokio::test]
 	async fn test_from_seed(
 		(seed, src_files): (&str, Vec<String>),
@@ -326,6 +364,7 @@ mod tests {
 				indexer_concurrency:
 					midnight_ledger_unsafe_helpers::indexer_client::DEFAULT_WALLET_SYNC_CONCURRENCY,
 				no_fast_sync: false,
+				blockfrost_project_id: None,
 			},
 			seed: Some(cli::SchemeSeed {
 				seed,
@@ -372,6 +411,7 @@ mod tests {
 				indexer_concurrency:
 					midnight_ledger_unsafe_helpers::indexer_client::DEFAULT_WALLET_SYNC_CONCURRENCY,
 				no_fast_sync: false,
+				blockfrost_project_id: None,
 			},
 			seed: Some(cli::SchemeSeed {
 				seed,

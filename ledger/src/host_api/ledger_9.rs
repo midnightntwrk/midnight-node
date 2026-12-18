@@ -59,23 +59,49 @@ fn is_unified(mut ext: &mut dyn Externalities) -> bool {
 	)
 }
 
+/// Whether a test chose [`crate::suite_storage::SuiteDb`] with
+/// [`crate::suite_storage::SuiteStorageExt`].
+#[cfg(feature = "std")]
+fn is_suite(mut _ext: &mut dyn Externalities) -> bool {
+	#[cfg(feature = "suite-storage")]
+	return _ext.extension::<crate::suite_storage::SuiteStorageExt>().is_some();
+	#[cfg(not(feature = "suite-storage"))]
+	false
+}
+
+/// Evaluate `$body` with `$db` naming the ledger storage's `DB` type for this call.
+#[cfg(feature = "std")]
+macro_rules! with_db {
+	($ext:expr, $db:ident => $body:expr) => {
+		match (is_suite($ext), is_unified($ext)) {
+			#[cfg(feature = "suite-storage")]
+			(true, _) => {
+				type $db = crate::suite_storage::SuiteDb;
+				$body
+			},
+			(_, true) => {
+				type $db = DbUnified;
+				$body
+			},
+			(_, false) => {
+				type $db = DbSeparate;
+				$body
+			},
+		}
+	};
+}
+
 /// Call `Bridge::$call` instantiated for this call's storage mode, over the shared ledger
 /// storage, or over the ephemeral one when `$ephemeral` (see [`crate::ephemeral`]).
 #[cfg(feature = "std")]
 macro_rules! with_bridge {
 	($bridge:ident<$sig:ty>, $ext:expr, $ephemeral:expr, $call:ident($($arg:expr),* $(,)?)) => {
-		match (is_unified($ext), $ephemeral) {
-			(true, false) => $bridge::<$sig, DbUnified>::$call($($arg),*),
-			(false, false) => $bridge::<$sig, DbSeparate>::$call($($arg),*),
-			(true, true) => {
-				ensure_storage::<DbUnified>($ext);
-				$bridge::<$sig, EphemeralDb<DbUnified>>::$call($($arg),*)
-			},
-			(false, true) => {
-				ensure_storage::<DbSeparate>($ext);
-				$bridge::<$sig, EphemeralDb<DbSeparate>>::$call($($arg),*)
-			},
-		}
+		with_db!($ext, Db => if $ephemeral {
+			ensure_storage::<Db>($ext);
+			$bridge::<$sig, EphemeralDb<Db>>::$call($($arg),*)
+		} else {
+			$bridge::<$sig, Db>::$call($($arg),*)
+		})
 	};
 }
 
@@ -138,7 +164,7 @@ fn validate_transaction_inner(
 	.map(|(hash, _)| hash)
 }
 
-/// Shared body of both `validate_guaranteed_execution` host-function versions.
+/// Shared body of every `validate_guaranteed_execution` host-function version.
 #[cfg(feature = "std")]
 fn validate_guaranteed_execution_inner(
 	ext: &mut dyn Externalities,
@@ -147,6 +173,7 @@ fn validate_guaranteed_execution_inner(
 	block_context: BlockContext,
 	runtime_version: u32,
 	check_utxos: bool,
+	reject_registered_intra_tx_spend: bool,
 ) -> Result<(), LedgerApiError> {
 	with_bridge!(
 		Bridge<Signature>,
@@ -160,6 +187,7 @@ fn validate_guaranteed_execution_inner(
 			runtime_version,
 			/* skew_tblock */ false,
 			check_utxos,
+			reject_registered_intra_tx_spend,
 		)
 	)
 }
@@ -185,6 +213,9 @@ fn as_ledger_9_error(error: crate::ledger_8::types::LedgerApiError) -> LedgerApi
 /// is a ledger-8 arena root, by returning early from the enclosing host function.
 /// Falls through to the ledger-9 body otherwise.
 ///
+/// For reads of ledger state only: never for a call that takes a caller-supplied
+/// transaction, which must not reach the ledger-8 parser from a ledger-9 runtime.
+///
 /// For the ledger 8 -> 9 hard-fork, `system_version == 1` which means runtime code
 /// is applied during the upgrade block rather than queued to be applied in the next
 /// block. This code allows off-chain runtime calls to access historic block data
@@ -208,19 +239,11 @@ macro_rules! serve_pre_migration_v8_read {
 #[runtime_interface]
 pub trait Ledger9Bridge {
 	fn set_default_storage(&mut self) {
-		if is_unified(*self) {
-			Bridge::<Signature, DbUnified>::set_default_storage(*self)
-		} else {
-			Bridge::<Signature, DbSeparate>::set_default_storage(*self)
-		}
+		with_db!(*self, Db => Bridge::<Signature, Db>::set_default_storage(*self))
 	}
 
 	fn flush_storage(&mut self) {
-		if is_unified(*self) {
-			Bridge::<Signature, DbUnified>::flush_storage(*self)
-		} else {
-			Bridge::<Signature, DbSeparate>::flush_storage(*self)
-		}
+		with_db!(*self, Db => Bridge::<Signature, Db>::flush_storage(*self))
 	}
 
 	fn post_block_update(
@@ -447,6 +470,10 @@ pub trait Ledger9Bridge {
 	 * v2 also runs the guaranteed-segment UTXO integrity check. A pre_dispatch rejection
 	 * decides block validity, so this is consensus state like `apply_transaction` v3, and
 	 * runtimes bound to v1 keep their verdict on replay.
+	 *
+	 * v3 also rejects a guaranteed input spending a NIGHT output that an earlier intent of the
+	 * same tx creates and registers for DUST, which `validate_transaction` already keeps out
+	 * of the pool. Runtimes bound to v2 keep admitting it on replay.
 	 */
 	fn validate_guaranteed_execution(
 		&mut self,
@@ -462,6 +489,7 @@ pub trait Ledger9Bridge {
 			block_context,
 			runtime_version,
 			/* check_utxos */ false,
+			/* reject_registered_intra_tx_spend */ false,
 		)
 	}
 
@@ -480,6 +508,26 @@ pub trait Ledger9Bridge {
 			block_context,
 			runtime_version,
 			/* check_utxos */ true,
+			/* reject_registered_intra_tx_spend */ false,
+		)
+	}
+
+	#[version(3)]
+	fn validate_guaranteed_execution(
+		&mut self,
+		state_key: PassFatPointerAndRead<&[u8]>,
+		tx: PassFatPointerAndRead<&[u8]>,
+		block_context: PassFatPointerAndDecode<BlockContext>,
+		runtime_version: u32,
+	) -> AllocateAndReturnByCodec<Result<(), LedgerApiError>> {
+		validate_guaranteed_execution_inner(
+			*self,
+			state_key,
+			tx,
+			block_context,
+			runtime_version,
+			/* check_utxos */ true,
+			/* reject_registered_intra_tx_spend */ true,
 		)
 	}
 
@@ -530,6 +578,10 @@ pub trait Ledger9Bridge {
 	 * `transaction_byte_limit` before deserialization (so a future governance raise
 	 * isn't clamped by the v1 default), and caps decoded operations/identifiers at
 	 * `max_items` (the runtime's `MaxDecodedTxItems` pallet constant).
+	 *
+	 * No `serve_pre_migration_v8_read!` guard: it would hand the caller's bytes to the
+	 * ledger-8 parser. At the skew block a transaction is v9-format (see
+	 * `get_transaction_cost` below), so nothing decodable is lost.
 	 */
 	// Current Enabled Version
 	#[version(2)]
@@ -539,12 +591,6 @@ pub trait Ledger9Bridge {
 		transaction_bytes: PassFatPointerAndRead<&[u8]>,
 		max_items: u32,
 	) -> AllocateAndReturnByCodec<Result<Tx, LedgerApiError>> {
-		serve_pre_migration_v8_read!(
-			*self,
-			state_key,
-			get_decoded_transaction(state_key, transaction_bytes, max_items)
-		);
-
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
@@ -819,25 +865,15 @@ pub trait Ledger9Bridge {
 	fn ensure_storage_initialized(&mut self) -> bool {
 		use ledger_storage_ledger_8::storage::try_get_default_storage;
 
-		let unified = is_unified(*self);
-
 		// If normal storage already exists, we're good
-		let already_initialized = if unified {
-			try_get_default_storage::<DbUnified>().is_some()
-		} else {
-			try_get_default_storage::<DbSeparate>().is_some()
-		};
-		if already_initialized {
+		if with_db!(*self, Db => try_get_default_storage::<Db>().is_some()) {
 			return false;
 		}
 
+		assert!(!is_suite(*self), "the runtime ran before the test set the suite storage");
 		crate::drop_all_default_storage();
 		// Initialize normal storage
-		if unified {
-			Bridge::<Signature, DbUnified>::set_default_storage(*self);
-		} else {
-			Bridge::<Signature, DbSeparate>::set_default_storage(*self);
-		}
+		with_db!(*self, Db => Bridge::<Signature, Db>::set_default_storage(*self));
 		true
 	}
 
@@ -861,23 +897,15 @@ pub trait Ledger9Bridge {
 		use crate::host_api::migration_8_to_9::migrate_state_v8_to_v9;
 
 		let ephemeral = !is_onchain(*self);
-		if is_unified(*self) {
-			Bridge::<Signature, DbUnified>::set_default_storage(*self);
+		with_db!(*self, Db => {
+			Bridge::<Signature, Db>::set_default_storage(*self);
 			if ephemeral {
-				ensure_storage::<DbUnified>(*self);
-				migrate_state_v8_to_v9::<EphemeralDb<DbUnified>>(*self, state_key)
+				ensure_storage::<Db>(*self);
+				migrate_state_v8_to_v9::<EphemeralDb<Db>>(*self, state_key)
 			} else {
-				migrate_state_v8_to_v9::<DbUnified>(*self, state_key)
+				migrate_state_v8_to_v9::<Db>(*self, state_key)
 			}
-		} else {
-			Bridge::<Signature, DbSeparate>::set_default_storage(*self);
-			if ephemeral {
-				ensure_storage::<DbSeparate>(*self);
-				migrate_state_v8_to_v9::<EphemeralDb<DbSeparate>>(*self, state_key)
-			} else {
-				migrate_state_v8_to_v9::<DbSeparate>(*self, state_key)
-			}
-		}
+		})
 	}
 
 	/// Initialize a process-wide temporary ledger ParityDb seeded with the

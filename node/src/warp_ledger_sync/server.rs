@@ -34,10 +34,11 @@ use sc_network::{
 use sp_blockchain::HeaderBackend;
 use sp_runtime::traits::{Block as BlockT, Header as HeaderT};
 
+use crate::util::read_state_key;
+
 use super::{
 	LOG_TARGET,
 	protocol::{LedgerSyncRequest, build_response, compress_snapshot, ledger_sync_protocol_name},
-	read_state_key,
 };
 
 /// Max bytes a peer may put in a single request (the request is tiny: a hash + two integers).
@@ -76,7 +77,7 @@ where
 	/// Build the protocol config to register on `net_config` before `build_network`, plus — when
 	/// `serve` is true — the handler to spawn via [`run`](Self::run).
 	///
-	/// `serve` gates the **server** side only. Validators pass `serve = false` unless they opt in
+	/// `serve` gates the **server** side only. Nodes pass `serve = false` unless they opt in
 	/// via `--serve-warp-ledger-sync`: serializing the multi-million-node arena is this
 	/// protocol's most CPU-expensive operation, and it must never compete with a validator's
 	/// authoring/finality duties (an easy remote DoS vector). A non-serving node advertises no

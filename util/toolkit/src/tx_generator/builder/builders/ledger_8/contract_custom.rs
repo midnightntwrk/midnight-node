@@ -287,8 +287,13 @@ impl<C: BuilderContext<DefaultDB>> CustomContractBuilder<C> {
 			}
 			let bytes = std::fs::read(file_path)
 				.map_err(CustomContractBuilderError::FailedReadingZswapStateFile)?;
-			let zswap_state = serde_json::from_slice(&bytes)
+			let zswap_state: EncodedZswapLocalState = serde_json::from_slice(&bytes)
 				.map_err(CustomContractBuilderError::FailedParsingZswapState)?;
+			if zswap_state.inputs.iter().any(|input| input.mt_index.is_none()) {
+				return Err(CustomContractBuilderError::FailedDeserializingZswapState(
+					"an input has no mt_index, which this ledger needs to spend it".to_string(),
+				));
+			}
 			Ok(Some(zswap_state))
 		} else {
 			Ok(None)
@@ -439,7 +444,7 @@ impl<C: BuilderContext<DefaultDB>> BuildTxs for CustomContractBuilder<C> {
 				let contract_address = contract_intent
 					.find_contract_address()
 					.expect("Contract address should be set");
-				let chain_zswap_state = context.zswap_state().await;
+				let chain_zswap_state = context.contract_zswap_state(contract_address).await;
 				for encoded_input in zswap_state.inputs.into_iter() {
 					let coin_info: CoinInfo = (&encoded_input).into();
 

@@ -47,6 +47,9 @@ pub enum AuthoritySelectionInputsCreationError {
 	#[cfg_attr(feature = "std", error("Failed to get epoch nonce for epoch: {0}: {1}."))]
 	/// Failed to get epoch nonce for epoch
 	GetEpochNonceQuery(McEpochNumber, Box<dyn std::error::Error + Send + Sync>),
+	#[cfg_attr(feature = "std", error("Cardano epoch nonce for epoch {0} not found."))]
+	/// Epoch nonce for epoch is not available in the data source
+	EpochNonceNotFound(McEpochNumber),
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -71,15 +74,6 @@ pub trait AuthoritySelectionDataSource {
 		d_parameter: PolicyId,
 		permissioned_candidates: PolicyId,
 	) -> Result<AriadneParameters, Box<dyn std::error::Error + Send + Sync>>;
-
-	/// Returns the list of registrations that is effective for the given epoch.
-	/// The data from the latest block of `data_epoch(epoch)` will be used if available, otherwise returns data at the latest block of the chain.
-	/// Each item is a list of one candidate registrations.
-	async fn get_candidates(
-		&self,
-		epoch: McEpochNumber,
-		committee_candidate_address: MainchainAddress,
-	) -> Result<Vec<CandidateRegistrations>, Box<dyn std::error::Error + Send + Sync>>;
 
 	/// Returns Cardano Epoch Nonce. None, if the nonce for given epoch is not known yet.
 	async fn get_epoch_nonce(
@@ -148,11 +142,13 @@ impl AuthoritySelectionInputs {
 			);
 		}
 		let registered_candidates: Vec<CandidateRegistrations> = Vec::new();
-		let epoch_nonce_response =
-			candidate_data_source.get_epoch_nonce(for_epoch).await.map_err(|err| {
+		let epoch_nonce = candidate_data_source
+			.get_epoch_nonce(for_epoch)
+			.await
+			.map_err(|err| {
 				AuthoritySelectionInputsCreationError::GetEpochNonceQuery(for_epoch, err)
-			})?;
-		let epoch_nonce = epoch_nonce_response.unwrap_or(EpochNonce(vec![]));
+			})?
+			.ok_or(AuthoritySelectionInputsCreationError::EpochNonceNotFound(for_epoch))?;
 
 		Ok(Self { d_parameter, permissioned_candidates, registered_candidates, epoch_nonce })
 	}

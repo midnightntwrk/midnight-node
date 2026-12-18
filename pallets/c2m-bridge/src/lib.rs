@@ -47,6 +47,8 @@ pub struct SubminimalTransfersState {
 }
 
 #[frame_support::pallet]
+// clippy 1.100 lints FRAME-generated code; these fire on macro output, not on this module.
+#[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
 pub mod pallet {
 	use super::*;
 	use alloc::vec::Vec;
@@ -86,6 +88,17 @@ pub mod pallet {
 		fn get_c_to_m_bridge_min_amount() -> Result<u128, LedgerApiError>;
 	}
 
+	/// Events emitted for each handled bridge transfer.
+	///
+	/// `midnight_tx_hash` is the hash of the Midnight system transaction the handler
+	/// applied, not an identifier of the event. Equal system transactions hash equally:
+	/// `UnlockToTreasury { amount }` and `DistributeReserve { amount }` carry nothing but the
+	/// amount, so `InvalidTransfer`, `UnapprovedTransfer` and `SubminimalFlushTransfer` events
+	/// with the same amount share a `midnight_tx_hash`, as do `ReserveTransfer` events with the
+	/// same amount, within a block and across blocks.
+	///
+	/// An indexer that links a `midnight_tx_hash` to the event that produced it must key events
+	/// by block and event index within the block, never by `midnight_tx_hash` alone.
 	#[pallet::event]
 	#[pallet::generate_deposit(pub(super) fn deposit_event)]
 	pub enum Event<T: Config> {

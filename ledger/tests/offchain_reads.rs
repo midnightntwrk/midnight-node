@@ -23,9 +23,12 @@ use ledger_storage_ledger_8::{
 };
 use midnight_node_ledger::{
 	ephemeral::EphemeralDb,
-	host_api::{ledger_8::ledger_8_bridge as host8, ledger_9::ledger_9_bridge as host},
+	host_api::{
+		ledger_8::ledger_8_bridge as host8, ledger_9::ledger_9_bridge as host9,
+		ledger_10::ledger_10_bridge as host,
+	},
 	ledger_8::{BlockContext as BlockContext8, api::ledger::Ledger as Ledger8},
-	ledger_9::storage::init_storage_paritydb_separate,
+	ledger_10::storage::init_storage_paritydb_separate,
 };
 use midnight_node_res::networks::{MidnightNetwork, UndeployedNetwork};
 use midnight_primitives_ledger::LedgerOnchainExt;
@@ -62,27 +65,31 @@ fn ephemeral_lookups() -> usize {
 
 type Read<'a> = (&'static str, Box<dyn Fn() + 'a>);
 
-/// Every ledger read host function, at a ledger-9 state and at a ledger-8 one.
-fn reads<'a>(v9: &'a [u8], v8: &'a [u8]) -> Vec<Read<'a>> {
+/// Every ledger read host function, at a ledger-10 state and at a ledger-8 one. The "v8 key"
+/// reads go through the ledger 9 bridge, which serves a ledger-8 root itself.
+fn reads<'a>(v10: &'a [u8], v8: &'a [u8]) -> Vec<Read<'a>> {
 	vec![
-		("v9 get_contract_state", Box::new(|| drop(host::get_contract_state(v9, &ADDRESS)))),
-		("v9 get_zswap_chain_state", Box::new(|| drop(host::get_zswap_chain_state(v9, &ADDRESS)))),
-		("v9 get_unclaimed_amount", Box::new(|| drop(host::get_unclaimed_amount(v9, &ADDRESS)))),
+		("v10 get_contract_state", Box::new(|| drop(host::get_contract_state(v10, &ADDRESS)))),
 		(
-			"v9 get_bridge_receiving_amount",
-			Box::new(|| drop(host::get_bridge_receiving_amount(v9, &ADDRESS))),
+			"v10 get_zswap_chain_state",
+			Box::new(|| drop(host::get_zswap_chain_state(v10, &ADDRESS))),
 		),
-		("v9 get_ledger_parameters", Box::new(|| drop(host::get_ledger_parameters(v9)))),
+		("v10 get_unclaimed_amount", Box::new(|| drop(host::get_unclaimed_amount(v10, &ADDRESS)))),
 		(
-			"v9 get_c_to_m_bridge_min_amount",
-			Box::new(|| drop(host::get_c_to_m_bridge_min_amount(v9))),
+			"v10 get_bridge_receiving_amount",
+			Box::new(|| drop(host::get_bridge_receiving_amount(v10, &ADDRESS))),
 		),
-		("v9 get_zswap_state_root", Box::new(|| drop(host::get_zswap_state_root(v9)))),
-		("v9 get_ledger_state_root", Box::new(|| drop(host::get_ledger_state_root(v9)))),
-		("v8 key get_contract_state", Box::new(|| drop(host::get_contract_state(v8, &ADDRESS)))),
-		("v8 key get_ledger_parameters", Box::new(|| drop(host::get_ledger_parameters(v8)))),
-		("v8 key get_zswap_state_root", Box::new(|| drop(host::get_zswap_state_root(v8)))),
-		("v8 key get_ledger_state_root", Box::new(|| drop(host::get_ledger_state_root(v8)))),
+		("v10 get_ledger_parameters", Box::new(|| drop(host::get_ledger_parameters(v10)))),
+		(
+			"v10 get_c_to_m_bridge_min_amount",
+			Box::new(|| drop(host::get_c_to_m_bridge_min_amount(v10))),
+		),
+		("v10 get_zswap_state_root", Box::new(|| drop(host::get_zswap_state_root(v10)))),
+		("v10 get_ledger_state_root", Box::new(|| drop(host::get_ledger_state_root(v10)))),
+		("v8 key get_contract_state", Box::new(|| drop(host9::get_contract_state(v8, &ADDRESS)))),
+		("v8 key get_ledger_parameters", Box::new(|| drop(host9::get_ledger_parameters(v8)))),
+		("v8 key get_zswap_state_root", Box::new(|| drop(host9::get_zswap_state_root(v8)))),
+		("v8 key get_ledger_state_root", Box::new(|| drop(host9::get_ledger_state_root(v8)))),
 		("v8 get_contract_state", Box::new(|| drop(host8::get_contract_state(v8, &ADDRESS)))),
 		("v8 get_zswap_chain_state", Box::new(|| drop(host8::get_zswap_chain_state(v8, &ADDRESS)))),
 		("v8 get_unclaimed_amount", Box::new(|| drop(host8::get_unclaimed_amount(v8, &ADDRESS)))),
@@ -157,10 +164,10 @@ fn ledger_8_state() -> Vec<u8> {
 #[test]
 fn offchain_reads_leave_nothing_for_a_flush() {
 	let dir = tempfile::tempdir().unwrap();
-	let v9 = init_storage_paritydb_separate(dir.path(), UndeployedNetwork.genesis_state(), 1024);
+	let v10 = init_storage_paritydb_separate(dir.path(), UndeployedNetwork.genesis_state(), 1024);
 	let v8 = ledger_8_state();
 	default_storage::<Shared>().with_backend(|backend| backend.flush_all_changes_to_db());
-	let reads = reads(&v9, &v8);
+	let reads = reads(&v10, &v8);
 
 	let mut offchain = BasicExternalities::default();
 	sp_externalities::set_and_run_with_externalities(&mut offchain, || {

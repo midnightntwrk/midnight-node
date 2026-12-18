@@ -124,6 +124,14 @@ pub struct ContractActionState;
 #[derive(GraphQLQuery)]
 #[graphql(
 	schema_path = "graphql/schema/indexer-4.4.graphql",
+	query_path = "graphql/contract_zswap_state.graphql",
+	response_derives = "Debug, Clone"
+)]
+pub struct ContractZswapState;
+
+#[derive(GraphQLQuery)]
+#[graphql(
+	schema_path = "graphql/schema/indexer-4.4.graphql",
 	query_path = "graphql/indexer.graphql",
 	response_derives = "Debug, Clone"
 )]
@@ -238,6 +246,9 @@ pub struct UnshieldedUtxoData {
 	pub output_index: u32,
 	/// Creation time in unix seconds (absent for some genesis UTXOs).
 	pub ctime: Option<u64>,
+	/// Whether this UTXO's initial nonce is in `dust.generation.night_indices`, evaluated by the
+	/// indexer against the state right after the creating transaction.
+	pub registered_for_dust_generation: bool,
 }
 
 /// An item from the `unshieldedTransactions` subscription.
@@ -387,6 +398,7 @@ fn dust_generations_form(introspection: &Value) -> Option<DustGenerationsForm> {
 }
 
 /// A GraphQL client targeting one indexer `api/v4` base URL.
+#[derive(Clone)]
 pub struct IndexerClient {
 	http: reqwest::Client,
 	/// HTTP endpoint, e.g. `http://host:8088/api/v4/graphql`.
@@ -396,20 +408,40 @@ pub struct IndexerClient {
 	project_id: Option<String>,
 }
 
-const BLOCKFROST_PROJECT_ID_ENV: &str = "BLOCKFROST_PROJECT_ID";
+/// A Blockfrost API key. Its `Debug` output is redacted so it cannot reach logs or error messages.
+#[derive(Clone)]
+pub struct BlockfrostProjectId(String);
+
+impl std::str::FromStr for BlockfrostProjectId {
+	type Err = std::convert::Infallible;
+
+	fn from_str(s: &str) -> Result<Self, Self::Err> {
+		Ok(Self(s.trim().to_owned()))
+	}
+}
+
+impl std::fmt::Debug for BlockfrostProjectId {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str("BlockfrostProjectId(REDACTED)")
+	}
+}
 
 impl IndexerClient {
 	/// Build a client from an `api/v4` base URL, e.g. `http://127.0.0.1:8088/api/v4`.
 	///
 	/// The GraphQL endpoints (`/graphql`, `/graphql/ws`) are appended automatically, and the
 	/// WebSocket scheme is derived from the HTTP scheme (`http`→`ws`, `https`→`wss`).
-	/// A `*.blockfrost.io` URL needs `BLOCKFROST_PROJECT_ID`.
+	/// A `*.blockfrost.io` URL needs a key: use [`with_project_id`](Self::with_project_id).
 	pub fn new(base_url: &str) -> IndexerResult<Self> {
-		let project_id = std::env::var(BLOCKFROST_PROJECT_ID_ENV).ok();
-		Self::with_project_id(base_url, project_id.as_deref())
+		Self::with_project_id(base_url, None)
 	}
 
-	fn with_project_id(base_url: &str, project_id: Option<&str>) -> IndexerResult<Self> {
+	/// Like [`new`](Self::new), but with a Blockfrost API key. The key is required for a
+	/// `*.blockfrost.io` URL and ignored otherwise.
+	pub fn with_project_id(
+		base_url: &str,
+		project_id: Option<&BlockfrostProjectId>,
+	) -> IndexerResult<Self> {
 		let base = base_url.trim_end_matches('/');
 		let blockfrost = reqwest::Url::parse(base)
 			.ok()
@@ -430,22 +462,24 @@ impl IndexerClient {
 		};
 		let ws_url = format!("{ws_base}{ws_suffix}");
 
-		let project_id = match project_id {
+		let project_id = match project_id.map(|id| id.0.as_str()) {
 			_ if !blockfrost => None,
-			Some(id) => Some(id.trim().to_owned()),
-			None => {
-				return Err(IndexerClientError::Decode(format!(
-					"Blockfrost indexer URL needs {BLOCKFROST_PROJECT_ID_ENV} set"
-				)));
+			Some(id) if !id.is_empty() => Some(id.to_owned()),
+			_ => {
+				return Err(IndexerClientError::Decode(
+					"Blockfrost indexer URL needs an API key: pass --blockfrost-project-id or set \
+					 BLOCKFROST_PROJECT_ID"
+						.to_owned(),
+				));
 			},
 		};
 
 		let mut headers = reqwest::header::HeaderMap::new();
 		if let Some(id) = &project_id {
 			let mut value: reqwest::header::HeaderValue = id.parse().map_err(|_| {
-				IndexerClientError::Decode(format!(
-					"{BLOCKFROST_PROJECT_ID_ENV} is not a valid header"
-				))
+				IndexerClientError::Decode(
+					"Blockfrost project id is not a valid header value".to_owned(),
+				)
 			})?;
 			// Keeps the API key out of Debug output and client trace logs.
 			value.set_sensitive(true);
@@ -519,9 +553,13 @@ impl IndexerClient {
 	/// `block` (no offset) — the latest indexed block.
 	pub async fn latest_block(&self) -> IndexerResult<BlockInfo> {
 		let data = self.run_query::<LatestBlock>(latest_block::Variables {}).await?;
-		let block = data
-			.block
-			.ok_or_else(|| IndexerClientError::Malformed("no block returned".into()))?;
+		let block = data.block.ok_or_else(|| {
+			IndexerClientError::Malformed(
+				"the indexer has no blocks yet (still starting, or it doesn't support this node \
+				 version)"
+					.into(),
+			)
+		})?;
 		map_latest_block(block)
 	}
 
@@ -531,6 +569,15 @@ impl IndexerClient {
 		let variables = contract_action_state::Variables { address: hex::encode(address) };
 		let data = self.run_query::<ContractActionState>(variables).await?;
 		data.contract_action.map(|action| decode_hex(&action.state)).transpose()
+	}
+
+	/// `block { contractZswapState(address) }` — the latest block's tagged `ZswapChainState`
+	/// filtered to the contract, or `None` if the contract does not exist there. `address` is the
+	/// untagged `ContractAddress` encoding. Indexer 4.4 onwards.
+	pub async fn contract_zswap_state(&self, address: &[u8]) -> IndexerResult<Option<Vec<u8>>> {
+		let variables = contract_zswap_state::Variables { address: hex::encode(address) };
+		let data = self.run_query::<ContractZswapState>(variables).await?;
+		decode_contract_zswap_state(data)
 	}
 
 	/// `zswapMerkleTreeCollapsedUpdate` — the tagged zswap tree update over `start..=end`.
@@ -1042,10 +1089,20 @@ fn map_unshielded_utxo(
 		intent_hash: decode_hex(&u.intent_hash)?,
 		output_index: u.output_index as u32,
 		ctime: u.ctime.map(|c| c as u64),
+		registered_for_dust_generation: u.registered_for_dust_generation,
 	})
 }
 
 /// Decode a `HexEncoded` scalar, tolerating an optional `0x`/`0X` prefix.
+fn decode_contract_zswap_state(
+	data: contract_zswap_state::ResponseData,
+) -> IndexerResult<Option<Vec<u8>>> {
+	let block = data
+		.block
+		.ok_or_else(|| IndexerClientError::Malformed("no block returned".into()))?;
+	block.contract_zswap_state.map(|state| decode_hex(&state)).transpose()
+}
+
 fn decode_hex(s: &str) -> IndexerResult<Vec<u8>> {
 	let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
 	hex::decode(s).map_err(|e| IndexerClientError::Decode(format!("hex: {e}")))
@@ -1194,11 +1251,23 @@ impl StreamProgress {
 		self.done.fetch_add(1, Ordering::Relaxed);
 	}
 
-	/// Render `scanned/target`, showing `…` for the target until the indexer reports one.
-	fn display(&self) -> String {
+	/// Render this stream's state for the progress line, given the number of wallets syncing.
+	///
+	/// A stream can finish without ever reporting counts (DUST fast sync reads a snapshot instead
+	/// of the event stream), so completion is shown as `done` rather than as a count.
+	fn display(&self, wallets: usize) -> String {
 		let scanned = self.scanned.load(Ordering::Relaxed);
 		let target = self.target.load(Ordering::Relaxed);
-		if target == 0 { format!("{scanned}/…") } else { format!("{scanned}/{target}") }
+		let done = self.done.load(Ordering::Relaxed);
+		if wallets > 0 && done >= wallets as u64 {
+			"done".to_owned()
+		} else if target > 0 {
+			format!("{scanned}/{target}")
+		} else if scanned > 0 {
+			format!("{scanned}/unknown")
+		} else {
+			"pending".to_owned()
+		}
 	}
 }
 
@@ -1224,9 +1293,9 @@ impl SyncProgress {
 				target: "midnight_node_toolkit::indexer",
 				"indexer: syncing {n} wallet(s) — shielded {}, unshielded {}, dust {} \
 				 ({done}/{streams} streams caught up)",
-				self.shielded.display(),
-				self.unshielded.display(),
-				self.dust.display(),
+				self.shielded.display(n),
+				self.unshielded.display(n),
+				self.dust.display(n),
 			);
 		}
 	}
@@ -1253,13 +1322,42 @@ mod tests {
 	#[test]
 	fn blockfrost_url_uses_its_layout_and_requires_project_id() {
 		let base = "https://midnight-mainnet.blockfrost.io/api/v0";
-		let c = IndexerClient::with_project_id(base, Some("nightmainnetX")).unwrap();
+		let key: BlockfrostProjectId = " nightmainnetX\n".parse().unwrap();
+		let c = IndexerClient::with_project_id(base, Some(&key)).unwrap();
 		assert_eq!(c.http_url, base);
 		assert_eq!(c.ws_url, "wss://midnight-mainnet.blockfrost.io/api/v0/ws");
-		assert!(c.project_id.is_some());
+		assert_eq!(c.project_id.as_deref(), Some("nightmainnetX"));
 		assert!(IndexerClient::with_project_id(base, None).is_err());
-		let plain = IndexerClient::with_project_id("http://h/api/v4", Some("x")).unwrap();
+		assert!(IndexerClient::new(base).is_err());
+		let blank: BlockfrostProjectId = "  ".parse().unwrap();
+		assert!(IndexerClient::with_project_id(base, Some(&blank)).is_err());
+		let plain = IndexerClient::with_project_id("http://h/api/v4", Some(&key)).unwrap();
 		assert!(plain.project_id.is_none());
+	}
+
+	#[test]
+	fn blockfrost_project_id_debug_is_redacted() {
+		let key: BlockfrostProjectId = "nightmainnetSECRET".parse().unwrap();
+		assert!(!format!("{key:?}").contains("SECRET"));
+	}
+
+	#[test]
+	fn stream_progress_display_names_each_state() {
+		let stream = StreamProgress::default();
+		assert_eq!(stream.display(2), "pending");
+		let (mut scanned, mut target) = (0, 0);
+		stream.advance_scanned(&mut scanned, 7);
+		assert_eq!(stream.display(2), "7/unknown");
+		stream.advance_target(&mut target, 10);
+		assert_eq!(stream.display(2), "7/10");
+		stream.finish();
+		assert_eq!(stream.display(2), "7/10");
+		stream.finish();
+		assert_eq!(stream.display(2), "done");
+		// A stream that finishes without reporting counts, as DUST fast sync does.
+		let silent = StreamProgress::default();
+		silent.finish();
+		assert_eq!(silent.display(1), "done");
 	}
 
 	#[test]
@@ -1350,6 +1448,17 @@ mod tests {
 		}))
 		.unwrap();
 		assert_eq!(decode_hex(&resp.contract_action.unwrap().state).unwrap(), vec![1, 2]);
+	}
+
+	#[test]
+	fn contract_zswap_state_decodes_hex_and_absent_contract() {
+		let decode = |value| decode_contract_zswap_state(serde_json::from_value(value).unwrap());
+		assert_eq!(
+			decode(json!({ "block": { "contractZswapState": "0102" } })).unwrap(),
+			Some(vec![1, 2])
+		);
+		assert_eq!(decode(json!({ "block": { "contractZswapState": null } })).unwrap(), None);
+		assert!(decode(json!({ "block": null })).is_err());
 	}
 
 	/// Maps a `ShieldedTransactionsProgress` JSON payload through the generated types, pinning the
@@ -1481,8 +1590,16 @@ mod tests {
 					"intentHash": "11",
 					"outputIndex": 0,
 					"ctime": 123,
+					"registeredForDustGeneration": true,
 				}],
-				"spentUtxos": [],
+				"spentUtxos": [{
+					"tokenType": "00",
+					"value": "5",
+					"intentHash": "22",
+					"outputIndex": 1,
+					"ctime": null,
+					"registeredForDustGeneration": false,
+				}],
 			}
 		});
 		let resp: unshielded_transactions::ResponseData = serde_json::from_value(v).unwrap();
@@ -1492,7 +1609,9 @@ mod tests {
 				assert_eq!(created.len(), 1);
 				assert_eq!(created[0].value, 1000);
 				assert_eq!(created[0].ctime, Some(123));
-				assert!(spent.is_empty());
+				assert!(created[0].registered_for_dust_generation);
+				assert_eq!(spent.len(), 1);
+				assert!(!spent[0].registered_for_dust_generation);
 			},
 			_ => panic!("expected transaction"),
 		}
@@ -1505,7 +1624,10 @@ mod tests {
 	const SCHEMAS: &[&str] = &["indexer-4.3.graphql", "indexer-4.4.graphql"];
 	/// Documents that only newer indexers accept, with the oldest schema each needs. All others must
 	/// validate against every schema.
-	const NEWER_ONLY: &[(&str, &str)] = &[("dust_generations.graphql", "indexer-4.4.graphql")];
+	const NEWER_ONLY: &[(&str, &str)] = &[
+		("contract_zswap_state.graphql", "indexer-4.4.graphql"),
+		("dust_generations.graphql", "indexer-4.4.graphql"),
+	];
 
 	fn vendored_schema(name: &str) -> apollo_compiler::validation::Valid<apollo_compiler::Schema> {
 		let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("graphql/schema").join(name);

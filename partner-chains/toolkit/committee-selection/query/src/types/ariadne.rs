@@ -1,4 +1,4 @@
-use crate::types::{GetRegistrationsResponseMap, keys_to_map};
+use crate::types::keys_to_map;
 use authority_selection_inherents::PermissionedCandidateDataError;
 use serde::{Deserialize, Serialize};
 use sidechain_domain::{SidechainPublicKey, byte_string::ByteString};
@@ -12,8 +12,9 @@ pub struct AriadneParameters {
 	pub d_parameter: DParameter,
 	/// List of permissioned candidates. [None] signifies a list was not set on mainchain.
 	pub permissioned_candidates: Option<Vec<PermissionedCandidateData>>,
-	/// Map of candidate registrations
-	pub candidate_registrations: GetRegistrationsResponseMap,
+	/// Always empty: registrations are no longer queried. Kept so clients that require the
+	/// field still deserialize the response.
+	pub candidate_registrations: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

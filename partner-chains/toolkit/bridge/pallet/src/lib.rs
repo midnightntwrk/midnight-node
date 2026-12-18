@@ -247,6 +247,8 @@ impl<Recipient> TransferHandler<Recipient> for () {
 }
 
 #[frame_support::pallet]
+// clippy 1.100 lints FRAME-generated code; these fire on macro output, not on this module.
+#[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
 pub mod pallet {
 	use super::*;
 	use crate::weights::WeightInfo;
@@ -262,6 +264,10 @@ pub mod pallet {
 	};
 
 	/// Current version of the pallet
+	///
+	/// Nodes select the inherent data format by this version, so bump it whenever the encoding
+	/// or meaning of the inherent data or of the types the runtime API returns changes, even if
+	/// the runtime API signatures stay the same.
 	pub const PALLET_VERSION: u32 = 1;
 
 	#[pallet::pallet]

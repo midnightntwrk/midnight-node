@@ -35,7 +35,7 @@ impl BabeKeyMetrics {
 			ready: register(
 				Gauge::new(
 					"midnight_babe_key_registered",
-					"1 if the keystore holds a BABE key registered for a permissioned candidate on Cardano, 0 otherwise",
+					"1 if the keystore holds a BABE key that signs and is registered for a permissioned candidate on Cardano, 0 otherwise",
 				)?,
 				registry,
 			)?,

@@ -73,7 +73,9 @@
 //! `pallet_babe::Authorities`, the committee pallet) has already replaced, and the committee
 //! those views credit would never sign. [`Config::ShouldEndSession`] evaluates the predicate
 //! `pallet-session` uses later in the same block; when it holds, the flip waits for the last
-//! slot of a later epoch. A rotation is due at most once per epoch, so the wait is bounded.
+//! slot of a later epoch. Each postponement costs at least one epoch, and nothing bounds how
+//! many there are: the flip also needs a block in an epoch's last slot and a non-empty
+//! `NextAuthorities`.
 //!
 //! # Session rotation under BABE
 //!
@@ -96,14 +98,15 @@
 //! * **before `pallet-session`**: session rotation resizes
 //!   `pallet_aura::Authorities` in its `on_initialize`, while the author (and
 //!   the AURA seal check) computed `slot % n` from the parent state. Running
-//!   after rotation would false-reject every honest block at a session boundary
-//!   whose committee size changes. The flip guard also asks
+//!   after rotation would false-reject an honest block at a session boundary
+//!   whenever the new committee size changes `slot % n`. The flip guard also asks
 //!   [`Config::ShouldEndSession`] whether a rotation is due, which only answers
 //!   for this block while the rotation has not happened yet;
 //! * **before `pallet-scheduler`** (or any hook that can dispatch
-//!   [`Pallet::schedule_flip`] during block initialization): a state transition
-//!   applied before the guard would make the guard check the *new* state against
-//!   a block authored under the old one, rejecting the transition block itself.
+//!   [`Pallet::schedule_flip`] during block initialization): `Aura` and
+//!   `ScheduledFlip` apply the same digest check, but a `schedule_flip` dispatched
+//!   before the guard would let the flip commit in the scheduling block itself,
+//!   skipping the on-chain `ScheduledFlip` state checked before the flip.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -121,6 +124,8 @@ mod mock;
 mod tests;
 
 #[frame_support::pallet]
+// clippy 1.100 lints FRAME-generated code; these fire on macro output, not on this module.
+#[allow(clippy::clone_on_copy, clippy::redundant_field_names, clippy::duplicated_attributes)]
 pub mod pallet {
 	use crate::WeightInfo;
 	use frame_support::ConsensusEngineId;
@@ -490,9 +495,10 @@ pub mod pallet {
 					};
 					// Only `SecondaryPlain` is a valid transition digest. `Primary` and
 					// `SecondaryVRF` carry VRF material that is never verified while
-					// blocks still import through the AURA pipeline, yet pallet-babe
-					// would consume the unverified VRF output for its randomness
-					// accumulation (`on_finalize` trusts the client to have verified it).
+					// blocks still import through the AURA pipeline, yet pallet-babe's
+					// `on_finalize` trusts the client to have verified it: both set
+					// `AuthorVrfRandomness`, and a `Primary` output also feeds the epoch
+					// randomness accumulation.
 					let PreDigest::SecondaryPlain(ref plain) = babe else {
 						// Non-SecondaryPlain BABE pre-digest
 						return false;

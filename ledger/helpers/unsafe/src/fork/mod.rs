@@ -18,11 +18,17 @@ use midnight_node_ledger_helpers::fork::raw_block_data::{
 };
 
 pub mod fork_8_to_9;
+pub mod fork_9_to_10;
 pub mod fork_aware_context;
 
 pub fn network_id_and_ledger_version_from_tx_bytes(
 	tx_bytes: &[u8],
 ) -> Result<(String, LedgerVersion), std::io::Error> {
+	let res10 = crate::ledger_10::network_id_from_transaction_bytes(tx_bytes);
+	if let Ok(ref network_id) = res10 {
+		return Ok((network_id.to_string(), LedgerVersion::Ledger10));
+	}
+
 	let res9 = crate::ledger_9::network_id_from_transaction_bytes(tx_bytes);
 	if let Ok(ref network_id) = res9 {
 		return Ok((network_id.to_string(), LedgerVersion::Ledger9));

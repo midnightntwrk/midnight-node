@@ -9,8 +9,6 @@ use clap::Parser;
 use cli_commands::registration_signatures::RegistrationSignaturesCmd;
 use frame_support::sp_runtime::traits::NumberFor;
 use parity_scale_codec::{Decode, Encode};
-use partner_chains_cli::DefaultCmdRunContext;
-pub use partner_chains_cli::PartnerChainRuntime;
 use sc_cli::{CliConfiguration, SharedParams, SubstrateCli};
 use sc_service::TaskManager;
 use sidechain_domain::*;
@@ -57,57 +55,13 @@ impl CliConfiguration for SidechainParamsCmd {
 	}
 }
 
-#[derive(Debug, Clone, Parser)]
-/// Command line arguments for the `registration-status` command.
-pub struct RegistrationStatusCmd {
-	#[arg(long)]
-	#[arg(long, alias = "mainchain-pub-key")]
-	/// Stake pool public key for which the registration status should be returned.
-	pub stake_pool_pub_key: StakePoolPublicKey,
-	#[arg(long)]
-	/// Mainchain epoch number for which the registration status should be returned.
-	pub mc_epoch_number: McEpochNumber,
-	#[allow(missing_docs)]
-	#[clap(flatten)]
-	pub shared_params: SharedParams,
-}
-
-impl CliConfiguration for RegistrationStatusCmd {
-	fn shared_params(&self) -> &SharedParams {
-		&self.shared_params
-	}
-}
-
-static REGISTRATION_STATUS_AFTER_HELP: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(
-	|| {
-		fn get_node_exe_name() -> Option<String> {
-			let exe_path = std::env::current_exe().ok()?;
-			let exe_name_osstr = exe_path.file_name()?.to_os_string();
-			Some(exe_name_osstr.to_str()?.to_string())
-		}
-		format!(
-			"Example: {} registration-status --stake-pool-pub-key 0x702b81ab2e86cf73a87062af1eb0da666d451976d9d91c63a119ed94e6a33dc0 --mc-epoch-number 586",
-			get_node_exe_name().unwrap_or("node-bin".to_string())
-		)
-	},
-);
-
 #[derive(Clone, Debug, clap::Subcommand)]
 #[allow(clippy::large_enum_variant)]
 /// Entry point for all Partner Chains specific subcommand.
-pub enum PartnerChainsSubcommand<RuntimeBindings: PartnerChainRuntime + Send + Sync> {
+pub enum PartnerChainsSubcommand {
 	/// Returns sidechain parameters.
 	/// Requires --chain parameter that results in loading a properly configured chain spec.
 	SidechainParams(SidechainParamsCmd),
-
-	/// Returns registration status for a given stake pool public key and epoch number.
-	/// If registration has been included in Cardano block in epoch N, then it should be returned by this command if epoch greater than N+1 is provided.
-	/// If this command won't show your registration after a few minutes after it has been included in a cardano block, you can start debugging for unsuccessful registration.
-	/// Requires --chain parameter that results in loading a properly configured chain spec.
-	#[clap(
-		after_help = &*REGISTRATION_STATUS_AFTER_HELP
-	)]
-	RegistrationStatus(RegistrationStatusCmd),
 
 	/// Returns ariadne parameters effective at given mainchain epoch number.
 	/// Parameters are effective two epochs after the block their change is included in
@@ -117,21 +71,11 @@ pub enum PartnerChainsSubcommand<RuntimeBindings: PartnerChainRuntime + Send + S
 
 	/// Generates registration signatures for partner chains committee candidates
 	RegistrationSignatures(RegistrationSignaturesCmd),
-
-	/// Partner Chains text "wizards" for setting up chain
-	#[command(subcommand)]
-	Wizards(partner_chains_cli::Command<RuntimeBindings>),
 }
 
 #[allow(deprecated)]
 /// Runs a Partner Chains subcommand.
-pub fn run<
-	Cli,
-	Block,
-	CommitteeMember,
-	Client,
-	RuntimeBindings: PartnerChainRuntime + Send + Sync,
->(
+pub fn run<Cli, Block, CommitteeMember, Client>(
 	cli: &Cli,
 	get_deps: impl FnOnce(
 		sc_service::Configuration,
@@ -139,7 +83,7 @@ pub fn run<
 		(Arc<Client>, TaskManager, Arc<dyn AuthoritySelectionDataSource + Send + Sync>),
 		sc_service::error::Error,
 	>,
-	cmd: PartnerChainsSubcommand<RuntimeBindings>,
+	cmd: PartnerChainsSubcommand,
 ) -> sc_cli::Result<()>
 where
 	Cli: SubstrateCli,
@@ -166,21 +110,6 @@ where
 				Ok((print_result(cli_commands::get_genesis_utxo::execute(client)), task_manager))
 			})
 		},
-		PartnerChainsSubcommand::RegistrationStatus(cmd) => {
-			let runner = cli.create_runner(&cmd)?;
-			runner.async_run(move |config| {
-				let (client, task_manager, ds) = get_deps(config)?;
-				let query = SessionValidatorManagementQuery::new(client.clone(), ds.clone());
-				Ok((
-					print_result(cli_get_registration_status(
-						query,
-						cmd.mc_epoch_number,
-						cmd.stake_pool_pub_key.clone(),
-					)),
-					task_manager,
-				))
-			})
-		},
 		PartnerChainsSubcommand::AriadneParameters(cmd) => {
 			let runner = cli.create_runner(&cmd)?;
 			runner.async_run(move |config| {
@@ -193,37 +122,7 @@ where
 			})
 		},
 		PartnerChainsSubcommand::RegistrationSignatures(cmd) => Ok(println!("{}", cmd.execute())),
-		PartnerChainsSubcommand::Wizards(cmd) => {
-			setup_log4rs()?;
-			Ok(cmd
-				.run(&DefaultCmdRunContext)
-				.map_err(|e| sc_cli::Error::Application(e.into()))?)
-		},
 	}
-}
-
-/// This sets logging to stderr, leaving stdout for smart-contracts JSON outputs.
-/// Ogmios interactions are logged to a file.
-fn setup_log4rs() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-	let stderr = log4rs::append::console::ConsoleAppender::builder()
-		.target(log4rs::append::console::Target::Stderr)
-		.build();
-	let ogmios_log = log4rs::append::file::FileAppender::builder().build("ogmios_client.log")?;
-
-	let log_config = log4rs::config::Config::builder()
-		.appender(log4rs::config::Appender::builder().build("stderr", Box::new(stderr)))
-		.appender(log4rs::config::Appender::builder().build("ogmios-log", Box::new(ogmios_log)))
-		.logger(
-			log4rs::config::Logger::builder()
-				.appender("ogmios-log")
-				.additive(false)
-				.build("ogmios_client::jsonrpsee", log::LevelFilter::Debug),
-		)
-		.build(log4rs::config::Root::builder().appender("stderr").build(log::LevelFilter::Info))?;
-
-	log4rs::init_config(log_config)?;
-
-	Ok(())
 }
 
 async fn print_result<FIn>(command_future: FIn) -> Result<(), sc_cli::Error>

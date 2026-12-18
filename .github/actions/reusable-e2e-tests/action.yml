@@ -21,6 +21,8 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - uses: ./.github/actions/configure-hosted-docker-mirror
+
     - name: Install just
       uses: taiki-e/install-action@c0dee14250395ae6b1754a99f67c1d693138b102  #v2.58.30
       with:
