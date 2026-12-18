@@ -32,6 +32,7 @@ use {
 	crate::ephemeral::{EphemeralDb, ensure_storage, is_onchain},
 	midnight_primitives_ledger::{LedgerStorageDb, LedgerStorageExt},
 	sp_externalities::{Externalities, ExternalitiesExt},
+	std::sync::LazyLock,
 };
 
 #[cfg(feature = "std")]
@@ -101,6 +102,42 @@ macro_rules! with_bridge {
 	};
 }
 
+/// Set (to anything) to let ledger 8 take transactions off-chain again.
+///
+/// For the fork test only, which runs this node with a ledger-8 runtime live so that it can
+/// transact before upgrading. Temporary: remove it once that test starts from ledger 9.
+#[cfg(feature = "std")]
+pub const ALLOW_OFFCHAIN_TRANSACTIONS_ENV: &str = "MIDNIGHT_LEDGER_8_OFFCHAIN_TRANSACTIONS";
+
+#[cfg(feature = "std")]
+static OFFCHAIN_TRANSACTIONS_ALLOWED: LazyLock<bool> = LazyLock::new(|| {
+	let allowed = std::env::var_os(ALLOW_OFFCHAIN_TRANSACTIONS_ENV).is_some();
+	if allowed {
+		log::warn!(
+			target: "midnight::ledger_8",
+			"{ALLOW_OFFCHAIN_TRANSACTIONS_ENV} is set: ledger 8 takes transactions off-chain. \
+			 Test use only; unset it on any node that serves RPC."
+		);
+	}
+	allowed
+});
+
+/// Refuse a caller-supplied transaction outside block execution.
+///
+/// Ledger 8 is never the live runtime of a chain this node runs: it executes blocks when
+/// syncing, and off-chain it is reached only by a query at a historical block, which has no
+/// use for a transaction processed there. The refusal is the generic `HostApiError` because
+/// runtimes already on chain cannot decode a new variant.
+/// `is_governance_allowed_system_tx` has no error channel and answers `false`.
+#[cfg(feature = "std")]
+fn refuse_offchain(ext: &mut dyn Externalities, call: &str) -> Result<(), LedgerApiError> {
+	if is_onchain(ext) || *OFFCHAIN_TRANSACTIONS_ALLOWED {
+		return Ok(());
+	}
+	log::debug!(target: "midnight::ledger_8", "Refused ledger-8 `{call}` off-chain");
+	Err(LedgerApiError::HostApiError)
+}
+
 /// The body of version 1 of `apply_transaction`, which skews the `tblock` of a block's first
 /// ledger transaction (see the trait below).
 ///
@@ -115,6 +152,7 @@ pub fn apply_transaction_v1(
 	block_context: BlockContext,
 	runtime_version: u32,
 ) -> Result<TransactionAppliedStateRoot, LedgerApiError> {
+	refuse_offchain(externalities, "apply_transaction")?;
 	with_bridge!(
 		Bridge<Signature>,
 		externalities,
@@ -142,6 +180,7 @@ fn validate_guaranteed_execution_inner(
 	runtime_version: u32,
 	skew_tblock: bool,
 ) -> Result<(), LedgerApiError> {
+	refuse_offchain(externalities, "validate_guaranteed_execution")?;
 	with_bridge!(
 		Bridge<Signature>,
 		externalities,
@@ -241,6 +280,7 @@ pub trait Ledger8Bridge {
 		block_context: PassFatPointerAndDecode<BlockContext>,
 		runtime_version: u32,
 	) -> AllocateAndReturnByCodec<Result<TransactionAppliedStateRoot, LedgerApiError>> {
+		refuse_offchain(*self, "apply_transaction")?;
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
@@ -264,6 +304,7 @@ pub trait Ledger8Bridge {
 		block_context: PassFatPointerAndDecode<BlockContext>,
 		_runtime_version: u32,
 	) -> AllocateAndReturnByCodec<Result<SystemTransactionAppliedStateRoot, LedgerApiError>> {
+		refuse_offchain(*self, "apply_system_transaction")?;
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
@@ -279,6 +320,7 @@ pub trait Ledger8Bridge {
 		block_context: PassFatPointerAndDecode<BlockContext>,
 		_runtime_version: u32,
 	) -> AllocateAndReturnByCodec<Result<SystemTransactionAppliedStateRoot, LedgerApiError>> {
+		refuse_offchain(*self, "apply_governance_system_transaction")?;
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
@@ -294,6 +336,7 @@ pub trait Ledger8Bridge {
 		block_context: PassFatPointerAndDecode<BlockContext>,
 		_runtime_version: u32,
 	) -> AllocateAndReturnByCodec<Result<SystemTransactionAppliedStateRoot, LedgerApiError>> {
+		refuse_offchain(*self, "apply_cnight_system_transaction")?;
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
@@ -309,6 +352,7 @@ pub trait Ledger8Bridge {
 		block_context: PassFatPointerAndDecode<BlockContext>,
 		_runtime_version: u32,
 	) -> AllocateAndReturnByCodec<Result<SystemTransactionAppliedStateRoot, LedgerApiError>> {
+		refuse_offchain(*self, "apply_bridge_system_transaction")?;
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
@@ -329,6 +373,7 @@ pub trait Ledger8Bridge {
 		// The Runtime's max weight as of now
 		max_weight: u64,
 	) -> AllocateAndReturnByCodec<Result<Hash, LedgerApiError>> {
+		refuse_offchain(*self, "validate_transaction")?;
 		// Off-chain this deserializes a caller-supplied transaction and caches its
 		// `VerifiedTransaction`, so it uses the ephemeral storage like the other transaction
 		// paths.
@@ -413,15 +458,16 @@ pub trait Ledger8Bridge {
 	/*
 	 * get_decoded_transaction()
 	 *
-	 * Only reachable from old runtimes (the new runtime uses the ledger-9 bridge), so
-	 * bounded by the hardcoded ledger defaults, which equal the on-chain limits at
-	 * every historic block.
+	 * Only reachable from ledger-8 runtimes (the new runtime uses the ledger-9 bridge), and
+	 * refused off-chain (`refuse_offchain`). Bounded by the hardcoded ledger defaults, which
+	 * equal the on-chain limits at every ledger-8 block.
 	 */
 	// Current Enabled Version
 	fn get_decoded_transaction(
 		&mut self,
 		transaction_bytes: PassFatPointerAndRead<&[u8]>,
 	) -> AllocateAndReturnByCodec<Result<Tx, LedgerApiError>> {
+		refuse_offchain(*self, "get_decoded_transaction")?;
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
@@ -511,8 +557,8 @@ pub trait Ledger8Bridge {
 	/*
 	 * Returns the expected fee to pay for a submitting a transaction
 	 *
-	 * Only reachable from old runtimes; the hardcoded default byte limit equals the
-	 * on-chain limit at every historic block.
+	 * Only reachable from ledger-8 runtimes, and refused off-chain (`refuse_offchain`). The
+	 * hardcoded default byte limit equals the on-chain limit at every ledger-8 block.
 	 */
 	fn get_transaction_cost(
 		&mut self,
@@ -521,6 +567,7 @@ pub trait Ledger8Bridge {
 		block_context: PassFatPointerAndDecode<BlockContext>,
 		max_weight: u64,
 	) -> AllocateAndReturnByCodec<Result<GasCost, LedgerApiError>> {
+		refuse_offchain(*self, "get_transaction_cost")?;
 		with_bridge!(
 			Bridge<Signature>,
 			*self,
@@ -541,6 +588,9 @@ pub trait Ledger8Bridge {
 	}
 
 	fn is_governance_allowed_system_tx(&mut self, system_tx: PassFatPointerAndRead<&[u8]>) -> bool {
+		if refuse_offchain(*self, "is_governance_allowed_system_tx").is_err() {
+			return false;
+		}
 		if is_unified(*self) {
 			Bridge::<Signature, DbUnified>::is_governance_allowed_system_tx(system_tx)
 		} else {
@@ -551,8 +601,7 @@ pub trait Ledger8Bridge {
 	/*
 	 * Returns the pure ledger state root: the untagged-serialized typed-key of
 	 * `LedgerState<D>` (without the surrounding `Ledger` block_fullness wrapper).
-	 * Untagged, like `get_zswap_state_root`: the wire shape since #663, which the toolkit's
-	 * `compute_state_root` reproduces byte-for-byte.
+	 * Untagged, like `get_zswap_state_root`: the wire shape since #663.
 	 */
 	fn get_ledger_state_root(
 		&mut self,
@@ -569,6 +618,7 @@ pub trait Ledger8Bridge {
 		action: u8,
 		nonce: PassFatPointerAndDecode<[u8; 32]>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, LedgerApiError>> {
+		refuse_offchain(*self, "construct_cnight_generates_dust_event")?;
 		if is_unified(*self) {
 			Bridge::<Signature, DbUnified>::construct_cnight_generates_dust_event(
 				value, owner, time, action, nonce,
@@ -584,6 +634,7 @@ pub trait Ledger8Bridge {
 		&mut self,
 		events: PassFatPointerAndDecode<Vec<Vec<u8>>>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, LedgerApiError>> {
+		refuse_offchain(*self, "construct_cnight_generates_dust_system_tx")?;
 		if is_unified(*self) {
 			Bridge::<Signature, DbUnified>::construct_cnight_generates_dust_system_tx(events)
 		} else {
@@ -597,6 +648,7 @@ pub trait Ledger8Bridge {
 		target_address_bytes: PassFatPointerAndRead<&[u8]>,
 		nonce_bytes: PassFatPointerAndDecode<[u8; 32]>,
 	) -> AllocateAndReturnByCodec<Result<Vec<u8>, LedgerApiError>> {
+		refuse_offchain(*self, "construct_distribute_night_cardano_bridge_system_tx")?;
 		if is_unified(*self) {
 			Bridge::<Signature, DbUnified>::construct_distribute_night_cardano_bridge_system_tx(
 				amount,

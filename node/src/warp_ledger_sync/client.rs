@@ -34,13 +34,14 @@ use sc_network::{
 };
 use sp_runtime::traits::Block as BlockT;
 
+use crate::util::read_state_key;
+
 use super::{
 	LOG_TARGET,
 	protocol::{
 		ChunkAssembler, DecompressError, LedgerSyncRequest, LedgerSyncResponse,
 		MAX_LEDGER_SYNC_CHUNK, decompress_snapshot, required_chunk_len, validate_snapshot_lengths,
 	},
-	read_state_key,
 };
 
 /// How often to log a heartbeat while the (synchronous, CPU-bound) arena verify/import runs on the

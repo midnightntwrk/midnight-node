@@ -22,9 +22,9 @@
     "test:compat": "./scripts/test-all-compactc.sh",
     "build-compact": "(test ! -d ./test/contract/managed && npm run compact)",
     "compact": "fetch-compactc && npm run compact-counter && npm run compact-mint && npm run compact-tokens-minter",
-    "compact-counter": "run-compactc ./test/contract/counter.compact ./test/contract/managed/counter",
-    "compact-tokens-minter": "run-compactc ./test/minter_contract/minter.compact ./test/minter_contract/out",
-    "compact-mint": "run-compactc ./mint/mint.compact ./mint/out"
+    "compact-counter": "run-compactc ${COMPACTC_FLAGS---feature-ledger-10} ./test/contract/counter.compact ./test/contract/managed/counter",
+    "compact-tokens-minter": "run-compactc ${COMPACTC_FLAGS---feature-ledger-10} ./test/minter_contract/minter.compact ./test/minter_contract/out",
+    "compact-mint": "run-compactc ${COMPACTC_FLAGS---feature-ledger-10} ./mint/mint.compact ./mint/out"
   },
   "dependencies": {
     "@midnight-ntwrk/node-toolkit-compact-0.29.0": "^0.1.0",
@@ -34,6 +34,7 @@
     "@midnight-ntwrk/node-toolkit-compact-0.34.0": "^0.1.0",
     "@midnight-ntwrk/node-toolkit-compact-0.35.0": "^0.1.0",
     "@midnight-ntwrk/node-toolkit-compact-0.36.0": "^0.1.0",
+    "@midnight-ntwrk/node-toolkit-compact-0.38.0": "^0.1.0",
     "effect": "^3.21.0"
   },
   "devDependencies": {

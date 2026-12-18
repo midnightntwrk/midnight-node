@@ -1,10 +1,8 @@
 //! Types used by committee selection queries
 mod ariadne;
-mod registrations;
 
 pub use ariadne::*;
 use parity_scale_codec::{Decode, DecodeWithMemTracking, Encode};
-pub use registrations::*;
 use scale_info::TypeInfo;
 use serde::{Deserialize, Serialize};
 use sidechain_domain::{CandidateKeys, byte_string::ByteString};

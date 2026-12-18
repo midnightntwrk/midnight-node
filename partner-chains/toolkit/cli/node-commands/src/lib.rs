@@ -55,41 +55,6 @@ impl CliConfiguration for SidechainParamsCmd {
 	}
 }
 
-#[derive(Debug, Clone, Parser)]
-/// Command line arguments for the `registration-status` command.
-pub struct RegistrationStatusCmd {
-	#[arg(long)]
-	#[arg(long, alias = "mainchain-pub-key")]
-	/// Stake pool public key for which the registration status should be returned.
-	pub stake_pool_pub_key: StakePoolPublicKey,
-	#[arg(long)]
-	/// Mainchain epoch number for which the registration status should be returned.
-	pub mc_epoch_number: McEpochNumber,
-	#[allow(missing_docs)]
-	#[clap(flatten)]
-	pub shared_params: SharedParams,
-}
-
-impl CliConfiguration for RegistrationStatusCmd {
-	fn shared_params(&self) -> &SharedParams {
-		&self.shared_params
-	}
-}
-
-static REGISTRATION_STATUS_AFTER_HELP: once_cell::sync::Lazy<String> = once_cell::sync::Lazy::new(
-	|| {
-		fn get_node_exe_name() -> Option<String> {
-			let exe_path = std::env::current_exe().ok()?;
-			let exe_name_osstr = exe_path.file_name()?.to_os_string();
-			Some(exe_name_osstr.to_str()?.to_string())
-		}
-		format!(
-			"Example: {} registration-status --stake-pool-pub-key 0x702b81ab2e86cf73a87062af1eb0da666d451976d9d91c63a119ed94e6a33dc0 --mc-epoch-number 586",
-			get_node_exe_name().unwrap_or("node-bin".to_string())
-		)
-	},
-);
-
 #[derive(Clone, Debug, clap::Subcommand)]
 #[allow(clippy::large_enum_variant)]
 /// Entry point for all Partner Chains specific subcommand.
@@ -97,15 +62,6 @@ pub enum PartnerChainsSubcommand {
 	/// Returns sidechain parameters.
 	/// Requires --chain parameter that results in loading a properly configured chain spec.
 	SidechainParams(SidechainParamsCmd),
-
-	/// Returns registration status for a given stake pool public key and epoch number.
-	/// If registration has been included in Cardano block in epoch N, then it should be returned by this command if epoch greater than N+1 is provided.
-	/// If this command won't show your registration after a few minutes after it has been included in a cardano block, you can start debugging for unsuccessful registration.
-	/// Requires --chain parameter that results in loading a properly configured chain spec.
-	#[clap(
-		after_help = &*REGISTRATION_STATUS_AFTER_HELP
-	)]
-	RegistrationStatus(RegistrationStatusCmd),
 
 	/// Returns ariadne parameters effective at given mainchain epoch number.
 	/// Parameters are effective two epochs after the block their change is included in
@@ -152,21 +108,6 @@ where
 			runner.async_run(|config| {
 				let (client, task_manager, _) = get_deps(config)?;
 				Ok((print_result(cli_commands::get_genesis_utxo::execute(client)), task_manager))
-			})
-		},
-		PartnerChainsSubcommand::RegistrationStatus(cmd) => {
-			let runner = cli.create_runner(&cmd)?;
-			runner.async_run(move |config| {
-				let (client, task_manager, ds) = get_deps(config)?;
-				let query = SessionValidatorManagementQuery::new(client.clone(), ds.clone());
-				Ok((
-					print_result(cli_get_registration_status(
-						query,
-						cmd.mc_epoch_number,
-						cmd.stake_pool_pub_key.clone(),
-					)),
-					task_manager,
-				))
 			})
 		},
 		PartnerChainsSubcommand::AriadneParameters(cmd) => {

@@ -1,7 +1,9 @@
 # Runbook: AURA → BABE Consensus Migration
 
 Live migration of a running Midnight network from AURA to BABE block
-production. GRANDPA finality and BEEFY are unaffected.
+production. GRANDPA finality is unaffected. The same runtime upgrade disables
+BEEFY until governance re-enables it with `set_new_genesis` (see
+`runtime/src/migrations.rs`, module `beefy_genesis`).
 
 **Roles.** _Network operator_ — coordinates the phases, drives governance
 motions and runtime upgrades. _Validator operators_ — upgrade binaries,
@@ -36,8 +38,9 @@ engine produces blocks.
 
 ### 0.1 Generate, load, and submit BABE keys — every validator
 
-This can and should be executed even before Midnight release that contains
-migration code.
+Generate and submit the keys (steps 1 and 3) before the migration-aware
+release: the list needs 2 Cardano epochs to become active (0.3). Loading
+(step 2) depends on the binary — see the table under step 2.
 
 1. **Generate a fresh, unique sr25519 key pair.** Never reuse any existing
    key, including the validator's AURA key.
@@ -48,8 +51,20 @@ migration code.
 - `midnight-node key insert --chain <chainspec> --keystore-path <path>
 --scheme sr25519 --key-type babe --suri '<secret>'`.
 
-Either way, the next node startup logs every BABE key the keystore actually
-holds (see Verify below) — a single check that covers both insertion paths.
+Either way, the next validator startup logs every BABE key the keystore
+actually holds (see Verify below) — a single check that covers both insertion
+paths.
+
+| Binary | `BABE_SEED_FILE` | `key insert` | Verify below |
+| --- | --- | --- | --- |
+| Pre-migration (2.1.x; checked on 2.1.101) | Ignored, no error: nothing is loaded | Writes the key to the keystore | Not available |
+| Migration-aware (v3) | Loaded at startup | Writes the key to the keystore | Available |
+
+So with `BABE_SEED_FILE` the key is loaded only when the validator first
+starts on the migration-aware binary (1.2): mount the seed in the same
+change that rolls out that binary, or earlier (it does nothing on 2.1.x). Either
+way, the Verify checks below can pass only on the migration-aware binary;
+run them at 1.2.
 
 Do **not** use the `author_insertKey` RPC — unsafe-classified; a
 production validator must never expose unsafe RPC methods.
@@ -61,11 +76,17 @@ production validator must never expose unsafe RPC methods.
 
 **Verify (per validator):**
 
-- [ ] On every node startup (target `babe-key-readiness`): `BABE public
-      key(s) in keystore: 0x…`. This lists whatever the keystore actually
-      resolves for BABE. A `WARN … No BABE public key found in keystore` means
-      the step above didn't take. Do **not** trust `author_hasKey` /
-      `author_hasSessionKeys` — they answer through an AURA fallback.
+- [ ] On every validator startup (target `session-key-check`):
+      ``BABE key(s) (key type `babe`) in keystore: 0x…`` lists the BABE keys
+      the keystore actually holds; compare it with the key submitted to the
+      network operator. The same line is logged for `aura`, `gran` and `beef`.
+- [ ] No ``ERROR … No <TYPE> key (key type `<id>`) in keystore`` line. The
+      node logs one per session key type it holds no key of, and keeps
+      running. ``No BABE key (key type `babe`)`` means the step above didn't
+      take; the line names the seed-file variable and the `key insert`
+      command that load the key.
+- [ ] Do **not** trust `author_hasKey` / `author_hasSessionKeys` — they
+      answer through an AURA fallback.
 
 ### 0.2 Update permissioned-candidates list
 
@@ -77,10 +98,11 @@ becomes active.
 **Gate — before running `change-federated-ops`:** check the list it will
 submit with
 [`scripts/verify-permissioned-candidates.sh`](../scripts/verify-permissioned-candidates.sh).
-Stop and fix the list on any `ERROR`.
+Stop and fix the list on any `ERROR`. It reads the same `PERMISSIONED_CANDIDATES`
+file the CLI uses, so check the exact file you will submit.
 
 ```bash
-scripts/verify-permissioned-candidates.sh new.json --current current.json
+scripts/verify-permissioned-candidates.sh new.env --current current.env
 ```
 
 ### 0.3 Gate: permissioned-candidates with BABE keys observed by the Midnight nodes
@@ -90,8 +112,12 @@ the Midnight nodes observed (any RPC node; a 2.1 node works). Do not continue
 to Phase 1 until every `ERROR` is fixed or explained.
 
 ```bash
-scripts/verify-permissioned-candidates.sh new.json --rpc http://<rpc-node>:9944
+scripts/verify-permissioned-candidates.sh new.env --rpc http://<rpc-node>:9944
 ```
+
+To see the result early, run it right after `change-federated-ops` confirms in Cardano epoch N with
+`--epoch <N+2>`: the node already returns the list it will use from that epoch. A later list update
+before epoch N ends replaces it, so run the check above again once N+2 starts.
 
 ## Phase 1 — Binary rollout
 
@@ -112,6 +138,8 @@ scripts/verify-permissioned-candidates.sh new.json --rpc http://<rpc-node>:9944
 
 1. Upgrade **all** nodes: validators, full, RPC, archive, boot nodes.
 2. Confirm each node starts and syncs.
+3. On every validator, run the 0.1 Verify checks: a key loaded with
+   `BABE_SEED_FILE` reaches the keystore only now.
 
 **Verify:**
 
@@ -193,6 +221,14 @@ From it on, runtime rejects any block from a non-upgraded author.
       AURA keys after the third rotation, or a missing member, mean the
       committee did not rotate onto the registered keys — do not schedule
       the flip.
+- [ ] Immediately before the Phase 3 motion: `babe.nextAuthorities()`
+      equals the registered BABE keys of the incoming committee. The flip
+      seeds BABE epoch 0 from this set, not from `babe.authorities()`. The
+      set changes at every committee rotation, so Phase 3 checks it again.
+      To check a set: entry `i` of `babe.nextAuthorities()` is
+      `[queuedCommittee[i].keys.babe, 1]` from `sessionCommitteeManagement`
+      (`currentCommittee` for `babe.authorities()`), and no `keys.babe`
+      equals its `keys.aura`.
 
 ---
 
@@ -201,7 +237,8 @@ From it on, runtime rejects any block from a non-upgraded author.
 **This is the point of no return** — the action that triggers the flip
 itself. No further governance call follows: block production continues on
 AURA until the runtime commits the flip at the next last-slot-of-an-epoch
-it reaches with BABE authorities populated.
+it reaches with `babe.nextAuthorities()` non-empty and no committee
+rotation due in that block.
 
 **Action.** Drive a federated-authority motion for
 `consensusEngine.scheduleFlip()`:
@@ -217,16 +254,27 @@ it reaches with BABE authorities populated.
 - [ ] `MotionDispatched.motion_result` is success **and**
       `consensusEngine.engineState()` returns `ScheduledFlip` (the pallet
       emits no events — always re-read the state).
-- [ ] `babe.authorities()` is non-empty (otherwise the flip is postponed
-      epoch after epoch — see troubleshooting).
+- [ ] Right after `MotionDispatched`: `babe.nextAuthorities()` equals the
+      registered BABE keys of the incoming committee.
+- [ ] After every epoch boundary that passes without the flip, re-check
+      `babe.nextAuthorities()` against the registered BABE keys of the
+      incoming committee. A missed last slot postpones the flip without a
+      log line; an empty set or a due rotation logs `Scheduled flip at last
+      slot … postponed` (target `consensus-engine`).
+- [ ] On a mismatch the flip still commits with that set. It signs only
+      BABE epoch 0; later rotations rebuild it from committee keys. Copied
+      AURA keys still author; slots of keys no node holds stay empty. If no
+      node holds any key of the set, no blocks are produced and no runtime
+      upgrade can pass.
 
 ---
 
 ## Phase 4 — The flip (automatic, `ScheduledFlip` → `Babe`)
 
 No action — watch. At the last slot of the epoch the runtime commits the
-flip; if no block lands in that exact slot, it fires at a later epoch's
-last slot. The flip block is the last AURA block; its child is the first
+flip; if no block lands in that exact slot, `babe.nextAuthorities()` is
+empty, or a committee rotation is due in that block, it fires at a later
+epoch's last slot. The flip block is the last AURA block; its child is the first
 BABE block. No restarts anywhere.
 
 **Watch for**, in order:
@@ -275,8 +323,9 @@ metrics; BABE equivocation reporting is disabled.
 | A validator stops authoring after the flip; earlier `WARN … none match the requested public … falling back to AURA` from `aura-to-babe-migration-keystore` | On-chain BABE key matches neither the keystore's BABE key nor its AURA key (e.g. registered one key, loaded a different one)                              | Load the registered key into the keystore, or fix the registration and wait for a rotation. `midnight_babe_key_registered` catches this **before** the flip — keep it green                                                                                                                                                |
 | `midnight_babe_key_registered == 0` on a validator at the Phase 1 gate                                                                                     | Keystore key missing or not registered on Cardano, registration not yet observed, or key mismatch                                                         | Complete 0.1 for that validator, or wait out the observation lag; re-check before 2.1                                                                                                                                                                                                                                      |
 | Committee stops rotating; every session logs `Could not set_keys for … DuplicatedKey`, then `aborting committee hand-off … keeping previous validator set` | The permissioned-candidates list published on Cardano contains a session key already owned by another — possibly former — candidate                       | Chain stays live on the previous committee, but no list change applies until fixed (key rotations included). Publish a corrected list (0.2); rotation resumes once it is observed (two Cardano epochs). Prevention: the 0.3 gate before every list change                                                                  |
-| `author_hasKey`/`author_hasSessionKeys` report a BABE key that isn't there                                                                                 | These RPCs answer through the migration keystore's AURA fallback                                                                                          | Use the metric, the `BABE public key(s) in keystore: …` startup log (target `babe-key-readiness`), or the `62616265…` keystore file instead                                                                                                                                                                                                                                   |
+| `author_hasKey`/`author_hasSessionKeys` report a BABE key that isn't there                                                                                 | These RPCs answer through the migration keystore's AURA fallback                                                                                          | Use the metric, the ``BABE key(s) (key type `babe`) in keystore: …`` validator startup log (target `session-key-check`), or the `62616265…` keystore file instead                                                                                                                                                                                                                                   |
 | Node panics importing a block with an unexpected digest combination (e.g. `AURA pre-runtime digest present in state 'Babe'`)                               | An author emitted digests inconsistent with the on-chain state — misconfigured or malicious author                                                        | The block is invalid and rejected network-wide; identify the author and follow up                                                                                                                                                                                                                                          |
+| `Scheduled flip at last slot … postponed` (WARN, target `consensus-engine`), epoch after epoch | `babe.nextAuthorities()` is empty, or a committee rotation is due in every last-slot block | An empty set fills at the next committee rotation after the upgrade; a due rotation clears once the rotation lands. If it persists, check in the session logs when committee rotations land |
 | Need to abort the migration                                                                                                                                | —                                                                                                                                                         | Before `scheduleFlip` nothing is committed: the network runs AURA with dual digests indefinitely. The consequential action is `scheduleFlip`; once in `ScheduledFlip` the flip commits automatically at an epoch boundary. Reverting any state requires an emergency runtime upgrade via governance                        |
 
 ---
@@ -318,5 +367,5 @@ and [fork-testing.md](https://github.com/midnightntwrk/midnight-node/blob/main/d
 | Validator readiness metric | `midnight_babe_key_registered` (validators with Prometheus; 1 = keystore key registered on Cardano)                                                                                                                                                                         |
 | BABE key type              | `babe` (keystore file prefix `62616265`), sr25519; loaded via `BABE_SEED_FILE` or `midnight-node key insert` (never `author_insertKey`)                                                                                                                                     |
 | Cardano registration       | permissioned-candidates list `babe_pub_key` (all candidates are permissioned)                                                                                                                                                                                               |
-| Flip timing                | Last slot of an epoch while in `ScheduledFlip` and `babe.authorities()` non-empty; BABE genesis = first slot of next epoch                                                                                                                                                  |
-| Log targets                | `consensus-engine` (activation, flip, postponement), `babe-authoring` (flip, epoch-tree seed, handover), `babe-predigest` (digest attachment), `aura-to-babe-migration-keystore` (key fallbacks), `babe-key-readiness` (keystore's BABE public keys logged on every startup; periodic probe), `committee-membership` (session membership) |
+| Flip timing                | Last slot of an epoch while in `ScheduledFlip`, `babe.nextAuthorities()` non-empty and no committee rotation due; BABE genesis = first slot of next epoch                                                                                                                                                  |
+| Log targets                | `consensus-engine` (activation, flip, postponement), `babe-authoring` (flip, epoch-tree seed, handover), `babe-predigest` (digest attachment), `aura-to-babe-migration-keystore` (key fallbacks), `babe-key-readiness` (periodic probe), `session-key-check` (validator startup: public keys per session key type, ERROR per missing type), `committee-membership` (session membership) |

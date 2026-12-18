@@ -35,6 +35,9 @@ jobs:
       - id: guard
         uses: ./.github/actions/tree-cache-guard
 
+      - uses: ./.github/actions/configure-hosted-docker-mirror
+        if: steps.guard.outputs.hit != 'true'
+
       - name: Scan code
         if: steps.guard.outputs.hit != 'true'
         uses: midnightntwrk/upload-sarif-github-action@4e7a363e1fcd1be102b28485ad17bcb507deada6

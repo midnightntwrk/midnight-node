@@ -263,6 +263,17 @@ impl<S: SignatureKind<D>, D: DB> Transaction<S, D> {
 		self.0.identifiers()
 	}
 
+	/// Number of contract actions, read from storage annotations: nothing is copied.
+	pub(crate) fn action_count(&self) -> usize {
+		match &self.0 {
+			Tx::Standard(tx) => tx
+				.intents
+				.values()
+				.fold(0usize, |count, intent| count.saturating_add(intent.actions.len())),
+			Tx::ClaimRewards(_) => 1,
+		}
+	}
+
 	/// Returns an iterator of `Operation`s from the transaction
 	///
 	/// Optionally, you can filter segments (failed segments, for example) by providing the segments IDs as `filtered_segments`
@@ -339,6 +350,39 @@ impl<S: SignatureKind<D>, D: DB> Transaction<S, D> {
 				MalformedTransaction::<D>::from(e).into(),
 			))
 		})
+	}
+
+	/// Whether a guaranteed input spends a NIGHT output that an earlier intent of this
+	/// transaction both creates and registers for DUST.
+	pub(crate) fn has_registered_intra_tx_spend(&self) -> bool {
+		let Tx::Standard(tx) = &self.0 else {
+			return false;
+		};
+		let mut registered_outputs = HashSet::new();
+		for intent in tx.intents.values() {
+			let Some(actions) = intent.dust_actions.as_ref() else {
+				continue;
+			};
+			let owners: HashSet<UserAddress> = actions
+				.registrations
+				.iter_deref()
+				.filter(|reg| reg.dust_address.is_some())
+				.map(|reg| UserAddress::from(reg.night_key.clone()))
+				.collect();
+			if owners.is_empty() {
+				continue;
+			}
+			let intent_hash = intent.erase_proofs().erase_signatures().intent_hash(0).0.0;
+			for (output_no, output) in intent.guaranteed_outputs().into_iter().enumerate() {
+				if output.type_ == NIGHT && owners.contains(&output.owner) {
+					registered_outputs.insert((intent_hash, output_no as u64));
+				}
+			}
+		}
+		!registered_outputs.is_empty()
+			&& tx.intents.values().flat_map(|intent| intent.guaranteed_inputs()).any(|input| {
+				registered_outputs.contains(&(input.intent_hash.0.0, u64::from(input.output_no)))
+			})
 	}
 
 	pub(crate) fn unshielded_utxos(&self) -> UnshieldedUtxos {
@@ -474,7 +518,6 @@ mod tests {
 	};
 	use ledger_storage_local::DefaultDB;
 	use midnight_ledger_unsafe_helpers::ledger_9::extract_tx_with_context;
-	use midnight_node_res::networks::{MidnightNetwork, UndeployedNetwork};
 	use midnight_serialize_local::tagged_deserialize;
 
 	const DEPLOY: &[u8] = midnight_node_res::undeployed::transactions::DEPLOY_TX;
@@ -483,7 +526,9 @@ mod tests {
 	fn prepare_ledger() -> Ledger<DefaultDB> {
 		sp_tracing::try_init_simple();
 
-		let genesis = UndeployedNetwork.genesis_state();
+		// A ledger 9 state of the undeployed network: the live genesis is the latest ledger's.
+		let genesis: &[u8] =
+			include_bytes!("../../../test-data/genesis_state_undeployed_node_2_1_0_rc_4.raw");
 
 		let ledger = tagged_deserialize::<LedgerState<DefaultDB>>(genesis);
 		assert!(ledger.is_ok(), "Can't deserialize ledger from genesis: {}", ledger.unwrap_err());
