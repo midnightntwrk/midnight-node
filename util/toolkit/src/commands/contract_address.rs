@@ -72,10 +72,15 @@ pub fn execute(args: ContractAddressArgs) -> Result<String, ContractAddressError
 		return Err(ContractAddressError::TransactionIsSystemTransaction);
 	};
 
-	// Try ledger_9 first, fall back to ledger_8
-	let both = crate::commands::fork::ledger_9::contract_address::extract_contract_address(
+	// Try the latest ledger first, falling back generation by generation
+	let both = crate::commands::fork::ledger_10::contract_address::extract_contract_address(
 		tx_bytes.as_slice(),
 	)
+	.or_else(|_| {
+		crate::commands::fork::ledger_9::contract_address::extract_contract_address(
+			tx_bytes.as_slice(),
+		)
+	})
 	.or_else(|_| {
 		crate::commands::fork::ledger_8::contract_address::extract_contract_address(
 			tx_bytes.as_slice(),

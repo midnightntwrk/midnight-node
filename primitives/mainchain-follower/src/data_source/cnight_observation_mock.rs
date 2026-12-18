@@ -115,6 +115,7 @@ impl MidnightCNightObservationDataSource for CNightObservationDataSourceMock {
 		_current_tip: McBlockHash,
 		_bound: &ObservationBound,
 		spec_version: u32,
+		_hold_frontier: bool,
 	) -> Result<ObservedUtxos, Box<dyn std::error::Error + Send + Sync>> {
 		// Calculate deterministic end position
 		let mut end = start.clone();
@@ -186,6 +187,7 @@ mod tests {
 				McBlockHash([0u8; 32]),
 				&ObservationBound::Count(100),
 				0,
+				false,
 			)
 			.await
 			.unwrap();
@@ -198,6 +200,7 @@ mod tests {
 				McBlockHash([0u8; 32]),
 				&ObservationBound::Count(100),
 				0,
+				false,
 			)
 			.await
 			.unwrap();
@@ -237,6 +240,7 @@ mod tests {
 				McBlockHash([0u8; 32]),
 				&ObservationBound::Count(100),
 				0,
+				false,
 			)
 			.await
 			.unwrap();
@@ -249,6 +253,7 @@ mod tests {
 				McBlockHash([0u8; 32]),
 				&ObservationBound::Count(100),
 				0,
+				false,
 			)
 			.await
 			.unwrap();

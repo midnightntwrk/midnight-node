@@ -21,6 +21,8 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - uses: ./.github/actions/configure-hosted-docker-mirror
+
     - name: Install just
       uses: taiki-e/install-action@c0dee14250395ae6b1754a99f67c1d693138b102  #v2.58.30
       with:
@@ -39,6 +41,15 @@ runs:
       uses: ./.github/actions/load-fork-images # zizmor: ignore[self-repository] actionlint does not yet accept $/
       with:
         artifact-pattern: ${{ inputs.images-artifact }}
+
+    - name: Pull test images
+      if: inputs.images-artifact == ''
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        NODE_IMAGE: ${{ inputs.node-image }}
+        TOOLKIT_IMAGE: ${{ inputs.toolkit-image }}
+      run: bash "$ACTION_PATH/pull-images.sh" "$NODE_IMAGE" "$TOOLKIT_IMAGE"
+      shell: bash
 
     - name: Run JUST command
       env:

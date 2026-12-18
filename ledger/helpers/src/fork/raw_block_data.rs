@@ -13,7 +13,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::ledger_9::BlockContext;
+use crate::ledger_10::BlockContext;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 use std::str::FromStr;
@@ -60,7 +60,7 @@ mod hex_or_bytes_32 {
 
 /// Which ledger version a block was produced under.
 ///
-/// The discriminants are wire format: they are what lands in the `raw_block_data_v3`
+/// The discriminants are wire format: they are what lands in the `raw_block_data_v4`
 /// block cache (redb and PostgreSQL both postcard-encode `RawBlockData` into it).
 /// Never renumber or reuse one - 0 stays burnt on the removed Ledger7 so a cache
 /// written before its removal decodes as itself, or fails, rather than silently
@@ -85,8 +85,9 @@ mod hex_or_bytes_32 {
 #[repr(u8)]
 pub enum LedgerVersion {
 	Ledger8 = 1,
-	#[default]
 	Ledger9 = 2,
+	#[default]
+	Ledger10 = 3,
 }
 
 /// Discriminant burnt on the retired Ledger7, kept only so it can be rejected by name.
@@ -108,7 +109,7 @@ impl<'de> Deserialize<'de> for LedgerVersion {
 			D::Error::custom(format!(
 				"ledger version {found} is no longer supported: this block cache was written by a \
 				 toolkit that still had Ledger7; ledger 7 history is not replayable - delete the \
-				 cache (or drop the `raw_block_data_v3` rows) and re-fetch"
+				 cache (or drop the `raw_block_data_v4` rows) and re-fetch"
 			))
 		};
 
@@ -119,7 +120,7 @@ impl<'de> Deserialize<'de> for LedgerVersion {
 			}
 			Self::from_str(&s).map_err(|_| {
 				D::Error::custom(format!(
-					"unknown ledger version {s:?}, expected `Ledger8` or `Ledger9`"
+					"unknown ledger version {s:?}, expected `Ledger8`, `Ledger9` or `Ledger10`"
 				))
 			})
 		} else {
@@ -129,8 +130,8 @@ impl<'de> Deserialize<'de> for LedgerVersion {
 					retired("0 (Ledger7)")
 				} else {
 					D::Error::custom(format!(
-						"unknown ledger version discriminant {n}, expected 1 (Ledger8) or 2 \
-						 (Ledger9)"
+						"unknown ledger version discriminant {n}, expected 1 (Ledger8), 2 \
+						 (Ledger9) or 3 (Ledger10)"
 					))
 				}
 			})
@@ -159,7 +160,7 @@ impl RawTransaction {
 /// Version-agnostic block data that stores transactions as raw serialized bytes.
 ///
 /// Deserialization into version-specific ledger types happens lazily in
-/// `apply_block_8` / `apply_block_9`, which use the correct types for
+/// `apply_block_8` / `apply_block_9` / `apply_block_10`, which use the correct types for
 /// the respective ledger version.
 ///
 /// The `spec_version` field stores the raw runtime spec version number.
@@ -183,7 +184,7 @@ pub struct RawBlockData {
 	/// Spec version of the runtime that was on-chain at this height. Zero for blocks built
 	/// locally rather than fetched from a chain.
 	pub spec_version: u32,
-	/// State root (for verification)
+	/// `Midnight.StateKey` at the end of this block, used to verify the replay.
 	pub state_root: Option<Vec<u8>>,
 	/// Genesis state bytes (only present for block 0)
 	pub state: Option<Vec<u8>>,
@@ -192,14 +193,16 @@ pub struct RawBlockData {
 impl LedgerVersion {
 	/// Convert a raw spec version to a `LedgerVersion`.
 	///
-	/// Versions 0.22.0..=1.x.y use Ledger8, 2.0.0+ uses Ledger9. Versions below 0.22.0
-	/// (pre-ledger-8) are no longer supported.
+	/// Versions 0.22.0..=1.x.y use Ledger8, 2.x.y uses Ledger9, 3.0.0+ uses Ledger10. Versions
+	/// below 0.22.0 (pre-ledger-8) are no longer supported.
 	pub fn from_spec_version(spec_version: u32) -> Option<Self> {
 		match spec_version {
 			#[allow(clippy::zero_prefixed_literal)]
 			000_022_000..=001_999_999 => Some(LedgerVersion::Ledger8),
 			#[allow(clippy::zero_prefixed_literal)]
-			002_000_000.. => Some(LedgerVersion::Ledger9),
+			002_000_000..=002_999_999 => Some(LedgerVersion::Ledger9),
+			#[allow(clippy::zero_prefixed_literal)]
+			003_000_000.. => Some(LedgerVersion::Ledger10),
 			_ => None,
 		}
 	}
@@ -286,15 +289,17 @@ mod tests {
 	use super::*;
 
 	/// Postcard encoding of `LedgerVersion` IS the on-disk cache format
-	/// (`raw_block_data_v3`, redb and PostgreSQL alike). These bytes are frozen: a
+	/// (`raw_block_data_v4`, redb and PostgreSQL alike). These bytes are frozen: a
 	/// renumbering silently reinterprets every cached block as a different ledger.
 	#[test]
 	fn postcard_discriminants_are_pinned() {
 		assert_eq!(postcard::to_allocvec(&LedgerVersion::Ledger8).unwrap(), [1]);
 		assert_eq!(postcard::to_allocvec(&LedgerVersion::Ledger9).unwrap(), [2]);
+		assert_eq!(postcard::to_allocvec(&LedgerVersion::Ledger10).unwrap(), [3]);
 
 		assert_eq!(postcard::from_bytes::<LedgerVersion>(&[1]).unwrap(), LedgerVersion::Ledger8);
 		assert_eq!(postcard::from_bytes::<LedgerVersion>(&[2]).unwrap(), LedgerVersion::Ledger9);
+		assert_eq!(postcard::from_bytes::<LedgerVersion>(&[3]).unwrap(), LedgerVersion::Ledger10);
 	}
 
 	/// Discriminant 0 is burnt on the retired Ledger7. A cache written before its
@@ -306,7 +311,7 @@ mod tests {
 
 	#[test]
 	fn postcard_rejects_unknown_discriminant() {
-		assert!(postcard::from_bytes::<LedgerVersion>(&[3]).is_err());
+		assert!(postcard::from_bytes::<LedgerVersion>(&[4]).is_err());
 	}
 
 	/// Human-readable formats keep the variant names the derive used, so existing
@@ -315,11 +320,24 @@ mod tests {
 	fn json_uses_variant_names() {
 		assert_eq!(serde_json::to_string(&LedgerVersion::Ledger8).unwrap(), "\"Ledger8\"");
 		assert_eq!(serde_json::to_string(&LedgerVersion::Ledger9).unwrap(), "\"Ledger9\"");
+		assert_eq!(serde_json::to_string(&LedgerVersion::Ledger10).unwrap(), "\"Ledger10\"");
 
 		assert_eq!(
 			serde_json::from_str::<LedgerVersion>("\"Ledger8\"").unwrap(),
 			LedgerVersion::Ledger8
 		);
 		assert!(serde_json::from_str::<LedgerVersion>("\"Ledger7\"").is_err());
+	}
+
+	#[test]
+	#[allow(clippy::zero_prefixed_literal)]
+	fn spec_version_boundaries() {
+		use LedgerVersion::*;
+		assert_eq!(LedgerVersion::from_spec_version(000_021_999), None);
+		assert_eq!(LedgerVersion::from_spec_version(000_022_000), Some(Ledger8));
+		assert_eq!(LedgerVersion::from_spec_version(001_999_999), Some(Ledger8));
+		assert_eq!(LedgerVersion::from_spec_version(002_000_000), Some(Ledger9));
+		assert_eq!(LedgerVersion::from_spec_version(002_999_999), Some(Ledger9));
+		assert_eq!(LedgerVersion::from_spec_version(003_000_000), Some(Ledger10));
 	}
 }

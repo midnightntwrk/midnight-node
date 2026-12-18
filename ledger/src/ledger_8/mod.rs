@@ -209,6 +209,23 @@ lazy_static! {
 			.build();
 }
 
+/// Empties the transaction validation caches, and drops what they held.
+///
+/// A cached `VerifiedTransaction` holds the ledger storage arena, so the ledger database cannot
+/// close while it is cached.
+#[cfg(feature = "std")]
+pub fn clear_tx_validation_caches() {
+	use moka::sync::ConcurrentCacheExt;
+	for (key, _) in STRICT_TX_VALIDATION_CACHE.iter() {
+		STRICT_TX_VALIDATION_CACHE.invalidate(&key);
+	}
+	for (key, _) in SOFT_TX_VALIDATION_CACHE.iter() {
+		SOFT_TX_VALIDATION_CACHE.invalidate(&key);
+	}
+	STRICT_TX_VALIDATION_CACHE.sync();
+	SOFT_TX_VALIDATION_CACHE.sync();
+}
+
 #[cfg(feature = "std")]
 pub struct Bridge<S: SignatureKind<D>, D: DB> {
 	_phantom: core::marker::PhantomData<(S, D)>,
@@ -1206,8 +1223,7 @@ where
 		block_context: &BlockContext,
 		max_weight: u64,
 	) -> Result<GasCost, LedgerApiError> {
-		// Caller-controlled bytes, via `state_call` and the mempool's filtering pool: bound them
-		// before either arm deserializes.
+		// Caller-controlled bytes, via `state_call`: bound them before either arm deserializes.
 		let ledger = Self::get_ledger(&api::new(), state_key)?;
 		ensure_within_tx_byte_limit(ledger.state.parameters.limits.transaction_byte_limit, tx)?;
 
@@ -1262,10 +1278,11 @@ where
 		let key: TypedArenaKey<Ledger<D>, D::Hasher> = api.tagged_deserialize(state_key)?;
 		let arena = &default_storage().arena;
 		// `get_lazy` reads nothing, so an absent root would only surface as a host panic on
-		// first deref. Read the root node here instead: one level, children stay unread, and
-		// the backend caches it for that deref. A missing descendant can still panic later.
-		if let ArenaKey::Ref(root) = &key.key
-			&& arena.with_backend(|backend| backend.get(root).is_none())
+		// first deref. Read the stored nodes the key points to instead: the root, or the children
+		// of a root small enough to be inlined in the key. Deeper nodes stay unread.
+		if let Some(root) = ArenaKey::refs(&key.key)
+			.into_iter()
+			.find(|r| arena.with_backend(|b| b.get(r).is_none()))
 		{
 			log::error!(target: LOG_TARGET, "Ledger state root {root:?} not in storage");
 			return Err(LedgerApiError::NoLedgerState);
@@ -1410,7 +1427,12 @@ where
 		};
 
 		// Cache in strict cache (soft cache is managed by do_validate_transaction)
-		STRICT_TX_VALIDATION_CACHE.insert(strict_key, Arc::new(verified_tx.clone()));
+		let closed = crate::TX_VALIDATION_CACHES_CLOSED
+			.read()
+			.unwrap_or_else(std::sync::PoisonError::into_inner);
+		if !*closed {
+			STRICT_TX_VALIDATION_CACHE.insert(strict_key, Arc::new(verified_tx.clone()));
+		}
 
 		Ok(verified_tx)
 	}

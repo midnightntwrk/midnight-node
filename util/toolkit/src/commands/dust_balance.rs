@@ -154,10 +154,19 @@ pub async fn execute_many(
 				.collect::<Result<Vec<_>, _>>()
 		},
 		|ctx| {
+			seeds
+				.iter()
+				.map(|seed| {
+					let seed_v9 = crate::tx_generator::builder::builders::ledger_9::type_convert::convert_wallet_seed(seed.clone());
+					crate::commands::fork::ledger_9::dust_balance::dust_balance(&ctx, seed_v9)
+				})
+				.collect::<Result<Vec<_>, _>>()
+		},
+		|ctx| {
 		    seeds
 				.iter()
 				.map(|seed| {
-				    crate::commands::fork::ledger_9::dust_balance::dust_balance(&ctx, seed.clone())
+				    crate::commands::fork::ledger_10::dust_balance::dust_balance(&ctx, seed.clone())
 				})
 				.collect::<Result<Vec<_>, _>>()
 		}
@@ -465,7 +474,7 @@ mod tests {
 		// would be the real-head block's historic tblock instead of
 		// wall-clock-now.
 		match fork_ctx_2 {
-			ForkAwareLedgerContext::Ledger9(ctx) => {
+			ForkAwareLedgerContext::Ledger10(ctx) => {
 				let ctx_tblock = ctx.latest_block_context().tblock.to_secs();
 				assert!(
 					ctx_tblock >= test_start_secs,
@@ -474,8 +483,8 @@ mod tests {
 					 got {ctx_tblock}",
 				);
 			},
-			ForkAwareLedgerContext::Ledger8(_) => {
-				panic!("post-fork context should be on Ledger9 after replay")
+			ForkAwareLedgerContext::Ledger8(_) | ForkAwareLedgerContext::Ledger9(_) => {
+				panic!("post-fork context should be on Ledger10 after replay")
 			},
 		}
 

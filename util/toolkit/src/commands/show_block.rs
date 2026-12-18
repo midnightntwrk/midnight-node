@@ -118,7 +118,7 @@ impl Display for ShowBlockJson {
 			self.timestamp_secs, self.timestamp_secs, self.timestamp_utc
 		)?;
 		writeln!(f, "  Parent Block Timestamp:       {}", self.last_block_time_secs,)?;
-		writeln!(f, "  State Root:      0x{}", hex::encode(&self.state_root))?;
+		writeln!(f, "  State Key:       0x{}", hex::encode(&self.state_root))?;
 		writeln!(f, "  Transactions:    {}", self.transactions.len())?;
 
 		for tx in &self.transactions {
@@ -154,6 +154,11 @@ pub fn deserialize_transactions(
 		.iter()
 		.enumerate()
 		.map(|(i, raw)| match block.ledger_version {
+			LedgerVersion::Ledger10 => {
+				use crate::commands::fork::ledger_10::show_transaction::ShowTransaction;
+				let ShowTransaction { tx_type, size_bytes, hash, debug_str } = raw.try_into()?;
+				Ok(ShowBlockTransaction { index: i, tx_type, size_bytes, hash, debug_str })
+			},
 			LedgerVersion::Ledger9 => {
 				use crate::commands::fork::ledger_9::show_transaction::ShowTransaction;
 				let ShowTransaction { tx_type, size_bytes, hash, debug_str } = raw.try_into()?;

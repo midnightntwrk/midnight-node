@@ -1014,7 +1014,8 @@ mod failed_mbm_recovery {
 				});
 			let len = proposal.encoded_size() as u32;
 			let weight = proposal.get_dispatch_info().call_weight;
-			let hash = <Runtime as frame_system::Config>::Hashing::hash_of(&proposal);
+			// Both collectives hash `(proposal, threshold)` the same way.
+			let hash = crate::Council::proposal_hash(&proposal, 2);
 
 			dispatch_signed(
 				RuntimeCall::Council(pallet_collective::Call::propose {
@@ -1278,4 +1279,18 @@ mod tx_pause_inherents {
 			assert!(!Filter::contains(&send_tx));
 		});
 	}
+}
+
+/// Nodes hold the cNIGHT observation frontier only on runtimes reporting this API
+/// version, so the runtime must report it.
+#[test]
+fn runtime_reports_the_frontier_holding_cnight_observation_api() {
+	use midnight_primitives_cnight_observation::{
+		CNightObservationApi, FRONTIER_HOLDS_API_VERSION,
+	};
+	use sp_api::RuntimeApiInfo;
+	assert_eq!(
+		crate::VERSION.api_version(&<dyn CNightObservationApi<crate::Block>>::ID),
+		Some(FRONTIER_HOLDS_API_VERSION)
+	);
 }
