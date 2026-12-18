@@ -174,6 +174,46 @@ impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
 	fn settled(epoch: McEpochNumber) {
 		crate::Snapshot::prune_through(epoch)
 	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_pool(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		terms: &SplitTerms,
+		rows: Vec<(StakeCredential, u64)>,
+		locks: Vec<SnapshotLock>,
+		addresses: Vec<(StakeCredential, [u8; 32])>,
+	) {
+		crate::Snapshot::set_up_benchmark_pool(
+			snapshot,
+			pool,
+			midnight_primitives_snapshot::CandidateTerms {
+				reward_address: terms.reward_address,
+				fixed_cost: terms.fixed_cost,
+			},
+			terms.margin,
+			terms.owners.clone(),
+			rows,
+			locks,
+			addresses,
+			midnight_primitives_snapshot::StakeWeights {
+				ada: (1, 1),
+				cnight: (1, 1),
+				ada_reward: terms.ada_reward_weight,
+				cnight_reward: terms.cnight_reward_weight,
+			},
+		);
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_escrow(
+		snapshot: McEpochNumber,
+		credential: StakeCredential,
+		amount: u128,
+		address: [u8; 32],
+	) {
+		crate::Snapshot::set_up_benchmark_escrow(snapshot, credential, amount, address);
+	}
 }
 
 /// The Reserve releases the bridge left unmirrored: a halt is not resumed while one waits.
@@ -195,6 +235,13 @@ impl pallet_rewards::SettlementGate for BridgeSettlementGate {
 
 	fn note_settled(amount: u128) -> bool {
 		crate::C2MBridge::note_settled(amount).is_ok()
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_release(amount: u128) {
+		pallet_c2m_bridge::CumulativeReleased::<Runtime>::mutate(|released| {
+			*released = released.saturating_add(amount)
+		});
 	}
 }
 

@@ -207,6 +207,55 @@ impl RewardsSnapshot for MockSnapshot {
 		Some((address, amount))
 	}
 
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_pool(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		terms: &SplitTerms,
+		rows: Vec<(StakeCredential, u64)>,
+		locks: Vec<SnapshotLock>,
+		addresses: Vec<(StakeCredential, [u8; 32])>,
+	) {
+		let reward_stake = rows
+			.iter()
+			.map(|(_, lovelace)| crate::ada_stake(*lovelace, terms.ada_reward_weight))
+			.chain(locks.iter().map(|l| crate::lock_stake(l.cnight, terms.cnight_reward_weight)))
+			.sum();
+		with_state(|s| {
+			// Thread-local, so earlier benchmark runs' state is still here.
+			*s = State::default();
+			s.selection = Some(snapshot.0);
+			s.pools.insert(
+				pool,
+				MockPool {
+					terms: SplitTerms { reward_stake, ..terms.clone() },
+					rows: rows.chunks(2_000).map(|c| c.to_vec()).collect(),
+					locks,
+				},
+			);
+			for (credential, address) in addresses {
+				s.delegator_addresses.insert((pool, credential), address);
+				s.owner_addresses.insert(credential, address);
+			}
+		});
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_escrow(
+		snapshot: McEpochNumber,
+		credential: StakeCredential,
+		amount: u128,
+		address: [u8; 32],
+	) {
+		let mut held = escrow();
+		held.insert(credential, amount);
+		put_escrow(&held);
+		with_state(|s| {
+			s.selection = Some(snapshot.0);
+			s.owner_addresses.insert(credential, address);
+		});
+	}
+
 	fn complete(_snapshot: McEpochNumber) -> bool {
 		with_state(|s| !s.snapshot_incomplete)
 	}
@@ -228,6 +277,11 @@ impl SettlementGate for MockGate {
 		}
 		unhashed::put(SETTLED, &(settled() + amount));
 		true
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_release(amount: u128) {
+		release(amount);
 	}
 }
 

@@ -116,6 +116,8 @@ pub use halt::{HaltReason, HaltRecord, OutstandingFaults, SettlementHalt};
 pub use parameters::{InvalidParameters, RewardParametersV1};
 pub use runtime_api::*;
 
+#[cfg(feature = "runtime-benchmarks")]
+mod benchmarking;
 #[cfg(test)]
 mod mock;
 #[cfg(test)]
@@ -182,6 +184,28 @@ pub trait RewardsSnapshot {
 	fn complete(snapshot: McEpochNumber) -> bool;
 	/// Every Cardano epoch up to `epoch` is settled, so nothing reads their snapshots any more.
 	fn settled(epoch: McEpochNumber);
+
+	/// Stores `pool` as a registered candidate of a ready, complete `snapshot`: `terms`
+	/// except `reward_stake`, which follows from the rest, `rows` as its stake rows, `locks`
+	/// as its counting locks, and each of `addresses` as where a delegator's share goes.
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_pool(
+		snapshot: McEpochNumber,
+		pool: MainchainKeyHash,
+		terms: &SplitTerms,
+		rows: Vec<(StakeCredential, u64)>,
+		locks: Vec<SnapshotLock>,
+		addresses: Vec<(StakeCredential, [u8; 32])>,
+	);
+
+	/// Holds `amount` in escrow under `credential`, released with `snapshot` to `address`.
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_escrow(
+		snapshot: McEpochNumber,
+		credential: StakeCredential,
+		amount: u128,
+		address: [u8; 32],
+	);
 }
 
 /// A block's author, as the committee producing it records it.
@@ -208,6 +232,10 @@ pub trait SettlementGate {
 	/// Records `amount` paid out of `block_reward_pool`; `false` when it exceeds
 	/// [`Self::unassigned_released`], which changes nothing.
 	fn note_settled(amount: u128) -> bool;
+
+	/// Makes `amount` more NIGHT released.
+	#[cfg(feature = "runtime-benchmarks")]
+	fn set_up_benchmark_release(amount: u128);
 }
 
 /// The ledger refused a reward operation.
@@ -1063,22 +1091,7 @@ pub mod pallet {
 				};
 				match T::Ledger::apply_reward_chunk(&chunk) {
 					Ok(()) => {
-						ChunkCount::<T>::insert(chunk.epoch, chunk.index + 1);
-						for (address, amount) in &chunk.credits {
-							CreditedRewards::<T>::mutate(address, |credited| {
-								*credited = credited.saturating_add(*amount)
-							});
-						}
-						TreasuryPaid::<T>::mutate(|paid| {
-							*paid = paid.saturating_add(chunk.treasury)
-						});
-						Self::deposit_event(Event::<T>::ChunkApplied {
-							epoch: chunk.epoch,
-							chunk_index: chunk.index,
-							credits: chunk.credits.len() as u32,
-							credited: chunk.credits.iter().map(|(_, a)| a).sum(),
-							treasury: chunk.treasury,
-						});
+						Self::note_chunk_applied(&chunk);
 						TransactionOutcome::Commit(Ok(()))
 					},
 					Err(LedgerRejected) => {
@@ -1096,9 +1109,27 @@ pub mod pallet {
 			steps
 		}
 
+		/// Records a chunk the ledger applied.
+		pub(crate) fn note_chunk_applied(chunk: &RewardChunk) {
+			ChunkCount::<T>::insert(chunk.epoch, chunk.index + 1);
+			for (address, amount) in &chunk.credits {
+				CreditedRewards::<T>::mutate(address, |credited| {
+					*credited = credited.saturating_add(*amount)
+				});
+			}
+			TreasuryPaid::<T>::mutate(|paid| *paid = paid.saturating_add(chunk.treasury));
+			Self::deposit_event(Event::<T>::ChunkApplied {
+				epoch: chunk.epoch,
+				chunk_index: chunk.index,
+				credits: chunk.credits.len() as u32,
+				credited: chunk.credits.iter().map(|(_, a)| a).sum(),
+				treasury: chunk.treasury,
+			});
+		}
+
 		/// Settles up to the block's budget, within one epoch; returns the steps taken and the
 		/// chunk the ledger must apply, if an epoch was being settled.
-		fn settle_pass() -> (u32, Option<RewardChunk>) {
+		pub(crate) fn settle_pass() -> (u32, Option<RewardChunk>) {
 			if Halt::<T>::exists() {
 				return (0, None);
 			}
