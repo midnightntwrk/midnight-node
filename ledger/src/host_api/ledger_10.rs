@@ -361,6 +361,9 @@ pub trait Ledger10Bridge {
 	 *
 	 * Runs the guaranteed-segment UTXO integrity check. A pre_dispatch rejection decides
 	 * block validity, so this is consensus state like `apply_transaction`.
+	 *
+	 * Also rejects a guaranteed input spending a NIGHT output that another intent of the
+	 * same tx creates and registers for DUST.
 	 */
 	fn validate_guaranteed_execution(
 		&mut self,
