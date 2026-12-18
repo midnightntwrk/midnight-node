@@ -925,8 +925,9 @@ where
 		Self::decode_transaction_inner(transaction_bytes, max_items)
 	}
 
-	/// `max_items` caps operations and identifiers independently — it bounds output
-	/// materialization and response size, not the (already byte-limited) parse.
+	/// `max_items` caps operations and identifiers independently. The byte limit does
+	/// not bound the action count: identical actions share storage nodes, so a few KB
+	/// can hold millions. The count is checked before `calls_and_deploys` copies them.
 	fn decode_transaction_inner(
 		transaction_bytes: &[u8],
 		max_items: u32,
@@ -938,6 +939,9 @@ where
 		};
 		let api = api::new();
 		let tx = api.tagged_deserialize_input::<Transaction<S, D>>(transaction_bytes)?;
+		if tx.action_count() > max_items as usize {
+			return Err(too_many_items());
+		}
 		let hash = tx.hash();
 		let operations = tx.calls_and_deploys(None).try_fold(Vec::new(), |mut acc, cd| {
 			if acc.len() >= max_items as usize {
@@ -1891,7 +1895,10 @@ mod tests {
 	};
 	use coin_structure_local::coin::{NIGHT, ShieldedTokenType, UnshieldedTokenType};
 	use helpers_local::{Rng, SeedableRng, StdRng};
-	use ledger_storage_local::{DefaultDB, storage::HashMap as StorageHashMap};
+	use ledger_storage_local::{
+		DefaultDB,
+		storage::{Array as StorageArray, HashMap as StorageHashMap},
+	};
 	use mn_ledger_local::structure::{
 		INITIAL_PARAMETERS, Intent, MAX_SUPPLY, SigningKey, StandardTransaction, UnshieldedOffer,
 		UtxoOutput, UtxoSpend,
@@ -2077,6 +2084,60 @@ mod tests {
 			transaction_too_large()
 		);
 		assert!(TestBridge::decode_transaction_inner(&tx, DEFAULT_MAX_DECODED_ITEMS).is_ok());
+	}
+
+	/// `DEPLOY_TX` with its one contract action repeated `count` times in its intent.
+	fn deploy_tx_with_repeated_action(count: usize) -> Vec<u8> {
+		let api = api::new();
+		let (base, _) = midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(
+			midnight_node_res::undeployed::transactions::DEPLOY_TX,
+		);
+		let base = api
+			.tagged_deserialize::<Transaction<TransactionSignature, DefaultDB>>(&base)
+			.expect("DEPLOY_TX deserializes");
+		let LedgerTransaction::Standard(mut tx) = base.0 else {
+			panic!("DEPLOY_TX is a standard transaction");
+		};
+		let (segment, mut intent) = tx.intents.clone().into_iter().next().expect("one intent");
+		let action = intent.actions.get(0).expect("one action").clone();
+		intent.actions = core::iter::repeat_n(action, count).collect::<StorageArray<_, _>>();
+		tx.intents = tx.intents.clone().insert(segment, intent);
+		api.tagged_serialize(&LedgerTransaction::Standard(tx))
+			.expect("the transaction serializes")
+	}
+
+	/// Identical actions share storage nodes, so the payload grows by a few bytes per
+	/// fourfold increase in actions. The cap has to hold however many there are.
+	#[test]
+	fn repeated_actions_are_capped() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+
+		let sixteen = deploy_tx_with_repeated_action(16);
+		let decoded = TestBridge::decode_transaction_inner(&sixteen, 16).expect("at the cap");
+		assert_eq!(decoded.operations.len(), 16);
+		assert_eq!(
+			TestBridge::decode_transaction_inner(&sixteen, 15).unwrap_err(),
+			transaction_too_large()
+		);
+
+		let many = deploy_tx_with_repeated_action(1 << 14);
+		assert!(many.len() < 10_000, "{} actions fit in {} bytes", 1 << 14, many.len());
+		// Uncapped, copying every action before refusing took ~2 s in a debug build;
+		// capped, ~5 ms.
+		let start = std::time::Instant::now();
+		assert_eq!(
+			TestBridge::decode_transaction_inner(&many, DEFAULT_MAX_DECODED_ITEMS).unwrap_err(),
+			transaction_too_large()
+		);
+		let elapsed = start.elapsed();
+		assert!(
+			elapsed.as_millis() < 250,
+			"refused only after {elapsed:?}: the actions were copied"
+		);
 	}
 
 	/// `DEPLOY_TX` with its intent repeated under `extra` more segment ids.
