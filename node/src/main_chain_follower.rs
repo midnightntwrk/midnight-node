@@ -307,10 +307,11 @@ pub async fn create_cached_data_sources(
 				log::warn!("Failed to connect to database for sidechain data source: {e}");
 				e
 			})?;
-	let sidechain_block_data_source = Arc::new(BlockDataSourceImpl::from_config(
+	let sidechain_block_data_source = Arc::new(BlockDataSourceImpl::from_config_with_metrics(
 		sidechain_pool,
 		db_sync_block_data_source_config.clone(),
 		&mc,
+		mc_metrics_opt.clone(),
 	));
 	log_db_sync_startup_probe(sidechain_block_data_source.as_ref()).await;
 	let sidechain_rpc = SidechainRpcDataSourceImpl::new(
@@ -324,10 +325,11 @@ pub async fn create_cached_data_sources(
 			log::warn!("Failed to connect to database for mc_hash data source: {e}");
 			e
 		})?;
-	let mc_hash_block_data_source = BlockDataSourceImpl::from_config(
+	let mc_hash_block_data_source = BlockDataSourceImpl::from_config_with_metrics(
 		mc_hash_pool,
 		db_sync_block_data_source_config.clone(),
 		&mc,
+		mc_metrics_opt.clone(),
 	);
 	let mc_hash =
 		McHashDataSourceImpl::new(Arc::new(mc_hash_block_data_source), mc_metrics_opt.clone());
