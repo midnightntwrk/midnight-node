@@ -1517,6 +1517,82 @@ pub mod pallet {
 		}
 	}
 
+	#[cfg(feature = "runtime-benchmarks")]
+	impl<T: Config> Pallet<T> {
+		/// Stores `pool` as a registered candidate of `snapshot`, which is then ready and
+		/// complete: its header with `terms`, `margin` and `owners`, `rows` as its stake rows,
+		/// `locks` as its counting locks, each of `addresses` as the one address a credential's
+		/// address locks name for the pool and across pools, and `weights`.
+		#[allow(clippy::too_many_arguments)]
+		pub fn set_up_benchmark_pool(
+			snapshot: McEpochNumber,
+			pool: MainchainKeyHash,
+			terms: CandidateTerms,
+			margin: (u64, u64),
+			owners: Vec<[u8; 28]>,
+			rows: Vec<(StakeCredential, u64)>,
+			locks: Vec<SnapshotLock>,
+			addresses: Vec<(StakeCredential, [u8; 32])>,
+			weights: StakeWeights,
+		) {
+			SnapshotStakeWeights::<T>::insert(snapshot, weights);
+			PoolStakes::<T>::insert(
+				snapshot,
+				pool,
+				PoolStake {
+					ada: rows.iter().map(|(_, lovelace)| *lovelace).sum(),
+					delegator_count: rows.len() as u32,
+					status: PoolStatus::Registered,
+					margin,
+					owners: BoundedVec::truncate_from(owners),
+					terms,
+				},
+			);
+			let ada_reward: u128 =
+				rows.iter().map(|(_, lovelace)| weights.ada_reward_term(*lovelace)).sum();
+			let lock_reward: u128 =
+				locks.iter().map(|lock| weights.cnight_reward_term(lock.cnight)).sum();
+			PoolAdaRewardStake::<T>::insert(snapshot, pool, ada_reward);
+			PoolLockRewardStake::<T>::insert(snapshot, pool, lock_reward);
+			let chunk_len = T::MaxStakeRowsPerBlock::get().max(1) as usize;
+			let mut chunks = 0;
+			for (index, chunk) in rows.chunks(chunk_len).enumerate() {
+				StakeRows::<T>::insert(
+					(snapshot, pool, index as u32),
+					StakeRowsChunk::<T>::truncate_from(chunk.to_vec()),
+				);
+				chunks += 1;
+			}
+			StakeRowsChunks::<T>::insert(snapshot, pool, chunks);
+			for lock in locks {
+				SnapshotLocks::<T>::insert((snapshot, pool, lock.utxo), lock);
+			}
+			for (credential, address) in addresses {
+				DelegatorAddresses::<T>::insert(
+					(snapshot, pool, credential),
+					LockAddresses::Single(address),
+				);
+				OwnerAddresses::<T>::insert(snapshot, credential, LockAddresses::Single(address));
+			}
+			PoolStakeCount::<T>::insert(snapshot, 1);
+			StakeRowsComplete::<T>::insert(snapshot, true);
+			LocksComplete::<T>::insert(snapshot, true);
+			ReadySnapshots::<T>::put((snapshot, snapshot));
+		}
+
+		/// Holds `amount` in escrow under `credential`, released with `snapshot` to `address`.
+		pub fn set_up_benchmark_escrow(
+			snapshot: McEpochNumber,
+			credential: StakeCredential,
+			amount: u128,
+			address: [u8; 32],
+		) {
+			Escrow::<T>::insert(credential, amount);
+			OwnerAddresses::<T>::insert(snapshot, credential, LockAddresses::Single(address));
+			LocksComplete::<T>::insert(snapshot, true);
+		}
+	}
+
 	/// How many pools a Phase 2 page touches: its rows come grouped by pool.
 	pub(crate) fn pools_on_page(rows: &[StakeRow]) -> u32 {
 		let changes = rows.windows(2).filter(|w| w[0].pool_id != w[1].pool_id).count() as u32;

@@ -1544,7 +1544,7 @@ mod benches {
 	#[cfg(not(feature = "decentralization"))]
 	runtime_benchmarks!();
 	#[cfg(feature = "decentralization")]
-	runtime_benchmarks!([pallet_snapshot, Snapshot]);
+	runtime_benchmarks!([pallet_snapshot, Snapshot] [pallet_rewards, Rewards]);
 }
 
 impl_runtime_apis! {
