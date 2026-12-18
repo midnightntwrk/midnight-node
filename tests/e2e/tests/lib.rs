@@ -507,9 +507,7 @@ pub(crate) async fn build_contract_deploy(
 /// has advanced (DUST regenerates every block) by submit/apply time — more
 /// likely under CI's slower, `--test-threads`-concurrent proving.
 pub(crate) fn is_transient_shared_wallet_error(msg: &str) -> bool {
-    msg.contains("custom error: 196")
-        || msg.contains("custom error: 195")
-        || msg.contains("custom error: 170")
+    msg.contains("error: 196)") || msg.contains("error: 195)") || msg.contains("error: 170)")
 }
 
 /// Build a fresh deploy funded by the dev wallet, submit it, wait for inclusion,
