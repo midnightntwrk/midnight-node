@@ -197,7 +197,7 @@ build-node-only:
         CACHE --sharing shared --id cargo-reg /usr/local/cargo/registry
         CACHE --id target-${CACHE_KEY}-${TARGETARCH} /target
     END
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata res runtime util tests relay partner-chains .
 
     COPY scripts/assert-no-fork-transition.sh ./scripts/
@@ -881,13 +881,6 @@ prep-no-copy:
       && echo "[net]" >> "$CARGO_HOME/config.toml" \
       && echo "git-fetch-with-cli = true" >> "$CARGO_HOME/config.toml"
 
-    # rustc 1.98.1 dropped `--allow-undefined` from the wasm32v1-none target spec's
-    # pre-link-args, which Substrate's `sp_io` host-function imports rely on. The repo's
-    # .cargo/config.toml sets this for local builds, but the build/check targets descend
-    # from here and never COPY .cargo in (adding it would also drag in `[profile.release]
-    # debug = 1`), so set it as an ENV for every derived target.
-    ENV WASM_BUILD_RUSTFLAGS="-C link-arg=--allow-undefined"
-
     # Wrapper that mints a throw-away ~/.netrc so cargo can fetch private git dependencies.
     # Every cargo step that resolves the dependency graph runs through it with
     # `--secret NODE_GIT_TOKEN`; a shared RUN would bake the token into a cached layer and
@@ -1092,7 +1085,7 @@ check-rust:
         CACHE --sharing shared --id cargo-reg /usr/local/cargo/registry
     END
     COPY --keep-ts --dir \
-        Cargo.lock Cargo.toml .config .sqlx deny.toml docs \
+        Cargo.lock Cargo.toml .cargo .config .sqlx deny.toml docs \
         ledger LICENSE node pallets primitives README.md res runtime \
     	metadata rustfmt.toml util tests relay partner-chains COMPACTC_VERSION .
 
@@ -1120,7 +1113,7 @@ check-feature-unification:
     COPY scripts/package.json scripts/package-lock.json scripts/
     RUN cd scripts && npm ci --no-audit --no-fund
     COPY --keep-ts --dir \
-        Cargo.lock Cargo.toml .config .sqlx deny.toml docs \
+        Cargo.lock Cargo.toml .cargo .config .sqlx deny.toml docs \
         ledger LICENSE node pallets primitives README.md res runtime \
     	metadata rustfmt.toml util tests relay partner-chains COMPACTC_VERSION .
     COPY scripts/feature-unification-scope.ts scripts/feature-unification-scope.ts
@@ -1399,6 +1392,10 @@ build-prepare:
     ARG EARTHLY_GIT_SHORT_HASH
     ENV SUBSTRATE_CLI_GIT_COMMIT_HASH=$EARTHLY_GIT_SHORT_HASH
     ENV CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG=true
+    # .cargo/config.toml is copied in, so CI builds with the same config as a local build.
+    # Its `[profile.release] debug = 1` is for local builds only: images ship without
+    # debuginfo. An env var outranks every config file.
+    ENV CARGO_PROFILE_RELEASE_DEBUG=0
     ENV CC=clang
     ENV CXX=clang++
 
@@ -1420,7 +1417,7 @@ build:
         # See top-of-file CACHE_KEY ARG for why /target is scoped per branch.
         CACHE --id target-${CACHE_KEY}-${TARGETARCH} /target
     END
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata res runtime util tests relay partner-chains COMPACTC_VERSION .
 
     ARG NATIVEARCH
@@ -1467,7 +1464,7 @@ build:
 
 build-benchmarks:
     FROM +build-prepare
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata relay res runtime util tests partner-chains .
 
     ARG NATIVEARCH
@@ -1492,7 +1489,7 @@ try-runtime-build:
         CACHE --sharing shared --id cargo-reg /usr/local/cargo/registry
         CACHE --id target-${CACHE_KEY}-${TARGETARCH} /target
     END
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata res runtime util tests relay partner-chains COMPACTC_VERSION .
     COPY scripts/assert-no-fork-transition.sh ./scripts/
 
@@ -1918,7 +1915,7 @@ testnet-sync-e2e:
 # local-env-e2e executes any tests that depend on a running local-env
 local-env-e2e:
     FROM +prep
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata res runtime util tests relay partner-chains local-environment scripts .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
