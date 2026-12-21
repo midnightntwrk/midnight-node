@@ -803,6 +803,17 @@ where
 		)?;
 		let tx = api.tagged_deserialize_input::<Transaction<S, D>>(tx_serialized)?;
 
+		// Off-chain only, so it holds before the runtime upgrade too. On-chain it is a
+		// `pre_dispatch` rule from `validate_guaranteed_execution` v3, which old runtimes never bind.
+		if !crate::ephemeral::is_onchain(externalities) && tx.has_registered_intra_tx_spend() {
+			log::warn!(
+				target: LOG_TARGET,
+				"🚫 Rejected transaction {} from mempool: unshielded UTXO integrity",
+				hex::encode(tx.hash())
+			);
+			return Err(LedgerApiError::HostApiError);
+		}
+
 		let wrapped_cache_key = Self::tx_validation_cache_key(runtime_version, tx_serialized);
 
 		// No `tblock` correction on the mempool path: `validate_unsigned` already skews the
@@ -851,11 +862,13 @@ where
 	/// Used by `pre_dispatch` to reject transactions whose application
 	/// would fail - this keeps the block free of failed transactions.
 	/// `check_utxos` adds [`Self::check_guaranteed_utxos`]; a `pre_dispatch` rejection
-	/// decides block validity, so like netting it is chosen by host-fn version.
+	/// decides block validity, so like netting it is chosen by host-fn version, as is
+	/// `reject_registered_intra_tx_spend` (`Transaction::has_registered_intra_tx_spend`).
 	///
 	/// This function checks the strict cache for a cached `VerifiedTransaction`
 	/// (populated by `validate_unsigned(strict=true)`) to avoid redundant ZK
 	/// proof verification via `well_formed()`.
+	#[allow(clippy::too_many_arguments)]
 	pub fn validate_guaranteed_execution(
 		mut externalities: &mut dyn Externalities,
 		state_key: &[u8],
@@ -864,6 +877,7 @@ where
 		runtime_version: u32,
 		skew_tblock: bool,
 		check_utxos: bool,
+		reject_registered_intra_tx_spend: bool,
 	) -> Result<(), LedgerApiError>
 	where
 		VerifiedTransaction<D>: Send + Sync + 'static,
@@ -875,6 +889,15 @@ where
 			tx_serialized,
 		)?;
 		let tx = api.tagged_deserialize_input::<Transaction<S, D>>(tx_serialized)?;
+
+		if reject_registered_intra_tx_spend && tx.has_registered_intra_tx_spend() {
+			log::warn!(
+				target: LOG_TARGET,
+				"🚫 Rejecting transaction {} at pre-dispatch: unshielded UTXO integrity",
+				hex::encode(tx.hash())
+			);
+			return Err(LedgerApiError::HostApiError);
+		}
 
 		let cache_key = Self::tx_validation_cache_key(runtime_version, tx_serialized);
 
@@ -925,8 +948,9 @@ where
 		Self::decode_transaction_inner(transaction_bytes, max_items)
 	}
 
-	/// `max_items` caps operations and identifiers independently — it bounds output
-	/// materialization and response size, not the (already byte-limited) parse.
+	/// `max_items` caps operations and identifiers independently. The byte limit does
+	/// not bound the action count: identical actions share storage nodes, so a few KB
+	/// can hold millions. The count is checked before `calls_and_deploys` copies them.
 	fn decode_transaction_inner(
 		transaction_bytes: &[u8],
 		max_items: u32,
@@ -938,6 +962,9 @@ where
 		};
 		let api = api::new();
 		let tx = api.tagged_deserialize_input::<Transaction<S, D>>(transaction_bytes)?;
+		if tx.action_count() > max_items as usize {
+			return Err(too_many_items());
+		}
 		let hash = tx.hash();
 		let operations = tx.calls_and_deploys(None).try_fold(Vec::new(), |mut acc, cd| {
 			if acc.len() >= max_items as usize {
@@ -1299,10 +1326,11 @@ where
 		let key: TypedArenaKey<Ledger<D>, D::Hasher> = api.tagged_deserialize(state_key)?;
 		let arena = &default_storage().arena;
 		// `get_lazy` reads nothing, so an absent root would only surface as a host panic on
-		// first deref. Read the root node here instead: one level, children stay unread, and
-		// the backend caches it for that deref. A missing descendant can still panic later.
-		if let ArenaKey::Ref(root) = &key.key
-			&& arena.with_backend(|backend| backend.get(root).is_none())
+		// first deref. Read the stored nodes the key points to instead: the root, or the children
+		// of a root small enough to be inlined in the key. Deeper nodes stay unread.
+		if let Some(root) = ArenaKey::refs(&key.key)
+			.into_iter()
+			.find(|r| arena.with_backend(|b| b.get(r).is_none()))
 		{
 			log::error!(target: LOG_TARGET, "Ledger state root {root:?} not in storage");
 			return Err(LedgerApiError::NoLedgerState);
@@ -1890,7 +1918,10 @@ mod tests {
 	};
 	use coin_structure_local::coin::{NIGHT, ShieldedTokenType, UnshieldedTokenType};
 	use helpers_local::{Rng, SeedableRng, StdRng};
-	use ledger_storage_local::{DefaultDB, storage::HashMap as StorageHashMap};
+	use ledger_storage_local::{
+		DefaultDB,
+		storage::{Array as StorageArray, HashMap as StorageHashMap},
+	};
 	use mn_ledger_local::structure::{
 		INITIAL_PARAMETERS, Intent, MAX_SUPPLY, SigningKey, StandardTransaction, UnshieldedOffer,
 		UtxoOutput, UtxoSpend,
@@ -2097,6 +2128,52 @@ mod tests {
 		}
 		api.tagged_serialize(&LedgerTransaction::Standard(tx))
 			.expect("the transaction serializes")
+	}
+
+	/// `DEPLOY_TX` with its one contract action repeated `count` times in its intent.
+	fn deploy_tx_with_repeated_action(count: usize) -> Vec<u8> {
+		let api = api::new();
+		let (base, _) = midnight_ledger_unsafe_helpers::ledger_9::extract_tx_with_context(
+			midnight_node_res::undeployed::transactions::DEPLOY_TX,
+		);
+		let base = api
+			.tagged_deserialize::<Transaction<TransactionSignature, DefaultDB>>(&base)
+			.expect("DEPLOY_TX deserializes");
+		let LedgerTransaction::Standard(mut tx) = base.0 else {
+			panic!("DEPLOY_TX is a standard transaction");
+		};
+		let (segment, mut intent) = tx.intents.clone().into_iter().next().expect("one intent");
+		let action = intent.actions.get(0).expect("one action").clone();
+		intent.actions = core::iter::repeat_n(action, count).collect::<StorageArray<_, _>>();
+		tx.intents = tx.intents.clone().insert(segment, intent);
+		api.tagged_serialize(&LedgerTransaction::Standard(tx))
+			.expect("the transaction serializes")
+	}
+
+	/// Identical actions share storage nodes, so the payload grows by a few bytes per
+	/// fourfold increase in actions. The cap has to hold however many there are.
+	#[test]
+	fn repeated_actions_are_capped() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+
+		let sixteen = deploy_tx_with_repeated_action(16);
+		let decoded = TestBridge::decode_transaction_inner(&sixteen, 16).expect("at the cap");
+		assert_eq!(decoded.operations.len(), 16);
+		assert_eq!(
+			TestBridge::decode_transaction_inner(&sixteen, 15).unwrap_err(),
+			transaction_too_large()
+		);
+
+		let many = deploy_tx_with_repeated_action(1 << 16);
+		assert!(many.len() < 10_000, "{} actions fit in {} bytes", 1 << 16, many.len());
+		assert_eq!(
+			TestBridge::decode_transaction_inner(&many, DEFAULT_MAX_DECODED_ITEMS).unwrap_err(),
+			transaction_too_large()
+		);
 	}
 
 	/// Assert consequences rather than the encoding, so a tighter encoding (say, varint
@@ -2463,6 +2540,7 @@ mod tests {
 			1,
 			false,
 			true,
+			true,
 		)
 		.unwrap_err();
 		assert!(is_too_large(&guaranteed), "validate_guaranteed_execution returned {guaranteed:?}");
@@ -2513,6 +2591,7 @@ mod tests {
 			BlockContext::default(),
 			1,
 			false,
+			true,
 			true,
 		)
 		.unwrap_err();
@@ -2604,7 +2683,16 @@ mod tests {
 			let (ext, rv) = (&mut ext, u32::from(new));
 			(
 				TestBridge::validate_transaction(ext, &key, &tx, bc(), rv, 1, false, new),
-				TestBridge::validate_guaranteed_execution(ext, &key, &tx, bc(), rv, false, new),
+				TestBridge::validate_guaranteed_execution(
+					ext,
+					&key,
+					&tx,
+					bc(),
+					rv,
+					false,
+					new,
+					new,
+				),
 				TestBridge::apply_transaction(ext, &key, &tx, bc(), true, new, rv, false),
 			)
 		};
@@ -2621,5 +2709,106 @@ mod tests {
 		validated.expect("old versions do not check at validation");
 		dispatched.expect("old versions do not check at pre_dispatch");
 		assert_eq!(applied.err(), Some(LedgerApiError::HostApiError), "old verdict replays");
+	}
+
+	/// The same chained spend with a DUST registration in intent 1 is kept out of the mempool
+	/// and rejected by `pre_dispatch` from `validate_guaranteed_execution` v3; v2 and apply
+	/// are unchanged.
+	#[test]
+	fn mempool_and_pre_dispatch_v3_exclude_a_registered_intra_tx_spend() {
+		if CRATE_NAME != crate::latest::CRATE_NAME {
+			println!("This test should only be run with ledger latest");
+			return;
+		}
+		use mn_ledger_local::dust::{DustActions, DustPublicKey, DustRegistration, DustSecretKey};
+		type TestBridge = Bridge<TransactionSignature, DefaultDB>;
+		type TestIntent = Intent<TransactionSignature, ProofMarker, PedersenRandomness, DefaultDB>;
+		const NETWORK: &str = "undeployed";
+		const VALUE: u128 = 1_000_000;
+
+		let mut params = INITIAL_PARAMETERS;
+		params.fee_prices.overall_price = FixedPoint::ZERO;
+		let state = LedgerState::with_genesis_settings(NETWORK, params, 0, MAX_SUPPLY, 0).unwrap();
+
+		let mut rng = StdRng::seed_from_u64(0x4e35_3201);
+		let sk = SigningKey::Schnorr(schnorr::SigningKey::sample(&mut rng));
+		let vk = sk.verifying_key();
+		let dust_pk = DustPublicKey::from(DustSecretKey::sample(&mut rng));
+		let (r1, r2) = (rng.r#gen(), rng.r#gen());
+		let offer = |inputs: Vec<UtxoSpend>, outputs: Vec<UtxoOutput>| {
+			let (inputs, outputs, signatures) = (inputs.into(), outputs.into(), vec![].into());
+			Some(Sp::new(UnshieldedOffer { inputs, outputs, signatures }))
+		};
+		let intent = |binding_commitment, guaranteed_unshielded_offer| TestIntent {
+			guaranteed_unshielded_offer,
+			fallible_unshielded_offer: None,
+			actions: vec![].into(),
+			dust_actions: None,
+			ttl: Timestamp::from_secs(0),
+			binding_commitment,
+		};
+
+		let output = UtxoOutput { owner: vk.clone().into(), type_: NIGHT, value: VALUE };
+		let mut create = intent(r1, offer(vec![], vec![output]));
+		create.dust_actions = Some(Sp::new(DustActions {
+			spends: vec![].into(),
+			registrations: vec![DustRegistration {
+				allow_fee_payment: 0,
+				dust_address: Some(Sp::new(dust_pk)),
+				night_key: vk.clone(),
+				signature: None,
+			}]
+			.into(),
+			ctime: Timestamp::from_secs(0),
+		}));
+		let create = create.sign(&mut rng, 1, &[], &[], std::slice::from_ref(&sk)).unwrap();
+		let y = UtxoSpend {
+			intent_hash: create.erase_proofs().erase_signatures().intent_hash(0),
+			output_no: 0,
+			owner: vk,
+			type_: NIGHT,
+			value: VALUE,
+		};
+		let spend = intent(r2, offer(vec![y], vec![])).sign(&mut rng, 2, &[sk], &[], &[]).unwrap();
+		let tx = LedgerTransaction::Standard(StandardTransaction {
+			network_id: NETWORK.into(),
+			intents: [(1, create), (2, spend)].into_iter().collect(),
+			guaranteed_coins: None,
+			fallible_coins: StorageHashMap::new(),
+			binding_randomness: r1 + r2,
+		})
+		.seal(rng.split());
+
+		let api = api::new();
+		let tx = api.tagged_serialize(&tx).unwrap();
+		let parsed = api.tagged_deserialize::<Transaction<TransactionSignature, DefaultDB>>(&tx);
+		assert!(parsed.unwrap().has_registered_intra_tx_spend());
+		let mut ledger = default_storage::<DefaultDB>().arena.alloc(Ledger::new(state));
+		ledger.persist();
+		let key = api.tagged_serialize(&ledger.as_typed_key()).unwrap();
+		let mut test_ext = sp_io::TestExternalities::default();
+		let mut ext = test_ext.ext();
+		let bc = BlockContext::default;
+
+		let validated =
+			TestBridge::validate_transaction(&mut ext, &key, &tx, bc(), 1, 1, false, true);
+		assert_eq!(validated.err(), Some(LedgerApiError::HostApiError), "mempool excludes it");
+		let dispatched = TestBridge::validate_guaranteed_execution(
+			&mut ext,
+			&key,
+			&tx,
+			bc(),
+			1,
+			false,
+			true,
+			true,
+		);
+		assert_eq!(dispatched.err(), Some(LedgerApiError::HostApiError), "v3 pre_dispatch rejects");
+		TestBridge::validate_guaranteed_execution(&mut ext, &key, &tx, bc(), 1, false, true, false)
+			.expect("v2 pre_dispatch keeps admitting it on replay");
+		let applied =
+			TestBridge::apply_transaction(&mut ext, &key, &tx, bc(), true, true, 1, false)
+				.expect("apply is unchanged");
+		assert!(applied.all_applied);
 	}
 }

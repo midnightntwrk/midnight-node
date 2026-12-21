@@ -20,6 +20,9 @@ sp-runtime = { workspace = true, optional = true }
 thiserror = { workspace = true }
 sidechain-domain = { workspace = true }
 
+[dev-dependencies]
+tokio = { workspace = true }
+
 [lints]
 workspace = true
 
@@ -39,6 +42,3 @@ std = [
     "log/std",
     "sidechain-domain/std",
 ]
-
-[lib]
-test = false

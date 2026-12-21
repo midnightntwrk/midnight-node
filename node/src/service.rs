@@ -42,7 +42,7 @@ use sc_client_api::{Backend, BlockImportOperation, ExecutorProvider};
 use sc_consensus_aura::{SlotProportion, StartAuraParams};
 use sc_consensus_grandpa::SharedVoterState;
 use sc_consensus_slots::BackoffAuthoringOnFinalizedHeadLagging;
-use sc_executor::RuntimeVersionOf;
+use sc_executor::{RuntimeVersionOf, sp_wasm_interface::ExtendedHostFunctions};
 use sc_service::DatabaseSource;
 use sc_service::{
 	BuildGenesisBlock, Configuration, TaskManager, WarpSyncConfig, error::Error as ServiceError,
@@ -210,28 +210,34 @@ pub fn construct_genesis_block<Block: BlockT>(
 
 /// Only enable the benchmarking host functions when we actually want to benchmark.
 #[cfg(feature = "runtime-benchmarks")]
-pub type HostFunctions = (
-	sp_io::SubstrateHostFunctions,
-	frame_benchmarking::benchmarking::HostFunctions,
-	midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
-	midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
-	midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
-);
+pub type HostFunctions = ExtendedHostFunctions<
+	(
+		sp_io::SubstrateHostFunctions,
+		frame_benchmarking::benchmarking::HostFunctions,
+		midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
+		midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
+		midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
+	),
+	crate::runtime_logging::logging::HostFunctions,
+>;
 /// Otherwise we only use the default Substrate host functions.
 #[cfg(not(feature = "runtime-benchmarks"))]
-pub type HostFunctions = (
-	sp_io::SubstrateHostFunctions,
-	midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
-	midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
-	midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
-);
+pub type HostFunctions = ExtendedHostFunctions<
+	(
+		sp_io::SubstrateHostFunctions,
+		midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
+		midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
+		midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
+	),
+	crate::runtime_logging::logging::HostFunctions,
+>;
 
 /// A specialized `WasmExecutor` intended to use across the substrate node. It provides all the
 /// required `HostFunctions`, and marks block authoring and import for the ledger host functions.
 pub type RuntimeExecutor = LedgerContextExecutor<sc_executor::WasmExecutor<HostFunctions>>;
 
 pub(crate) type FullClient = sc_service::TFullClient<Block, RuntimeApi, RuntimeExecutor>;
-type FullBackend = sc_service::TFullBackend<Block>;
+pub(crate) type FullBackend = sc_service::TFullBackend<Block>;
 type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
 
 /// The minimum period of blocks on which justifications will be
@@ -659,6 +665,11 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 			),
 	} = new_partial_components;
 
+	// Only when the node runs, not in subcommands; the ledger extensions are installed by now.
+	if !warp_ledger_unified {
+		crate::ledger_head_repair::repair_missing_ledger_state(&client, &backend);
+	}
+
 	let mut net_config = sc_network::config::FullNetworkConfiguration::<_, _, Network>::new(
 		&config.network,
 		config.prometheus_registry().cloned(),
@@ -982,17 +993,21 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 			)
 		};
 
+		// One basic proposer factory for both workers: its Prometheus collectors have fixed names,
+		// so a second factory on the same registry would fail to register them and run without
+		// proposer metrics.
+		let basic_proposer_factory = sc_basic_authorship::ProposerFactory::new(
+			task_manager.spawn_handle(),
+			client.clone(),
+			transaction_pool.clone(),
+			prometheus_registry.as_ref(),
+			telemetry.as_ref().map(|x| x.handle()),
+		);
+
 		// --- AURA authoring worker (active before the consensus flip) ---
 		let aura_proposer_factory = {
-			let basic = sc_basic_authorship::ProposerFactory::new(
-				task_manager.spawn_handle(),
-				client.clone(),
-				transaction_pool.clone(),
-				prometheus_registry.as_ref(),
-				telemetry.as_ref().map(|x| x.handle()),
-			);
 			let pc: PartnerChainsProposerFactory<_, _, McHashInherentDigest> =
-				PartnerChainsProposerFactory::new(basic);
+				PartnerChainsProposerFactory::new(basic_proposer_factory.clone());
 			// Attach a BABE `SecondaryPlain` pre-runtime digest to every AURA block this node
 			// authors: `pallet-consensus-engine` requires it from the block that activates it.
 			crate::babe_pre_digest_proposer::BabePreDigestProposerFactory::new(pc, client.clone())
@@ -1033,13 +1048,7 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 		// --- BABE authoring worker (active after the consensus flip) ---
 		// No pre-digest shim here: the BABE slot worker adds its own pre-runtime digest.
 		let babe_proposer_factory: PartnerChainsProposerFactory<_, _, McHashInherentDigest> =
-			PartnerChainsProposerFactory::new(sc_basic_authorship::ProposerFactory::new(
-				task_manager.spawn_handle(),
-				client.clone(),
-				transaction_pool.clone(),
-				prometheus_registry.as_ref(),
-				telemetry.as_ref().map(|x| x.handle()),
-			));
+			PartnerChainsProposerFactory::new(basic_proposer_factory);
 
 		let babe_worker = sc_consensus_babe::start_babe(sc_consensus_babe::BabeParams {
 			keystore: AuraToBabeMigrationKeystore::new_arc(keystore_container.keystore()),

@@ -49,6 +49,9 @@ repository = "https://github.com/midnightntwrk/mn4"
 unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(substrate_runtime)'] }
+
 [workspace.lints.clippy]
 all = { level = "allow", priority = 0 }
 correctness = { level = "warn", priority = 1 }
@@ -109,7 +112,7 @@ zswap-ledger-8 = { version = "=8.1.3", package = "midnight-zswap" }
 # Ledger 9 (compatible with layout-v2; midnight-ledger-v9 crate)
 # storage, coin-structure and transient-crypto went semver-major in L9 so get their own
 # entries. The workspace `zkir` (midnight-zkir 2.2.0) serves both L8 and L9.
-mn-ledger-9 = { version = "=1.0.1", package = "midnight-ledger-v9" }
+mn-ledger-9 = { version = "=1.0.2", package = "midnight-ledger-v9" }
 onchain-runtime-ledger-9 = { version = "=4.0.1", package = "midnight-onchain-runtime" }
 # v9 side of the state translation table (matches `mn-ledger-9`'s `ContractState`
 # via onchain-runtime 4.0.1).
@@ -117,12 +120,12 @@ onchain-state-ledger-9 = { version = "=4.0.1", package = "midnight-onchain-state
 # `state-translation` hosts the v8->v9 translation machinery (`TypedTranslationState`); the
 # v8 source side is read through `ledger-storage-ledger-8` above.
 # `public-internal-structure` exposes the trie internals the v9 side of the v9->v10 translation reads.
-ledger-storage-ledger-9 = { version = "=3.0.0", package = "midnight-storage", features = ["parity-db", "state-translation", "public-internal-structure"] }
+ledger-storage-ledger-9 = { version = "=3.1.0", package = "midnight-storage", features = ["parity-db", "state-translation", "public-internal-structure"] }
 zswap-ledger-9 = { version = "=9.0.1", package = "midnight-zswap" }
 coin-structure-ledger-9 = { version = "=3.0.1", package = "midnight-coin-structure" }
 # 3.1.0: ledger 10 reads ledger 9 verifier keys through `midnight-transient-crypto ^3.1.0`, and
 # the two must be one instance.
-transient-crypto-ledger-9 = { version = "=3.1.0", package = "midnight-transient-crypto" }
+transient-crypto-ledger-9 = { version = "=3.1.1", package = "midnight-transient-crypto" }
 
 # Ledger 10 (compatible with layout-v2; midnight-ledger-v10 crate)
 # Release candidates are not on crates.io: every entry below resolves through the
