@@ -1170,7 +1170,7 @@ test:
     # Test
     RUN mkdir /test-artifacts
     # Note: debug and opt-level=1 OOM the linker (>24GB) due to large test binaries
-    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2 -C debuginfo=1"
+    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2"
     COPY .envrc ./bin/.envrc
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
@@ -1223,7 +1223,7 @@ test-retention-nightly:
     END
 
     # Same flags as +test, which explains them.
-    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2 -C debuginfo=1"
+    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2"
     RUN --secret NODE_GIT_TOKEN MIDNIGHT_LEDGER_EXPERIMENTAL=1 PROPTEST_CASES=$PROPTEST_CASES \
         with-git-creds cargo nextest r --profile ci --release --locked \
         --package pallet-midnight-system --lib --run-ignored only \
@@ -1245,7 +1245,6 @@ test-pallet-fixtures:
     # These tests use a mock runtime (MockBlock<Test>), not the real WASM runtime.
     # Debug mode skips LLVM optimization passes, compiling faster than release on free CI runners.
     ENV SKIP_WASM_BUILD=1
-    ENV RUSTFLAGS="-C debuginfo=1"
     COPY .envrc ./bin/.envrc
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
@@ -1278,8 +1277,7 @@ toolkit-test-archive:
     # x86-64-v3, not target-cpu=native: in CI the archive runs on a different runner than
     # the one that built it. MIDNIGHT_LEDGER_EXPERIMENTAL is read by the ledger's `env!`.
     RUN --secret NODE_GIT_TOKEN \
-        if [ "$TARGETARCH" = "amd64" ]; then export RUSTFLAGS="-C target-cpu=x86-64-v3 -C debuginfo=1"; \
-        else export RUSTFLAGS="-C debuginfo=1"; fi && \
+        if [ "$TARGETARCH" = "amd64" ]; then export RUSTFLAGS="-C target-cpu=x86-64-v3"; fi && \
         FEATURES="" && \
         if [ "$RUN_COMPACT_CONTRACT_TESTS" = "true" ]; then FEATURES="--features compact-contract-tests"; fi && \
         MIDNIGHT_LEDGER_EXPERIMENTAL=1 with-git-creds cargo nextest archive \
@@ -1392,9 +1390,8 @@ build-prepare:
     ARG EARTHLY_GIT_SHORT_HASH
     ENV SUBSTRATE_CLI_GIT_COMMIT_HASH=$EARTHLY_GIT_SHORT_HASH
     ENV CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG=true
-    # .cargo/config.toml is copied in, so CI builds with the same config as a local build.
-    # Its `[profile.release] debug = 1` is for local builds only: images ship without
-    # debuginfo. An env var outranks every config file.
+    # Images ship without debuginfo: line tables take the arm64 node binary from 325 MiB to
+    # 2.6 GiB (+191 MiB gzipped). An env var outranks Cargo.toml and every config file.
     ENV CARGO_PROFILE_RELEASE_DEBUG=0
     ENV CC=clang
     ENV CXX=clang++
@@ -1920,7 +1917,6 @@ local-env-e2e:
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
     WORKDIR tests/e2e
-    ENV RUSTFLAGS="-C debuginfo=1"
     RUN --secret NODE_GIT_TOKEN E2E_FAUCET_WORKERS=16 with-git-creds cargo test --test e2e_tests -- --test-threads=16 --nocapture
 
 # compares chain parameters with testnet-02
@@ -2025,7 +2021,6 @@ local-env-ci-prepare:
     COPY --dir scripts .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
-    ENV RUSTFLAGS="-C debuginfo=1"
     RUN --secret NODE_GIT_TOKEN cd tests/e2e && with-git-creds cargo test --test e2e_tests --no-default-features --features local --no-run
     SAVE IMAGE
 
@@ -2128,7 +2123,6 @@ local-env-full-ci-localimg:
     COPY --dir scripts .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
-    ENV RUSTFLAGS="-C debuginfo=1"
     # Pre-build the e2e binary as a cacheable layer (same flags as the run below).
     RUN --secret NODE_GIT_TOKEN cd tests/e2e && with-git-creds cargo test --test e2e_tests --no-default-features --features local --no-run
     COPY local-env-images.tar .
@@ -2184,7 +2178,6 @@ local-env-oneshot:
     COPY --dir local-environment midnight-reserve-contracts scripts indexer .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
-    ENV RUSTFLAGS="-C debuginfo=1"
     # Fail fast + kindly if the submodules aren't checked out: COPY of an empty submodule
     # silently yields an empty dir, which would otherwise blow up later as "could not find
     # indexer/...". Checked before the ~5-min e2e compile below. (CI always has them via
