@@ -334,23 +334,16 @@ async fn unwrapped_babe_import_runs_its_body_gated_inherent_check() {
 }
 
 #[tokio::test]
-async fn rejects_block_without_partner_chains_digest() {
+async fn reports_block_without_partner_chains_digest_as_bad() {
 	let mut bed = TestBed::new();
 	let block = importable_block(&bed.client, &bed.link, Slot::from(1), false);
 	let import = bed.partner_chains_import();
 
-	let error = match import.import_block(block).await {
-		Err(error) => error,
-		Ok(_) => panic!("a consensus-valid block without the digest must still be rejected"),
-	};
+	let result = import.import_block(block).await;
 
 	assert!(
-		matches!(
-			&error,
-			ConsensusError::ClientImport(message)
-				if message.contains("Failed to retrieve inherent digest")
-		),
-		"unexpected error: {error}"
+		matches!(result, Ok(ImportResult::KnownBad)),
+		"a consensus-valid block without the digest must be reported as bad"
 	);
 	// The block was rejected before reaching BABE and the imports beneath it.
 	assert!(bed.body_seen_beneath_babe.lock().unwrap().is_none());
