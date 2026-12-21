@@ -271,8 +271,8 @@ Caveats:
 - Tear down the consumer project before `npm run stop:<network>`; the fork
   cannot remove its network while foreign containers are attached.
 - Don't combine an external indexer overlay with `-p withindexer` — the
-  in-tree indexer profile uses fixed container names (`nats`, `indexer-api`,
-  ...) that will collide with a second copy of the stack.
+  in-tree indexer profile uses a fixed container name (`midnight-indexer`)
+  that will collide with a second copy of the stack.
 - The manifest is regenerated on every `run`; consumers should re-source it
   after a fork restart rather than caching values.
 
@@ -471,8 +471,10 @@ the `midnight-node-6-data` volume. It is labeled `io.midnight.role: archive`
 rather than `validator`, so `verify-finality` and the upgrade/consensus
 commands skip it.
 
-With `-p withindexer`, the indexer stack (`postgres-indexer`, `nats`, `chain-indexer`,
-`wallet-indexer`, `indexer-api`) starts alongside the Cardano services.
+With `-p withindexer`, `midnight-indexer` (one process on SQLite, GraphQL on `:8088`)
+starts alongside the Cardano services. It indexes from `midnight-node-6`, since it
+needs an archive node. The image comes from `INDEXER_IMAGE`, which `.envrc` derives
+from the `indexer/` submodule's tag.
 
 #### Faucet
 
