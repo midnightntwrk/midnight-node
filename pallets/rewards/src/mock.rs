@@ -20,7 +20,7 @@ use crate::{
 };
 use frame_support::storage::unhashed;
 use frame_support::{construct_runtime, derive_impl, parameter_types};
-use midnight_primitives_snapshot::{DelegatorPayout, SnapshotLock, StakeCredential};
+use midnight_primitives_snapshot::{DelegatorPayout, PoolRow, SnapshotLock, StakeCredential};
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
 use sp_runtime::BuildStorage;
 use std::cell::RefCell;
@@ -77,7 +77,7 @@ impl frame_support::traits::Get<u64> for MockSlot {
 pub struct MockPool {
 	pub terms: SplitTerms,
 	/// Rows chunks, each ascending by credential.
-	pub rows: Vec<Vec<(StakeCredential, u64)>>,
+	pub rows: Vec<Vec<PoolRow>>,
 	/// Locks, ascending by UTXO.
 	pub locks: Vec<SnapshotLock>,
 }
@@ -150,7 +150,7 @@ impl RewardsSnapshot for MockSnapshot {
 		_snapshot: McEpochNumber,
 		pool: MainchainKeyHash,
 		chunk: u32,
-	) -> Option<Vec<(StakeCredential, u64)>> {
+	) -> Option<Vec<PoolRow>> {
 		with_state(|s| s.pools.get(&pool)?.rows.get(chunk as usize).cloned())
 	}
 
@@ -212,13 +212,13 @@ impl RewardsSnapshot for MockSnapshot {
 		snapshot: McEpochNumber,
 		pool: MainchainKeyHash,
 		terms: &SplitTerms,
-		rows: Vec<(StakeCredential, u64)>,
+		rows: Vec<PoolRow>,
 		locks: Vec<SnapshotLock>,
 		addresses: Vec<(StakeCredential, [u8; 32])>,
 	) {
 		let reward_stake = rows
 			.iter()
-			.map(|(_, lovelace)| crate::ada_stake(*lovelace, terms.ada_reward_weight))
+			.map(|row| crate::ada_stake(row.lovelace, terms.ada_reward_weight))
 			.chain(locks.iter().map(|l| crate::lock_stake(l.cnight, terms.cnight_reward_weight)))
 			.sum();
 		with_state(|s| {

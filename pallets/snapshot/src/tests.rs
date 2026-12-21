@@ -37,7 +37,6 @@ fn header_with(byte: u8, delegators: u32) -> PoolStakeHeader {
 		delegator_count: delegators,
 		status: PoolStatus::Registered,
 		margin: (1, 10),
-		owners: vec![[byte; 28]],
 	}
 }
 
@@ -52,9 +51,14 @@ fn headers(snapshot: u32, pools: &[u8]) -> PoolStakeHeaders {
 	}
 }
 
-/// Row `n` of pool `byte`: 10 lovelace from key `n`.
+/// Row `n` of pool `byte`: 10 lovelace from key `n`, which owns the pool when `n` is `byte`.
 fn row(byte: u8, n: u8) -> StakeRow {
-	StakeRow { pool_id: pool(byte), credential: StakeCredential::Key([n; 28]), lovelace: 10 }
+	StakeRow {
+		pool_id: pool(byte),
+		credential: StakeCredential::Key([n; 28]),
+		lovelace: 10,
+		is_owner: n == byte,
+	}
 }
 
 fn page(snapshot: u32, rows: Vec<StakeRow>) -> StakeRowsPage {
@@ -123,18 +127,13 @@ mod phase_1 {
 	}
 
 	#[test]
-	fn margins_and_owners_are_checked() {
+	fn margins_are_checked() {
 		new_test_ext().execute_with(|| {
 			set_registrations(Some(12), &[1]);
 			let mut bad = headers(12, &[1]);
 			bad.pools[0].margin = (1, 0);
 			assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
 			bad.pools[0].margin = (2, 1);
-			assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
-			bad.pools[0].margin = (1, 2);
-			bad.pools[0].owners = vec![[2; 28], [1; 28]];
-			assert_noop!(apply(bad.clone()), Error::<Test>::UnexpectedPoolStake);
-			bad.pools[0].owners = vec![[1; 28], [2; 28], [3; 28]];
 			assert_noop!(apply(bad), Error::<Test>::UnexpectedPoolStake);
 		});
 	}
@@ -177,7 +176,7 @@ mod phase_2 {
 	fn rows_of(snapshot: u32, byte: u8) -> Option<Vec<u8>> {
 		Snapshot::stake_rows(McEpochNumber(snapshot), pool(byte)).map(|rows| {
 			rows.into_iter()
-				.map(|(c, _)| match c {
+				.map(|row| match row.credential {
 					StakeCredential::Key(k) | StakeCredential::Script(k) => k[0],
 				})
 				.collect()
@@ -224,6 +223,7 @@ mod phase_2 {
 			refused(vec![row(1, 1), row(1, 2), row(1, 3)]); // more rows than pool 1 has
 			refused(vec![row(1, 1), StakeRow { lovelace: 11, ..row(1, 2) }]); // over its ADA
 			refused(vec![row(1, 1), StakeRow { lovelace: 9, ..row(1, 2) }]); // short of its ADA
+			refused(vec![StakeRow { credential: StakeCredential::Script([1; 28]), ..row(1, 1) }]); // a script owner
 			refused(vec![]);
 			assert_noop!(apply_rows(page(13, vec![row(1, 1)])), Error::<Test>::UnexpectedStakeRows);
 		});
@@ -862,6 +862,30 @@ mod payees {
 						payout: DelegatorPayout::Escrow,
 					},
 				]
+			);
+		});
+	}
+
+	#[test]
+	fn an_owner_without_stake_in_the_pool_has_a_row_of_0_and_no_share() {
+		new_test_ext().execute_with(|| {
+			set_registrations(Some(12), &[1]);
+			set_locks(12, &[]);
+			let header = PoolStakeHeader { ada: 10, delegator_count: 2, ..header(1) };
+			assert_ok!(apply(PoolStakeHeaders {
+				snapshot: McEpochNumber(12),
+				pools: vec![header]
+			}));
+			assert_ok!(apply_rows(page(
+				12,
+				vec![StakeRow { lovelace: 0, ..row(1, 1) }, row(1, 2)]
+			)));
+			run_lock_pass();
+			let payees = Snapshot::pool_payees(McEpochNumber(12), pool(1)).unwrap();
+			assert_eq!(payees.pledge, 0);
+			assert_eq!(
+				payees.delegators.iter().map(|d| d.credential).collect::<Vec<_>>(),
+				vec![key(2)]
 			);
 		});
 	}

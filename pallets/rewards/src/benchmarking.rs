@@ -67,14 +67,19 @@ fn epoch_closed<T: Config>(n: u32, payees: Payees) -> SplitTerms {
 		reward_address: address(u32::MAX),
 		fixed_cost: 0,
 		margin: (1, 10),
-		owners: Vec::new(),
 		reward_stake: 0,
 		ada_reward_weight: (2, 3),
 		cnight_reward_weight: (1, 7),
 	};
 	let delegators = matches!(payees, Payees::DelegatorsWithAddress | Payees::DelegatorsInEscrow);
 	let rows = if delegators {
-		(0..n).map(|i| (credential(i), 16_600_000_000)).collect()
+		(0..n)
+			.map(|i| PoolRow {
+				credential: credential(i),
+				lovelace: 16_600_000_000,
+				is_owner: false,
+			})
+			.collect()
 	} else {
 		Vec::new()
 	};

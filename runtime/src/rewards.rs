@@ -15,7 +15,9 @@
 //! settlement gate of `pallet-c2m-bridge`, and the ledger's reward operations.
 
 use alloc::vec::Vec;
-use midnight_primitives_snapshot::{DelegatorPayout, LockAddresses, SnapshotLock, StakeCredential};
+use midnight_primitives_snapshot::{
+	DelegatorPayout, LockAddresses, PoolRow, SnapshotLock, StakeCredential,
+};
 use pallet_rewards::{LedgerRejected, RewardChunk, SplitTerms};
 use pallet_snapshot::{
 	DelegatorAddresses, Escrow, LocksComplete, PoolStakes, SnapshotLocks, StakeRows,
@@ -93,7 +95,6 @@ impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
 			reward_address: stake.terms.reward_address,
 			fixed_cost: stake.terms.fixed_cost,
 			margin: stake.margin,
-			owners: stake.owners.into_inner(),
 			reward_stake: crate::Snapshot::reward_stake(snapshot, pool),
 			ada_reward_weight: weights.ada_reward,
 			cnight_reward_weight: weights.cnight_reward,
@@ -104,7 +105,7 @@ impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
 		snapshot: McEpochNumber,
 		pool: MainchainKeyHash,
 		chunk: u32,
-	) -> Option<Vec<(StakeCredential, u64)>> {
+	) -> Option<Vec<PoolRow>> {
 		(chunk < StakeRowsChunks::<Runtime>::get(snapshot, pool).unwrap_or(0)).then(|| {
 			StakeRows::<Runtime>::get((snapshot, pool, chunk))
 				.unwrap_or_default()
@@ -180,7 +181,7 @@ impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
 		snapshot: McEpochNumber,
 		pool: MainchainKeyHash,
 		terms: &SplitTerms,
-		rows: Vec<(StakeCredential, u64)>,
+		rows: Vec<PoolRow>,
 		locks: Vec<SnapshotLock>,
 		addresses: Vec<(StakeCredential, [u8; 32])>,
 	) {
@@ -192,7 +193,6 @@ impl pallet_rewards::RewardsSnapshot for SnapshotForRewards {
 				fixed_cost: terms.fixed_cost,
 			},
 			terms.margin,
-			terms.owners.clone(),
 			rows,
 			locks,
 			addresses,

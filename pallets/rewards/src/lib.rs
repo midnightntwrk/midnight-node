@@ -100,7 +100,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use frame_support::pallet_prelude::*;
 use frame_system::pallet_prelude::*;
-use midnight_primitives_snapshot::{DelegatorPayout, SnapshotLock, StakeCredential};
+use midnight_primitives_snapshot::{DelegatorPayout, PoolRow, SnapshotLock, StakeCredential};
 pub use pallet::*;
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
 use sp_runtime::{Rounding, helpers_128bit::multiply_by_rational_with_rounding};
@@ -132,8 +132,6 @@ pub struct SplitTerms {
 	pub fixed_cost: u128,
 	/// The margin, numerator then denominator.
 	pub margin: (u64, u64),
-	/// The certificate's owners: their rows are the pledge, not delegators.
-	pub owners: Vec<[u8; 28]>,
 	/// `s`: its rows' terms, its owners' included, plus its locks' terms, each under the
 	/// reward weights. Not the pool's virtual stake, and 0 for a pool a committee holds when
 	/// the reward weights give its stake no weight.
@@ -156,7 +154,7 @@ pub trait RewardsSnapshot {
 		snapshot: McEpochNumber,
 		pool: MainchainKeyHash,
 		chunk: u32,
-	) -> Option<Vec<(StakeCredential, u64)>>;
+	) -> Option<Vec<PoolRow>>;
 	/// Where a delegator's share goes.
 	fn delegator_payout(
 		snapshot: McEpochNumber,
@@ -193,7 +191,7 @@ pub trait RewardsSnapshot {
 		snapshot: McEpochNumber,
 		pool: MainchainKeyHash,
 		terms: &SplitTerms,
-		rows: Vec<(StakeCredential, u64)>,
+		rows: Vec<PoolRow>,
 		locks: Vec<SnapshotLock>,
 		addresses: Vec<(StakeCredential, [u8; 32])>,
 	);
@@ -1215,7 +1213,6 @@ pub mod pallet {
 		pub(crate) fn payees(
 			snapshot: McEpochNumber,
 			pool: MainchainKeyHash,
-			owners: &[[u8; 28]],
 			mut pos: PayeePos,
 			max: u32,
 		) -> (Vec<(PayeeItem, PayeePos)>, PayeePos) {
@@ -1228,22 +1225,19 @@ pub mod pallet {
 							continue;
 						};
 						let room = (max as usize).saturating_sub(out.len());
-						for (i, (credential, lovelace)) in
-							rows.iter().enumerate().skip(index as usize).take(room)
-						{
-							let item = match credential {
-								StakeCredential::Key(hash) if owners.contains(hash) => {
-									PayeeItem::Owner { lovelace: *lovelace }
-								},
-								_ => PayeeItem::Delegator {
-									credential: *credential,
-									lovelace: *lovelace,
+						for (i, row) in rows.iter().enumerate().skip(index as usize).take(room) {
+							let item = if row.is_owner {
+								PayeeItem::Owner { lovelace: row.lovelace }
+							} else {
+								PayeeItem::Delegator {
+									credential: row.credential,
+									lovelace: row.lovelace,
 									payout: T::Snapshot::delegator_payout(
 										snapshot,
 										pool,
-										*credential,
+										row.credential,
 									),
-								},
+								}
 							};
 							pos = PayeePos::Rows { chunk, index: i as u32 + 1 };
 							out.push((item, pos));
@@ -1292,7 +1286,7 @@ pub mod pallet {
 			};
 			let (_, shared) = operator_cut(producer_total, terms.fixed_cost, terms.margin);
 			let s = terms.reward_stake;
-			let (items, end) = Self::payees(snapshot, pool, &terms.owners, payees, *budget);
+			let (items, end) = Self::payees(snapshot, pool, payees, *budget);
 			*budget = budget.saturating_sub((items.len() as u32).max(1));
 			for (item, _) in items {
 				match item {
@@ -1452,7 +1446,7 @@ pub mod pallet {
 				}
 				return flow;
 			};
-			let (items, end) = Self::payees(snapshot, pool, &terms.owners, pos, *budget);
+			let (items, end) = Self::payees(snapshot, pool, pos, *budget);
 			if items.is_empty() {
 				*budget -= 1;
 			}
