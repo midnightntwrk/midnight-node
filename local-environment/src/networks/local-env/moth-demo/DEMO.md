@@ -72,10 +72,11 @@ All scripts are in this directory (`local-environment/src/networks/local-env/mot
 6. Optional: `./status.sh` in a fifth terminal, now and between scenes. It shows which pools
    Midnight admits as registered and what the rewards pallet has credited.
 
-The dashboard reads "synced 0/0" and shows no NIGHT balance: local-env runs no indexer
-(`chain-indexer` 4.0.0 does not support this node's protocol version). The Staking screen reads
-the node and Cardano directly and needs none; `./midnight-wallet.sh <persona>` shows a wallet's
-NIGHT for the last scene.
+By default the dashboard reads "synced 0/0" and shows no NIGHT balance: local-env runs no
+indexer. `WITH_INDEXER=1 ./start.sh` adds `midnight-indexer` (one image, GraphQL on
+`localhost:8088`, which moth's `local` network uses) for the dashboard to sync from. The Staking
+screen reads the node and Cardano directly and needs no indexer; `./midnight-wallet.sh <persona>`
+shows a wallet's NIGHT for the last scene either way.
 
 ## Scenes
 
