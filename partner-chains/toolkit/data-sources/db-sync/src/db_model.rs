@@ -5,6 +5,8 @@ pub use db_sync_sqlx::*;
 use sidechain_domain::{
 	MainchainBlock, McBlockHash, McBlockNumber, McEpochNumber, McSlotNumber, McTxHash,
 };
+#[cfg(feature = "bridge")]
+use sp_partner_chains_bridge::ReserveClassification;
 use sqlx::{
 	Decode, PgPool, Pool, Postgres, database::Database, error::BoxDynError, postgres::PgTypeInfo,
 };
@@ -336,10 +338,17 @@ pub(crate) struct BridgeTx {
 	pub(crate) reserve_in: NativeTokenAmount,
 	/// Sum of bridge token amounts in outputs at reserve address for given tx
 	pub(crate) reserve_out: NativeTokenAmount,
-	/// The Reserve state UTXOs the transaction spent and produced, read only for a transaction
-	/// that takes bridge tokens out of the reserve
+	/// Whether the transaction spends an input at the reserve address, whatever it holds
+	pub(crate) spends_reserve: bool,
+	/// The Reserve state UTXOs the transaction spent and produced, read only under
+	/// [ReserveClassification::Netting] for a transaction that takes bridge tokens out of the
+	/// reserve
 	#[sqlx(skip)]
 	pub(crate) reserve_state: ReserveStateTransition,
+	/// The transaction's inputs at the reserve and ICS addresses and all of its outputs, read
+	/// only under [ReserveClassification::Positive] for a transaction that spends the reserve
+	#[sqlx(skip)]
+	pub(crate) reserve_spend: Option<ReserveSpend>,
 }
 #[cfg(feature = "bridge")]
 impl BridgeTx {
@@ -372,6 +381,140 @@ pub(crate) struct ReserveStateUtxo {
 pub(crate) struct ReserveStateTransition {
 	pub(crate) spent: Vec<ReserveStateUtxo>,
 	pub(crate) produced: Vec<ReserveStateUtxo>,
+}
+
+/// An output of a Cardano transaction with everything Reserve classification reads of it
+#[cfg(feature = "bridge")]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SpendUtxo {
+	pub(crate) tx_hash: [u8; 32],
+	pub(crate) output_index: u16,
+	pub(crate) address: String,
+	/// The payment credential's hash, the script hash for a script address
+	pub(crate) payment_cred: Option<Vec<u8>>,
+	/// Its datum's CBOR, as on Cardano; `None` when it has none
+	pub(crate) datum: Option<Vec<u8>>,
+	/// Its native tokens: policy, asset name and quantity, ADA left out
+	pub(crate) tokens: Vec<(Vec<u8>, Vec<u8>, u64)>,
+}
+
+/// What a transaction that spends the reserve spent and produced, as Reserve classification
+/// reads it
+#[cfg(feature = "bridge")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct ReserveSpend {
+	/// Its inputs at the reserve and ICS addresses
+	pub(crate) inputs: Vec<SpendUtxo>,
+	/// All of its outputs, by index
+	pub(crate) outputs: Vec<SpendUtxo>,
+}
+
+/// One native token of one output, or an output without native tokens, as one row
+#[cfg(feature = "bridge")]
+#[derive(Debug, sqlx::FromRow)]
+struct SpendUtxoRow {
+	tx_hash: [u8; 32],
+	output_index: TxIndex,
+	address: String,
+	payment_cred: Option<Vec<u8>>,
+	datum: Option<Vec<u8>>,
+	policy: Option<Vec<u8>>,
+	name: Option<Vec<u8>>,
+	quantity: Option<NativeTokenAmount>,
+}
+
+/// Groups the rows of [SpendUtxoRow], ordered by UTXO, into UTXOs
+#[cfg(feature = "bridge")]
+fn group_spend_utxos(rows: Vec<SpendUtxoRow>) -> Vec<SpendUtxo> {
+	let mut utxos: Vec<SpendUtxo> = Vec::new();
+	for row in rows {
+		let same = utxos
+			.last()
+			.is_some_and(|u| u.tx_hash == row.tx_hash && u.output_index == row.output_index.0);
+		if !same {
+			utxos.push(SpendUtxo {
+				tx_hash: row.tx_hash,
+				output_index: row.output_index.0,
+				address: row.address,
+				payment_cred: row.payment_cred,
+				datum: row.datum,
+				tokens: Vec::new(),
+			});
+		}
+		if let (Some(policy), Some(name), Some(quantity), Some(utxo)) =
+			(row.policy, row.name, row.quantity, utxos.last_mut())
+		{
+			utxo.tokens.push((policy, name, quantity.0));
+		}
+	}
+	utxos
+}
+
+/// Returns what transaction `tx_hash` spent at `reserve_address` and `ics_address` and every
+/// output it produced.
+#[cfg(feature = "bridge")]
+pub(crate) async fn get_reserve_spend(
+	tx_in_configuration: TxInConfiguration,
+	pool: &Pool<Postgres>,
+	reserve_address: &Address,
+	ics_address: &Address,
+	tx_hash: TxHash,
+) -> Result<ReserveSpend, SqlxError> {
+	// A datum hash may have several rows in `datum`: one is taken, they hold the same bytes.
+	let columns = "
+		out_tx.hash AS tx_hash, tx_out.index AS output_index, tx_out.address AS address,
+		tx_out.payment_cred AS payment_cred,
+		(SELECT datum.bytes FROM datum WHERE datum.hash = tx_out.data_hash LIMIT 1) AS datum,
+		multi_asset.policy AS policy, multi_asset.name AS name,
+		CAST(ma_tx_out.quantity AS NUMERIC) AS quantity
+	";
+	let tokens = "
+		JOIN tx out_tx             ON out_tx.id = tx_out.tx_id
+		LEFT JOIN ma_tx_out        ON ma_tx_out.tx_out_id = tx_out.id
+		LEFT JOIN multi_asset      ON multi_asset.id = ma_tx_out.ident
+	";
+	let inputs_query = match tx_in_configuration {
+		TxInConfiguration::Consumed => format!(
+			"
+			SELECT {columns}
+			FROM tx_out
+				JOIN tx consuming_tx ON consuming_tx.id = tx_out.consumed_by_tx_id
+				{tokens}
+			WHERE consuming_tx.hash = $1 AND tx_out.address IN ($2, $3)
+			ORDER BY out_tx.hash, tx_out.index, multi_asset.policy, multi_asset.name
+			"
+		),
+		TxInConfiguration::Enabled => format!(
+			"
+			SELECT {columns}
+			FROM tx_in
+				JOIN tx consuming_tx ON consuming_tx.id = tx_in.tx_in_id
+				JOIN tx_out ON tx_out.tx_id = tx_in.tx_out_id AND tx_out.index = tx_in.tx_out_index
+				{tokens}
+			WHERE consuming_tx.hash = $1 AND tx_out.address IN ($2, $3)
+			ORDER BY out_tx.hash, tx_out.index, multi_asset.policy, multi_asset.name
+			"
+		),
+	};
+	let outputs_query = format!(
+		"
+		SELECT {columns}
+		FROM tx_out
+			{tokens}
+		WHERE out_tx.hash = $1
+		ORDER BY tx_out.index, multi_asset.policy, multi_asset.name
+		"
+	);
+	let fetch = |query: String| async move {
+		sqlx::query_as::<_, SpendUtxoRow>(&query)
+			.bind(tx_hash)
+			.bind(&reserve_address.0)
+			.bind(&ics_address.0)
+			.fetch_all(pool)
+			.await
+			.map(group_spend_utxos)
+	};
+	Ok(ReserveSpend { inputs: fetch(inputs_query).await?, outputs: fetch(outputs_query).await? })
 }
 
 /// Returns the Reserve state UTXOs transaction `tx_hash` spent and produced at `reserve_address`.
@@ -508,6 +651,7 @@ pub(crate) async fn get_bridge_txs(
 	checkpoint: ResolvedBridgeDataCheckpoint,
 	to_block: BlockNumber,
 	max_txs: Option<u32>,
+	classification: ReserveClassification,
 ) -> Result<Vec<BridgeTx>, SqlxError> {
 	use partner_chains_plutus_data::bridge::TOKEN_TRANSFER_METADATUM_KEY;
 	use sqlx::QueryBuilder;
@@ -593,6 +737,40 @@ pub(crate) async fn get_bridge_txs(
 		},
 	};
 
+	// Every transaction that spends an input at the reserve address, whatever the input holds.
+	let reserve_spends_subquery = match tx_in_configuration {
+		TxInConfiguration::Consumed => {
+			"
+			SELECT DISTINCT tx_out.consumed_by_tx_id AS tx_id
+			FROM tx_out
+			WHERE tx_out.address = $2
+			  AND tx_out.consumed_by_tx_id IS NOT NULL
+		"
+		},
+		TxInConfiguration::Enabled => {
+			"
+			SELECT DISTINCT tx_in.tx_in_id AS tx_id
+			FROM tx_in
+				JOIN tx_out ON tx_out.tx_id = tx_in.tx_out_id AND tx_out.index = tx_in.tx_out_index
+			WHERE tx_out.address = $2
+		"
+		},
+	};
+
+	// Netting reads only what pays the ICS and must not change: nodes have to agree on it for a
+	// runtime with bridge pallet version 1. Positive classification reads every Reserve spend
+	// too, whether or not it pays the ICS.
+	let (relevant_txs, relevant_condition) = match classification {
+		ReserveClassification::Netting => (
+			"SELECT DISTINCT producing_tx_id AS tx_id FROM bridge_outputs",
+			"bridge_out > bridge_in OR reserve_in > reserve_out",
+		),
+		ReserveClassification::Positive => (
+			"SELECT producing_tx_id AS tx_id FROM bridge_outputs UNION SELECT tx_id FROM reserve_spends",
+			"bridge_out > bridge_in OR spends_reserve",
+		),
+	};
+
 	// Collects every native-token tx_out at the ICS address, attributed to the producing tx.
 	let bridge_outputs_subquery = "
 		SELECT
@@ -627,7 +805,8 @@ pub(crate) async fn get_bridge_txs(
 			bridge_outputs AS ({bridge_outputs_subquery}),
 			reserve_inputs  AS ({reserve_inputs_subquery}),
 			reserve_outputs AS ({reserve_outputs_subquery}),
-			relevant_txs AS (SELECT DISTINCT producing_tx_id AS tx_id FROM bridge_outputs)
+			reserve_spends AS ({reserve_spends_subquery}),
+			relevant_txs AS ({relevant_txs})
 		SELECT * FROM
 			(SELECT
 				  block.block_no   AS block_number
@@ -639,13 +818,14 @@ pub(crate) async fn get_bridge_txs(
 				, COALESCE((SELECT sum(quantity) FROM bridge_outputs WHERE producing_tx_id = tx.id), 0) AS bridge_out
 				, COALESCE((SELECT sum(quantity) FROM reserve_inputs WHERE consuming_tx_id = tx.id), 0) AS reserve_in
 				, COALESCE((SELECT sum(quantity) FROM reserve_outputs WHERE producing_tx_id = tx.id), 0) AS reserve_out
+				, EXISTS (SELECT 1 FROM reserve_spends WHERE reserve_spends.tx_id = tx.id) AS spends_reserve
 			FROM tx
 			    JOIN block        ON block.id = tx.block_id
 			    JOIN relevant_txs ON relevant_txs.tx_id = tx.id
 			    LEFT JOIN tx_metadata ON tx_metadata.tx_id = tx.id AND tx_metadata.key = $5
 			WHERE block.block_no <= $6
 				AND {checkpoint_limit}) AS bridge_tx_totals
-		WHERE bridge_out > bridge_in OR reserve_in > reserve_out
+		WHERE {relevant_condition}
 		ORDER BY block_number, tx_ix
 		LIMIT {max_rows};
 		"
@@ -660,10 +840,32 @@ pub(crate) async fn get_bridge_txs(
 		.bind(i64::try_from(TOKEN_TRANSFER_METADATUM_KEY).expect("Constant is valid i64"))
 		.bind(to_block);
 	let mut txs = query.fetch_all(pool).await?;
-	for tx in txs.iter_mut().filter(|tx| tx.reserve_in > tx.reserve_out) {
-		tx.reserve_state =
-			get_reserve_state_transition(tx_in_configuration, pool, reserve_address, tx.tx_hash)
+	match classification {
+		ReserveClassification::Netting => {
+			for tx in txs.iter_mut().filter(|tx| tx.reserve_in > tx.reserve_out) {
+				tx.reserve_state = get_reserve_state_transition(
+					tx_in_configuration,
+					pool,
+					reserve_address,
+					tx.tx_hash,
+				)
 				.await?;
+			}
+		},
+		ReserveClassification::Positive => {
+			for tx in txs.iter_mut().filter(|tx| tx.spends_reserve) {
+				tx.reserve_spend = Some(
+					get_reserve_spend(
+						tx_in_configuration,
+						pool,
+						reserve_address,
+						ics_address,
+						tx.tx_hash,
+					)
+					.await?,
+				);
+			}
+		},
 	}
 	Ok(txs)
 }

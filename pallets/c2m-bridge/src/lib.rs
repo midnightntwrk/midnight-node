@@ -45,10 +45,11 @@ pub type MidnightTxHash = [u8; 32];
 /// matches. It is stored and returned as [`VersionedReserveReleaseObservation`], which adds the
 /// leading version tag.
 ///
-/// The bridge mirrors a release only if it continues the previous one and its amount is what the
-/// Reserve's schedule draws from the state before it ([`ReleaseSchedule`]).
-/// TODO: classify the transaction positively: the Reserve validator, the NIGHT asset and the
-/// destination.
+/// The bridge mirrors a release only if the node classified it as one, by its Reserve input,
+/// the forever NFT, the NIGHT asset, the continuing state and the ICS output, if it continues the
+/// previous one, and if its amount is what the Reserve's schedule draws from the state before it
+/// ([`ReleaseSchedule`]). Any other spend of the Reserve comes as an unexpected one, and halts
+/// settlement.
 #[cfg(feature = "decentralization")]
 #[derive(
 	Clone, Debug, Decode, Encode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen, PartialEq, Eq,
@@ -131,7 +132,8 @@ impl ReleaseSchedule {
 	}
 }
 
-/// A Reserve release the bridge did not mirror: it failed a check, or came after one that did.
+/// A Reserve release the bridge did not mirror, because it failed a check or came after one that
+/// did, or an unexpected spend of the Reserve.
 /// It waits for governance to mirror or drop it, oldest first.
 #[cfg(feature = "decentralization")]
 #[derive(
@@ -176,7 +178,8 @@ pub mod pallet {
 	use sidechain_domain::McTxHash;
 	use sp_core::hexdisplay::HexDisplay;
 	use sp_partner_chains_bridge::{
-		BridgeTransferV1, ReserveRelease, SubminimalTransfersConfig, TransferRecipient,
+		BridgeTransferV1, ReserveRelease, ReserveSpendKind, SubminimalTransfersConfig,
+		TransferRecipient,
 	};
 
 	#[pallet::pallet]
@@ -449,7 +452,8 @@ pub mod pallet {
 
 		/// Mirrors the oldest Reserve release the bridge left unmirrored, as the incident
 		/// reconciliation decided: applies its `DistributeReserve` and records it, whatever
-		/// its fault, and takes its state after as the one the next release must continue.
+		/// its fault, and takes its state after as the one the next release must continue. An
+		/// unexpected spend of the Reserve is no release and can only be dropped.
 		#[cfg(feature = "decentralization")]
 		#[pallet::call_index(2)]
 		#[pallet::weight(T::DbWeight::get().reads_writes(5, 6).saturating_add(Weight::from_parts(50_000_000, 0)))]
@@ -457,6 +461,7 @@ pub mod pallet {
 			T::GovernanceOrigin::ensure_origin(origin)?;
 			let unmirrored = Self::oldest_unmirrored().ok_or(Error::<T>::NoUnmirroredRelease)?;
 			let UnmirroredRelease { cardano_transaction_id, amount, release, .. } = unmirrored;
+			ensure!(release.kind == ReserveSpendKind::Release, Error::<T>::NotARelease);
 			ensure!(
 				release.state_before.is_some() && release.state_after.is_some(),
 				Error::<T>::ReleaseWithoutState
@@ -497,6 +502,8 @@ pub mod pallet {
 		/// The release has no Reserve state before and after it to record: it can only be
 		/// dropped.
 		ReleaseWithoutState,
+		/// An unexpected spend of the Reserve, not a release: it can only be dropped.
+		NotARelease,
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -643,12 +650,21 @@ pub mod pallet {
 			)
 		}
 
+		/// Moves a release's NIGHT to `block_reward_pool`. An unexpected spend of the Reserve is
+		/// not a release: nothing moves, and it is only logged.
 		#[cfg(not(feature = "decentralization"))]
 		fn handle_reserve_transfer(
 			mc_tx_hash: McTxHash,
 			amount: u64,
-			_release: ReserveRelease,
+			release: ReserveRelease,
 		) -> Result<(), TransferHandlerError> {
+			if release.kind == ReserveSpendKind::Unexpected {
+				log::error!(
+					"Unexpected spend of the Reserve in Cardano Tx {mc_tx_hash}, {amount} NIGHT \
+					 out of it: not mirrored"
+				);
+				return Ok(());
+			}
 			Self::distribute_reserve(mc_tx_hash, amount)
 		}
 
@@ -661,7 +677,9 @@ pub mod pallet {
 			amount: u64,
 			release: ReserveRelease,
 		) -> Result<(), TransferHandlerError> {
-			let fault = if Self::oldest_unmirrored().is_some() {
+			let fault = if release.kind == ReserveSpendKind::Unexpected {
+				Some(pallet_rewards::HaltReason::UnexpectedReserveSpend)
+			} else if Self::oldest_unmirrored().is_some() {
 				Some(pallet_rewards::HaltReason::ReleaseAfterUnmirrored)
 			} else {
 				Self::release_fault(amount, &release)

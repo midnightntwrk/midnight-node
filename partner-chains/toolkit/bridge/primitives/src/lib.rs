@@ -280,7 +280,8 @@ pub enum TransferRecipient<RecipientAddress> {
 		recipient: RecipientAddress,
 	},
 	/// Transfer to the reserve: NIGHT that left the Reserve, a Reserve release under Midnight's
-	/// Reserve logic
+	/// Reserve logic, or, under [ReserveClassification::Positive], any other spend of the Reserve
+	/// that is not one of its permitted transitions, which [ReserveRelease::kind] marks
 	#[codec(index = 1)]
 	Reserve {
 		/// What the transaction did to the Reserve's state
@@ -310,6 +311,50 @@ pub struct ReserveRelease {
 	pub state_before: Option<ReserveRewardState>,
 	/// The Reserve state after the transaction
 	pub state_after: Option<ReserveRewardState>,
+	/// Whether the transaction is a release or an unexpected spend of the Reserve
+	pub kind: ReserveSpendKind,
+}
+
+/// What a Cardano transaction that took NIGHT out of the Reserve, or spent it, was
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	PartialEq,
+	Eq,
+	MaxEncodedLen,
+	Default,
+)]
+pub enum ReserveSpendKind {
+	/// A release: under [ReserveClassification::Positive], a transaction of the one shape the
+	/// Reserve logic's `Release` permits; under [ReserveClassification::Netting], any transaction
+	/// that took NIGHT out of the Reserve
+	#[default]
+	#[codec(index = 0)]
+	Release,
+	/// A spend of the Reserve that is neither a release nor a transition that leaves its NIGHT
+	/// and its release state as they were (Init, the merge before it, Pause and Unpause). The
+	/// transfer's amount is the NIGHT that left the Reserve address, 0 included.
+	#[codec(index = 1)]
+	Unexpected,
+}
+
+/// How the observability layer reads the Reserve, which the pallet version decides
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+pub enum ReserveClassification {
+	/// Pallet version 1: only transactions that pay NIGHT to the ICS are read, and NIGHT that
+	/// left the Reserve address is a reserve transfer, wherever it went. This must stay as it is,
+	/// so that every node produces the same data for a runtime with pallet version 1.
+	#[default]
+	Netting,
+	/// Pallet version 2: every transaction that spends an input at the Reserve address is read.
+	/// A release is recognized by its shape, and any other spend that moves NIGHT out of the
+	/// Reserve or changes its release state is a [ReserveSpendKind::Unexpected] reserve transfer.
+	Positive,
 }
 
 /// The Reserve's release state: `reserve_logic_v2`'s `ReserveRewardState` datum
@@ -494,12 +539,15 @@ pub trait TokenBridgeDataSource<RecipientAddress>: Send + Sync {
 	/// Transfers are returned in the order they were made and can be cut off at any point, also
 	/// between the two transfers of one Cardano transaction, so any `max_transfers` limit of at
 	/// least one allows processing to progress.
+	///
+	/// `classification` says how the Reserve is read, as the pallet version requires.
 	async fn get_transfers(
 		&self,
 		main_chain_scripts: MainChainScripts,
 		data_checkpoint: BridgeDataCheckpoint,
 		max_transfers: u32,
 		current_mc_block: McBlockHash,
+		classification: ReserveClassification,
 	) -> Result<
 		(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
 		Box<dyn std::error::Error + Send + Sync>,
@@ -621,7 +669,14 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		Block: BlockT,
 		Api: TokenBridgeIDPRuntimeApi<Block>,
 	{
-		let data = Self::fetch_transfers(api, parent_hash, current_mc_hash, data_source).await?;
+		let data = Self::fetch_transfers(
+			api,
+			parent_hash,
+			current_mc_hash,
+			data_source,
+			ReserveClassification::Netting,
+		)
+		.await?;
 		Ok(data.map_or(Self::Inert, |data| Self::ActiveV1 { data }))
 	}
 
@@ -636,7 +691,14 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		Block: BlockT,
 		Api: TokenBridgeIDPRuntimeApi<Block>,
 	{
-		let data = Self::fetch_transfers(api, parent_hash, current_mc_hash, data_source).await?;
+		let data = Self::fetch_transfers(
+			api,
+			parent_hash,
+			current_mc_hash,
+			data_source,
+			ReserveClassification::Positive,
+		)
+		.await?;
 		Ok(data.map_or(Self::Inert, |data| Self::ActiveV2 { data }))
 	}
 
@@ -647,6 +709,7 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		parent_hash: Block::Hash,
 		current_mc_hash: McBlockHash,
 		data_source: &dyn TokenBridgeDataSource<RecipientAddress>,
+		classification: ReserveClassification,
 	) -> Result<Option<TokenBridgeTransfersV1<RecipientAddress>>, InherentDataCreationError>
 	where
 		Block: BlockT,
@@ -667,7 +730,13 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		};
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts, last_checkpoint, max_transfers, current_mc_hash)
+			.get_transfers(
+				main_chain_scripts,
+				last_checkpoint,
+				max_transfers,
+				current_mc_hash,
+				classification,
+			)
 			.await
 			.map_err(InherentDataCreationError::DataSourceError)?;
 
@@ -730,6 +799,7 @@ mod tests {
 			data_checkpoint: BridgeDataCheckpoint,
 			_max_transfers: u32,
 			_current_mc_block: McBlockHash,
+			_classification: ReserveClassification,
 		) -> Result<
 			(Vec<BridgeTransferV1<u32>>, BridgeDataCheckpoint),
 			Box<dyn std::error::Error + Send + Sync>,
@@ -809,6 +879,7 @@ mod tests {
 				next_interval_start_ms: 1_000,
 				paused: false,
 			}),
+			kind: ReserveSpendKind::Release,
 		};
 		TokenBridgeTransfersV1 {
 			transfers: vec![

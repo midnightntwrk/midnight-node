@@ -39,6 +39,9 @@ pub struct CachedTokenBridgeDataSourceImpl {
 #[derive(Default)]
 pub(crate) struct TokenUtxoCache {
 	mc_scripts: MainChainScripts,
+	/// The transactions read depend on it, so a change of it empties the cache as a change of the
+	/// scripts does
+	classification: ReserveClassification,
 	start_block: BlockNumber,
 	end_block: BlockNumber,
 	transfers: Vec<BridgeTx>,
@@ -50,10 +53,16 @@ impl TokenUtxoCache {
 		Self::default()
 	}
 
-	pub(crate) fn set_mc_scripts(&mut self, mc_scripts: MainChainScripts) {
-		if self.mc_scripts != mc_scripts {
+	pub(crate) fn set_query(
+		&mut self,
+		mc_scripts: MainChainScripts,
+		classification: ReserveClassification,
+	) {
+		if self.mc_scripts != mc_scripts || self.classification != classification {
 			self.mc_scripts = mc_scripts;
+			self.classification = classification;
 			self.transfers = vec![];
+			self.tx_cache = HashMap::new();
 			self.start_block = BlockNumber(0);
 			self.end_block = BlockNumber(0);
 		}
@@ -135,11 +144,13 @@ observed_async_trait!(
 			data_checkpoint: BridgeDataCheckpoint,
 			max_transfers: u32,
 			current_mc_block_hash: McBlockHash,
+			classification: ReserveClassification,
 		) -> Result<
 			(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
 			Box<dyn std::error::Error + Send + Sync>,
 		> {
-			self.set_cache_mc_scripts(main_chain_scripts.clone()).await;
+			let context = ReadContext::new(&main_chain_scripts, classification);
+			self.set_cache_query(main_chain_scripts.clone(), classification).await;
 
 			let to_block = self.get_block_by_hash(&current_mc_block_hash).await?.number.into();
 
@@ -151,14 +162,20 @@ observed_async_trait!(
 			{
 				Some(utxos) => utxos,
 				None => {
-					self.fill_cache(main_chain_scripts, &resolved_checkpoint, to_block).await?;
+					self.fill_cache(
+						main_chain_scripts,
+						&resolved_checkpoint,
+						to_block,
+						classification,
+					)
+					.await?;
 					self.try_serve_from_cache(&resolved_checkpoint, to_block, max_txs)
 						.await
 						.ok_or("Data should be present in cache after filling cache succeeded")?
 				},
 			};
 
-			Ok(txs_to_transfers(txs, &data_checkpoint, max_transfers, to_block))
+			Ok(txs_to_transfers(txs, &data_checkpoint, max_transfers, to_block, &context))
 		}
 	}
 );
@@ -181,9 +198,13 @@ impl CachedTokenBridgeDataSourceImpl {
 		}
 	}
 
-	async fn set_cache_mc_scripts(&self, main_chain_scripts: MainChainScripts) {
+	async fn set_cache_query(
+		&self,
+		main_chain_scripts: MainChainScripts,
+		classification: ReserveClassification,
+	) {
 		let mut cache = self.cache.lock().await;
-		cache.set_mc_scripts(main_chain_scripts.clone());
+		cache.set_query(main_chain_scripts, classification);
 	}
 
 	async fn try_serve_from_cache(
@@ -201,6 +222,7 @@ impl CachedTokenBridgeDataSourceImpl {
 		main_chain_scripts: MainChainScripts,
 		data_checkpoint: &ResolvedBridgeDataCheckpoint,
 		to_block: BlockNumber,
+		classification: ReserveClassification,
 	) -> Result<(), Box<dyn Error + Send + Sync>> {
 		let from_block = data_checkpoint.get_block_number();
 
@@ -233,6 +255,7 @@ impl CachedTokenBridgeDataSourceImpl {
 			effective_data_checkpoint,
 			to_block.into(),
 			None,
+			classification,
 		)
 		.await?;
 

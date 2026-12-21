@@ -12,8 +12,8 @@ use sidechain_domain::{
 	AssetName, MainchainAddress, McBlockHash, McBlockNumber, McTxHash, PolicyId, UtxoId, UtxoIndex,
 };
 use sp_partner_chains_bridge::{
-	BridgeDataCheckpoint, BridgeTransferV1, MainChainScripts, ReserveRelease, ReserveRewardState,
-	TokenBridgeDataSource, TransferRecipient,
+	BridgeDataCheckpoint, BridgeTransferV1, MainChainScripts, ReserveClassification,
+	ReserveRelease, ReserveRewardState, ReserveSpendKind, TokenBridgeDataSource, TransferRecipient,
 };
 use sqlx::PgPool;
 use std::str::FromStr;
@@ -72,6 +72,7 @@ fn reserve_without_state(
 			reserve_input: None,
 			state_before: None,
 			state_after: None,
+			kind: ReserveSpendKind::Release,
 		},
 	}
 }
@@ -106,6 +107,7 @@ fn reserve_release() -> BridgeTransferV1<ByteString> {
 					next_interval_start_ms: 43_200_000,
 					paused: false,
 				}),
+				kind: ReserveSpendKind::Release,
 			},
 		},
 	}
@@ -232,7 +234,7 @@ fn main_chain_scripts() -> MainChainScripts {
 }
 
 macro_rules! with_migration_versions_and_caching {
-	($(async fn $name:ident($data_source:ident: &dyn TokenBridgeDataSource<ByteString>) $body:block )*) => {
+	($fixture:literal; $(async fn $name:ident($data_source:ident: &dyn TokenBridgeDataSource<ByteString>) $body:block )*) => {
 		$(
 		mod $name {
 			use super::*;
@@ -248,13 +250,13 @@ macro_rules! with_migration_versions_and_caching {
 
 				#[tokio::test]
 				async fn tx_in_enabled() {
-					let (pool, _db) = crate::test_db::test_db("./testdata/bridge/migrations-tx-in-enabled").await;
+					let (pool, _db) = crate::test_db::test_db(concat!("./testdata/", $fixture, "/migrations-tx-in-enabled")).await;
 					$name(&create_data_source(pool)).await
 				}
 
 				#[tokio::test]
 				async fn tx_in_consumed() {
-					let (pool, _db) = crate::test_db::test_db("./testdata/bridge/migrations-tx-in-consumed").await;
+					let (pool, _db) = crate::test_db::test_db(concat!("./testdata/", $fixture, "/migrations-tx-in-consumed")).await;
 					$name(&create_data_source(pool)).await
 				}
 			}
@@ -264,13 +266,13 @@ macro_rules! with_migration_versions_and_caching {
 
 				#[tokio::test]
 				async fn tx_in_enabled() {
-					let (pool, _db) = crate::test_db::test_db("./testdata/bridge/migrations-tx-in-enabled").await;
+					let (pool, _db) = crate::test_db::test_db(concat!("./testdata/", $fixture, "/migrations-tx-in-enabled")).await;
 					$name(&create_cached_source(pool)).await
 				}
 
 				#[tokio::test]
 				async fn tx_in_consumed() {
-					let (pool, _db) = crate::test_db::test_db("./testdata/bridge/migrations-tx-in-consumed").await;
+					let (pool, _db) = crate::test_db::test_db(concat!("./testdata/", $fixture, "/migrations-tx-in-consumed")).await;
 					$name(&create_cached_source(pool)).await
 				}
 			}
@@ -313,11 +315,12 @@ fn create_cached_source(pool: PgPool) -> CachedTokenBridgeDataSourceImpl {
 }
 
 with_migration_versions_and_caching! {
+	"bridge";
 	async fn reads_the_reserve_state_a_release_spent_and_produced(data_source: &dyn TokenBridgeDataSource<ByteString>) {
 		let data_checkpoint = BridgeDataCheckpoint::Tx(deep_metadata_tx());
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, 5, block_9_hash())
+			.get_transfers(main_chain_scripts(), data_checkpoint, 5, block_9_hash(), ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -331,7 +334,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 2;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -348,7 +351,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 5;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -367,7 +370,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 5;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -386,7 +389,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -401,7 +404,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -419,7 +422,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 1;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -438,7 +441,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 7;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -461,7 +464,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 1;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint.clone(), max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -482,7 +485,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -499,7 +502,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -518,7 +521,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -539,7 +542,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 32;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -555,7 +558,7 @@ with_migration_versions_and_caching! {
 		let max_transfers = 10;
 
 		let (transfers, new_checkpoint) = data_source
-			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block)
+			.get_transfers(main_chain_scripts(), data_checkpoint, max_transfers, current_mc_block, ReserveClassification::Netting)
 			.await
 			.unwrap();
 
@@ -672,6 +675,7 @@ async fn cache_lookahead_is_measured_from_current_time() {
 			BridgeDataCheckpoint::Block(McBlockNumber(0)),
 			32,
 			block_6_hash(),
+			ReserveClassification::Netting,
 		)
 		.await
 		.unwrap();
@@ -722,6 +726,7 @@ async fn cache_serves_a_requested_block_above_the_stable_tip() {
 			BridgeDataCheckpoint::Block(McBlockNumber(0)),
 			32,
 			block_5_hash(),
+			ReserveClassification::Netting,
 		)
 		.await
 		.unwrap();
@@ -772,5 +777,182 @@ mod reserve_reward_state_datum {
 		] {
 			assert!(reserve_reward_state(bytes).is_err(), "{what} was read");
 		}
+	}
+}
+
+/// Reserve classification under pallet version 2, on the `bridge-reserve` fixture: one
+/// transaction per block, each spending the Reserve UTXO the one before left.
+mod positive_classification {
+	use super::*;
+
+	fn tx(n: u8) -> McTxHash {
+		let mut hash = [0u8; 32];
+		hash[0] = 0xd0;
+		hash[31] = n;
+		McTxHash(hash)
+	}
+
+	fn block_hash(n: u8) -> McBlockHash {
+		let mut hash = hex!("b000000000000000000000000000000000000000000000000000000000000000");
+		hash[31] = n;
+		McBlockHash(hash)
+	}
+
+	fn state(curve: u128, cumulative: u128, next: u64, paused: bool) -> ReserveRewardState {
+		ReserveRewardState {
+			curve_remaining_star: curve,
+			cumulative_released_star: cumulative,
+			next_interval_start_ms: next,
+			paused,
+		}
+	}
+
+	fn s0() -> ReserveRewardState {
+		state(1000, 0, 21_600_000, false)
+	}
+	fn s1() -> ReserveRewardState {
+		state(960, 40, 43_200_000, false)
+	}
+	fn s2() -> ReserveRewardState {
+		state(920, 80, 64_800_000, false)
+	}
+
+	/// A reserve transfer of tx `n`, which spent output `input` of tx `n - 1`
+	fn reserve(
+		n: u8,
+		input: u16,
+		amount: u64,
+		before: ReserveRewardState,
+		after: ReserveRewardState,
+		kind: ReserveSpendKind,
+	) -> BridgeTransferV1<ByteString> {
+		BridgeTransferV1 {
+			mc_tx_hash: tx(n),
+			amount,
+			recipient: TransferRecipient::Reserve {
+				release: ReserveRelease {
+					cardano_block_hash: block_hash(n),
+					cardano_block_number: n.into(),
+					reserve_input: Some(UtxoId { tx_hash: tx(n - 1), index: UtxoIndex(input) }),
+					state_before: Some(before),
+					state_after: Some(after),
+					kind,
+				},
+			},
+		}
+	}
+
+	fn user(n: u8, amount: u64, recipient: [u8; 2]) -> BridgeTransferV1<ByteString> {
+		BridgeTransferV1 {
+			mc_tx_hash: tx(n),
+			amount,
+			recipient: TransferRecipient::Address { recipient: ByteString(recipient.to_vec()) },
+		}
+	}
+
+	/// Tx 2, Init, and tx 5, Unpause, are read but make no transfer.
+	fn all_transfers() -> Vec<BridgeTransferV1<ByteString>> {
+		vec![
+			// The Release.
+			reserve(3, 0, 40, s0(), s1(), ReserveSpendKind::Release),
+			// A Pause: the user's ICS payment beside it is counted in full.
+			user(4, 30, hex!("abcd")),
+			// 40 of the Reserve paid elsewhere, with nothing paid to the ICS.
+			reserve(6, 0, 40, s1(), s2(), ReserveSpendKind::Unexpected),
+			// NIGHT put back at the reserve address: the Reserve nets to 0, its state still moves.
+			reserve(7, 1, 0, s2(), s1(), ReserveSpendKind::Unexpected),
+			user(7, 40, hex!("1234")),
+			// 40 of the Reserve paid elsewhere: it is kept out of the user's 100 too.
+			reserve(8, 1, 40, s1(), s2(), ReserveSpendKind::Unexpected),
+			user(8, 60, hex!("9999")),
+		]
+	}
+
+	with_migration_versions_and_caching! {
+		"bridge-reserve";
+		async fn classifies_every_reserve_spend(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+			let (transfers, new_checkpoint) = data_source
+				.get_transfers(
+					main_chain_scripts(),
+					BridgeDataCheckpoint::Block(McBlockNumber(0)),
+					32,
+					block_hash(9),
+					ReserveClassification::Positive,
+				)
+				.await
+				.unwrap();
+
+			assert_eq!(transfers, all_transfers());
+			assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(9)));
+		}
+
+		async fn a_reserve_spend_without_transfers_counts_toward_the_limit(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+			// Two transactions are read for one transfer: Init, which makes none, and the Release.
+			let (transfers, new_checkpoint) = data_source
+				.get_transfers(
+					main_chain_scripts(),
+					BridgeDataCheckpoint::Block(McBlockNumber(0)),
+					1,
+					block_hash(9),
+					ReserveClassification::Positive,
+				)
+				.await
+				.unwrap();
+
+			assert_eq!(transfers, all_transfers()[..1]);
+			assert_eq!(new_checkpoint, BridgeDataCheckpoint::TxReserveTransfer(tx(3)));
+		}
+
+		async fn netting_reads_the_same_transactions_as_before(data_source: &dyn TokenBridgeDataSource<ByteString>) {
+			// What pallet version 1 is given, which must not change: the spend without an ICS
+			// payment is not read, and the one that nets the Reserve out is a user transfer only.
+			let (transfers, new_checkpoint) = data_source
+				.get_transfers(
+					main_chain_scripts(),
+					BridgeDataCheckpoint::Block(McBlockNumber(0)),
+					32,
+					block_hash(9),
+					ReserveClassification::Netting,
+				)
+				.await
+				.unwrap();
+
+			let release = |n: u8, input: u16, before, after| {
+				reserve(n, input, 40, before, after, ReserveSpendKind::Release)
+			};
+			assert_eq!(
+				transfers,
+				vec![
+					release(3, 0, s0(), s1()),
+					user(4, 30, hex!("abcd")),
+					user(7, 40, hex!("1234")),
+					release(8, 1, s1(), s2()),
+					user(8, 60, hex!("9999")),
+				]
+			);
+			assert_eq!(new_checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(9)));
+		}
+	}
+
+	/// At the runtime upgrade to pallet version 2 the cache holds what Netting read, which leaves
+	/// Reserve spends out: it must be read again.
+	#[tokio::test]
+	async fn the_cache_is_read_again_when_the_classification_changes() {
+		let (pool, _db) =
+			crate::test_db::test_db("./testdata/bridge-reserve/migrations-tx-in-consumed").await;
+		let source = create_cached_source(pool);
+		let source = &source as &dyn TokenBridgeDataSource<ByteString>;
+		let read = |classification| {
+			source.get_transfers(
+				main_chain_scripts(),
+				BridgeDataCheckpoint::Block(McBlockNumber(0)),
+				32,
+				block_hash(9),
+				classification,
+			)
+		};
+
+		assert_eq!(read(ReserveClassification::Netting).await.unwrap().0.len(), 5);
+		assert_eq!(read(ReserveClassification::Positive).await.unwrap().0, all_transfers());
 	}
 }

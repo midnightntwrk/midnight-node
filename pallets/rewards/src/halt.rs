@@ -48,6 +48,10 @@ pub enum HaltReason {
 	/// A Reserve release after one left unmirrored, which it cannot continue until the
 	/// reconciliation mirrors or drops that one.
 	ReleaseAfterUnmirrored,
+	/// A spend of the Reserve that is neither a release nor a transition that leaves its NIGHT
+	/// and its release state as they were: NIGHT left the Reserve another way, or its state
+	/// changed without a release (Reserve MIP, Release destination and classification).
+	UnexpectedReserveSpend,
 }
 
 /// A halt in force.

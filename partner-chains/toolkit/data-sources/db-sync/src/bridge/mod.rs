@@ -88,10 +88,12 @@ observed_async_trait!(
 			data_checkpoint: BridgeDataCheckpoint,
 			max_transfers: u32,
 			current_mc_block_hash: McBlockHash,
+			classification: ReserveClassification,
 		) -> Result<
 			(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint),
 			Box<dyn std::error::Error + Send + Sync>,
 		> {
+			let context = ReadContext::new(&main_chain_scripts, classification);
 			let asset = Asset {
 				policy_id: main_chain_scripts.token_policy_id.into(),
 				asset_name: main_chain_scripts.token_asset_name.into(),
@@ -127,10 +129,17 @@ observed_async_trait!(
 				resolved_checkpoint,
 				current_mc_block.block_no,
 				Some(max_txs_to_read(max_transfers)),
+				classification,
 			)
 			.await?;
 
-			Ok(txs_to_transfers(txs, &data_checkpoint, max_transfers, current_mc_block.block_no))
+			Ok(txs_to_transfers(
+				txs,
+				&data_checkpoint,
+				max_transfers,
+				current_mc_block.block_no,
+				&context,
+			))
 		}
 	}
 );
@@ -166,6 +175,7 @@ fn txs_to_transfers<RecipientAddress>(
 	current_checkpoint: &BridgeDataCheckpoint,
 	max_transfers: u32,
 	block_bound: BlockNumber,
+	context: &ReadContext,
 ) -> (Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint)
 where
 	RecipientAddress: for<'a> TryFrom<&'a [u8]>,
@@ -176,7 +186,7 @@ where
 
 	let mut remaining = txs
 		.into_iter()
-		.flat_map(tx_to_transfers::<RecipientAddress>)
+		.flat_map(|tx| tx_to_transfers::<RecipientAddress>(tx, context))
 		// The transfer that the current checkpoint points at has already been handled. This only
 		// ever matches the reserve transfer of a `TxReserveTransfer` checkpoint's transaction,
 		// because transactions the checkpoint has passed are not returned by the query at all.
@@ -198,12 +208,225 @@ where
 	(transfers, checkpoint)
 }
 
-/// This function from [BridgeTx] to [Vec<BridgeTransferV1>] works under assumption that
-/// Reserve can unlock only to ICS. If reserve shrinked, then delta went to ICS.
-/// User transfer is computed in the second place as the rest of ICS surplus.
-/// In case the second step took tokens out of ICS, it means it was ICS withdrawal.
-/// ICS are not supported by this bride, so no additional [BridgeTransferV1] is emmited in such a case.
-fn tx_to_transfers<RecipientAddress>(tx: BridgeTx) -> Vec<BridgeTransferV1<RecipientAddress>>
+/// What reading a transaction needs besides the transaction: how the Reserve is read, and the
+/// addresses and asset it is read for
+pub(crate) struct ReadContext {
+	classification: ReserveClassification,
+	ics_address: String,
+	reserve_address: String,
+	night_policy: Vec<u8>,
+	night_name: Vec<u8>,
+}
+
+impl ReadContext {
+	pub(crate) fn new(
+		main_chain_scripts: &MainChainScripts,
+		classification: ReserveClassification,
+	) -> Self {
+		Self {
+			classification,
+			ics_address: main_chain_scripts
+				.illiquid_circulation_supply_validator_address
+				.to_string(),
+			reserve_address: main_chain_scripts.reserve_validator_address.to_string(),
+			night_policy: main_chain_scripts.token_policy_id.0.to_vec(),
+			night_name: main_chain_scripts.token_asset_name.0.to_vec(),
+		}
+	}
+}
+
+/// The transfers of one transaction: a reserve transfer, if any, then the user transfer, if any
+fn tx_to_transfers<RecipientAddress>(
+	tx: BridgeTx,
+	context: &ReadContext,
+) -> Vec<BridgeTransferV1<RecipientAddress>>
+where
+	RecipientAddress: for<'a> TryFrom<&'a [u8]>,
+{
+	match context.classification {
+		ReserveClassification::Netting => netted_transfers(tx),
+		ReserveClassification::Positive => classified_transfers(tx, context),
+	}
+}
+
+/// Under [ReserveClassification::Positive]: a release is the NIGHT it pays the ICS, and the rest
+/// of the ICS credit is the user's. An unexpected Reserve spend is a reserve transfer of the NIGHT
+/// that left the Reserve address, and that NIGHT is taken out of the ICS credit too, since it may
+/// have gone there: the user is never credited NIGHT that may be the Reserve's. Any other Reserve
+/// spend leaves the ICS credit whole to the user.
+fn classified_transfers<RecipientAddress>(
+	tx: BridgeTx,
+	context: &ReadContext,
+) -> Vec<BridgeTransferV1<RecipientAddress>>
+where
+	RecipientAddress: for<'a> TryFrom<&'a [u8]>,
+{
+	let mc_tx_hash = tx.tx_id();
+	let ics_credit: u64 = tx.bridge_out.saturating_sub(tx.bridge_in).into();
+	let reserve = match &tx.reserve_spend {
+		Some(spend) => classify_reserve_spend(&tx, spend, context),
+		None => None,
+	};
+	let mut transfers = Vec::with_capacity(2);
+	let user_amount = match reserve {
+		Some((amount, release)) => {
+			let recipient = TransferRecipient::Reserve { release };
+			transfers.push(BridgeTransferV1 { mc_tx_hash, amount, recipient });
+			ics_credit.saturating_sub(amount)
+		},
+		None => ics_credit,
+	};
+	if user_amount > 0 {
+		let recipient = metadata_to_recipient(tx.c2m_metadata);
+		transfers.push(BridgeTransferV1 { mc_tx_hash, amount: user_amount, recipient });
+	}
+	transfers
+}
+
+/// What a transaction that spends the Reserve did to it (Reserve MIP, Release destination and
+/// classification): a release, with the NIGHT it released, or an unexpected spend, with the NIGHT
+/// that left the Reserve address, 0 included; `None` for a spend that leaves the Reserve's NIGHT
+/// and release state as they were.
+fn classify_reserve_spend(
+	tx: &BridgeTx,
+	spend: &ReserveSpend,
+	context: &ReadContext,
+) -> Option<(u64, ReserveRelease)> {
+	let is_reserve = |utxo: &&SpendUtxo| utxo.address == context.reserve_address;
+	let reserve_inputs: Vec<&SpendUtxo> = spend.inputs.iter().filter(is_reserve).collect();
+	let reserve_outputs: Vec<&SpendUtxo> = spend.outputs.iter().filter(is_reserve).collect();
+	let state_inputs: Vec<&SpendUtxo> =
+		reserve_inputs.iter().copied().filter(|u| holds_forever_nft(u)).collect();
+	let state_outputs: Vec<&SpendUtxo> =
+		reserve_outputs.iter().copied().filter(|u| holds_forever_nft(u)).collect();
+	let (state_input, state_output) = (only(&state_inputs), only(&state_outputs));
+	let release = ReserveRelease {
+		cardano_block_hash: McBlockHash(tx.block_hash),
+		cardano_block_number: tx.block_number.0,
+		reserve_input: state_input.map(|utxo| UtxoId::new(utxo.tx_hash, utxo.output_index)),
+		state_before: state_input.and_then(reserve_state),
+		state_after: state_output.and_then(reserve_state),
+		kind: ReserveSpendKind::Release,
+	};
+	if let Some(amount) = released(spend, &reserve_inputs, context, &release) {
+		return Some((amount, release));
+	}
+
+	let night_in: u64 =
+		reserve_inputs.iter().map(|u| night(u, context)).fold(0, u64::saturating_add);
+	let night_out: u64 =
+		reserve_outputs.iter().map(|u| night(u, context)).fold(0, u64::saturating_add);
+	let state_kept = match (&state_inputs[..], &state_outputs[..]) {
+		// The merge before Init, which moves no forever NFT.
+		([], []) => true,
+		([input], [output]) => match (reserve_state(input), reserve_state(output)) {
+			// Pause or Unpause: only `paused` changes.
+			(Some(before), Some(after)) => {
+				ReserveRewardState { paused: before.paused, ..after } == before
+			},
+			// Init: a first state, of which nothing is released yet.
+			(None, Some(after)) => after.cumulative_released_star == 0 && !after.paused,
+			// The NFT moves without a release state: the Reserve logic before Init.
+			(None, None) => true,
+			(Some(_), None) => false,
+		},
+		_ => false,
+	};
+	if night_in == night_out && state_kept {
+		return None;
+	}
+	let amount = night_in.saturating_sub(night_out);
+	Some((amount, ReserveRelease { kind: ReserveSpendKind::Unexpected, ..release }))
+}
+
+/// The NIGHT `spend` released, if it has the one shape `reserve_logic_v2`'s `Release` permits: the
+/// one Reserve input, holding the forever NFT, NIGHT and nothing else, with a state that is not
+/// paused; no input at the ICS; first the ICS output, holding exactly the released NIGHT, then
+/// the Reserve output, holding the forever NFT, the rest of the NIGHT and nothing else, with the
+/// state the release leaves; and no other output at either address. The released NIGHT must be
+/// what the two states differ by. Whether it is what the schedule gives is the runtime's to check.
+fn released(
+	spend: &ReserveSpend,
+	reserve_inputs: &[&SpendUtxo],
+	context: &ReadContext,
+	release: &ReserveRelease,
+) -> Option<u64> {
+	let is_reserve = |utxo: &SpendUtxo| utxo.address == context.reserve_address;
+	let is_ics = |utxo: &SpendUtxo| utxo.address == context.ics_address;
+	let [input] = reserve_inputs else { return None };
+	let [ics_output, reserve_output, rest @ ..] = &spend.outputs[..] else { return None };
+	if spend.inputs.iter().any(is_ics)
+		|| rest.iter().any(|u| is_reserve(u) || is_ics(u))
+		|| !is_ics(ics_output)
+		|| !is_reserve(reserve_output)
+	{
+		return None;
+	}
+	let only_nft_and_night = |utxo: &SpendUtxo| {
+		holds_forever_nft(utxo)
+			&& utxo
+				.tokens
+				.iter()
+				.all(|token| is_forever_nft(utxo, token) || is_night(token, context))
+	};
+	let amount = match &ics_output.tokens[..] {
+		[token] if is_night(token, context) && token.2 > 0 => token.2,
+		_ => return None,
+	};
+	if !only_nft_and_night(input)
+		|| !only_nft_and_night(reserve_output)
+		|| night(input, context).checked_sub(amount) != Some(night(reserve_output, context))
+	{
+		return None;
+	}
+	let (before, after) = (release.state_before.as_ref()?, release.state_after.as_ref()?);
+	let amount_star = u128::from(amount);
+	let moved = before.curve_remaining_star.checked_sub(after.curve_remaining_star)
+		== Some(amount_star)
+		&& after.cumulative_released_star.checked_sub(before.cumulative_released_star)
+			== Some(amount_star);
+	(!before.paused && !after.paused && moved).then_some(amount)
+}
+
+fn only<'a>(utxos: &[&'a SpendUtxo]) -> Option<&'a SpendUtxo> {
+	match utxos {
+		[utxo] => Some(*utxo),
+		_ => None,
+	}
+}
+
+/// Whether `token` is the forever NFT of the script `utxo` sits at: its policy is that script's
+/// hash and its name is empty.
+fn is_forever_nft(utxo: &SpendUtxo, (policy, name, quantity): &(Vec<u8>, Vec<u8>, u64)) -> bool {
+	utxo.payment_cred.as_ref() == Some(policy) && name.is_empty() && *quantity == 1
+}
+
+fn holds_forever_nft(utxo: &SpendUtxo) -> bool {
+	utxo.tokens.iter().any(|token| is_forever_nft(utxo, token))
+}
+
+fn is_night((policy, name, _): &(Vec<u8>, Vec<u8>, u64), context: &ReadContext) -> bool {
+	*policy == context.night_policy && *name == context.night_name
+}
+
+fn night(utxo: &SpendUtxo, context: &ReadContext) -> u64 {
+	utxo.tokens
+		.iter()
+		.filter(|token| is_night(token, context))
+		.map(|token| token.2)
+		.fold(0, u64::saturating_add)
+}
+
+/// The release state in a Reserve UTXO's datum, `None` when it has none or another one
+fn reserve_state(utxo: &SpendUtxo) -> Option<ReserveRewardState> {
+	reserve_reward_state(utxo.datum.as_deref()?).ok()
+}
+
+/// Under [ReserveClassification::Netting]: works under the assumption that the Reserve can unlock
+/// only to the ICS. If the Reserve shrank, the delta went to the ICS. The user transfer is the
+/// rest of the ICS surplus. If that took tokens out of the ICS, it was an ICS withdrawal, which
+/// this bridge does not support, so it yields no [BridgeTransferV1].
+fn netted_transfers<RecipientAddress>(tx: BridgeTx) -> Vec<BridgeTransferV1<RecipientAddress>>
 where
 	RecipientAddress: for<'a> TryFrom<&'a [u8]>,
 {
@@ -259,6 +482,7 @@ fn reserve_release(tx: &BridgeTx) -> ReserveRelease {
 		reserve_input: spent.as_ref().map(|utxo| UtxoId::new(utxo.tx_hash, utxo.output_index.0)),
 		state_before: state(&spent),
 		state_after: state(&produced),
+		kind: ReserveSpendKind::Release,
 	}
 }
 
