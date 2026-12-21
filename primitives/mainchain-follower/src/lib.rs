@@ -65,6 +65,12 @@ pub mod inherent_provider {
 		// TODO: Change the error type to something explicit
 		/// Observed UTXOs from `start_position` towards `current_tip`, after the first
 		/// `start_offset` UTXOs of the transaction at `start_position`, cut by `bound`.
+		/// `hold_frontier` is set when the runtime's [`CNightObservationApi`] version is at
+		/// least [`FRONTIER_HOLDS_API_VERSION`].
+		///
+		/// [`CNightObservationApi`]: midnight_primitives_cnight_observation::CNightObservationApi
+		/// [`FRONTIER_HOLDS_API_VERSION`]: midnight_primitives_cnight_observation::FRONTIER_HOLDS_API_VERSION
+		#[allow(clippy::too_many_arguments)]
 		async fn get_utxos_up_to_capacity(
 			&self,
 			config: &CNightAddresses,
@@ -73,6 +79,7 @@ pub mod inherent_provider {
 			current_tip: McBlockHash,
 			bound: &ObservationBound,
 			spec_version: u32,
+			hold_frontier: bool,
 		) -> Result<ObservedUtxos, Box<dyn std::error::Error + Send + Sync>>;
 	}
 
