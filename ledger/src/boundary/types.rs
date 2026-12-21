@@ -44,6 +44,20 @@ pub struct TransactionAppliedStateRoot {
 	pub unshielded_utxos_spent: Vec<UtxoInfo>,
 }
 
+/// Returned by ledger-10 `apply_transaction`. `failed_segments` is empty iff every segment applied.
+#[derive(Encode, Decode, DecodeWithMemTracking)]
+pub struct TransactionAppliedStateRootV2 {
+	pub state_root: Vec<u8>,
+	pub tx_hash: Hash,
+	pub failed_segments: Vec<u16>,
+	pub call_addresses: Vec<Vec<u8>>,
+	pub deploy_addresses: Vec<Vec<u8>>,
+	pub maintain_addresses: Vec<Vec<u8>>,
+	pub claim_rewards: Vec<u128>,
+	pub unshielded_utxos_created: Vec<UtxoInfo>,
+	pub unshielded_utxos_spent: Vec<UtxoInfo>,
+}
+
 #[derive(Encode, Decode, DecodeWithMemTracking)]
 pub struct SystemTransactionAppliedStateRoot {
 	pub state_root: Vec<u8>,

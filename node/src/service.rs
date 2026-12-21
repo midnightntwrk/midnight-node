@@ -42,7 +42,7 @@ use sc_client_api::{Backend, BlockImportOperation, ExecutorProvider};
 use sc_consensus_aura::{SlotProportion, StartAuraParams};
 use sc_consensus_grandpa::SharedVoterState;
 use sc_consensus_slots::BackoffAuthoringOnFinalizedHeadLagging;
-use sc_executor::RuntimeVersionOf;
+use sc_executor::{RuntimeVersionOf, sp_wasm_interface::ExtendedHostFunctions};
 use sc_service::DatabaseSource;
 use sc_service::{
 	BuildGenesisBlock, Configuration, TaskManager, WarpSyncConfig, error::Error as ServiceError,
@@ -210,28 +210,34 @@ pub fn construct_genesis_block<Block: BlockT>(
 
 /// Only enable the benchmarking host functions when we actually want to benchmark.
 #[cfg(feature = "runtime-benchmarks")]
-pub type HostFunctions = (
-	sp_io::SubstrateHostFunctions,
-	frame_benchmarking::benchmarking::HostFunctions,
-	midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
-	midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
-	midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
-);
+pub type HostFunctions = ExtendedHostFunctions<
+	(
+		sp_io::SubstrateHostFunctions,
+		frame_benchmarking::benchmarking::HostFunctions,
+		midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
+		midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
+		midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
+	),
+	crate::runtime_logging::logging::HostFunctions,
+>;
 /// Otherwise we only use the default Substrate host functions.
 #[cfg(not(feature = "runtime-benchmarks"))]
-pub type HostFunctions = (
-	sp_io::SubstrateHostFunctions,
-	midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
-	midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
-	midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
-);
+pub type HostFunctions = ExtendedHostFunctions<
+	(
+		sp_io::SubstrateHostFunctions,
+		midnight_node_ledger::host_api::ledger_8::ledger_8_bridge::HostFunctions,
+		midnight_node_ledger::host_api::ledger_9::ledger_9_bridge::HostFunctions,
+		midnight_node_ledger::host_api::ledger_10::ledger_10_bridge::HostFunctions,
+	),
+	crate::runtime_logging::logging::HostFunctions,
+>;
 
 /// A specialized `WasmExecutor` intended to use across the substrate node. It provides all the
 /// required `HostFunctions`, and marks block authoring and import for the ledger host functions.
 pub type RuntimeExecutor = LedgerContextExecutor<sc_executor::WasmExecutor<HostFunctions>>;
 
 pub(crate) type FullClient = sc_service::TFullClient<Block, RuntimeApi, RuntimeExecutor>;
-type FullBackend = sc_service::TFullBackend<Block>;
+pub(crate) type FullBackend = sc_service::TFullBackend<Block>;
 type FullSelectChain = sc_consensus::LongestChain<FullBackend, Block>;
 
 /// The minimum period of blocks on which justifications will be
@@ -658,6 +664,11 @@ pub async fn new_full<Network: sc_network::NetworkBackend<Block, <Block as Block
 				babe_authoring_block_import,
 			),
 	} = new_partial_components;
+
+	// Only when the node runs, not in subcommands; the ledger extensions are installed by now.
+	if !warp_ledger_unified {
+		crate::ledger_head_repair::repair_missing_ledger_state(&client, &backend);
+	}
 
 	let mut net_config = sc_network::config::FullNetworkConfiguration::<_, _, Network>::new(
 		&config.network,

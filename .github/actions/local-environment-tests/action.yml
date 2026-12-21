@@ -35,14 +35,8 @@ inputs:
   indexer-tag:
     description: "Indexer tag to use for the indexer image"
     required: true
-  indexer-api-image:
-    description: "Indexer API image reference"
-    required: true
-  chain-indexer-image:
-    description: "Chain indexer image reference"
-    required: true
-  wallet-indexer-image:
-    description: "Wallet indexer image reference"
+  indexer-image:
+    description: "Indexer image reference"
     required: true
 
   ci-execution:
@@ -106,9 +100,7 @@ runs:
         GITHUB_REF_RAW: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
         NODE_IMAGE: ${{ inputs.image }}
         TOOLKIT_IMAGE: ${{ inputs.toolkit-image }}
-        INDEXER_API_IMAGE: ${{ inputs.indexer-api-image }}
-        CHAIN_INDEXER_IMAGE: ${{ inputs.chain-indexer-image }}
-        WALLET_INDEXER_IMAGE: ${{ inputs.wallet-indexer-image }}
+        INDEXER_IMAGE: ${{ inputs.indexer-image }}
         DOCKERHUB_USER: ${{ inputs.dockerhub-username }}
         DOCKERHUB_TOKEN: ${{ inputs.dockerhub-password }}
         NODE_GIT_TOKEN: ${{ inputs.node-git-token }}
@@ -124,6 +116,4 @@ runs:
           --CACHE_KEY="$CACHE_KEY" \
           --NODE_IMAGE="$NODE_IMAGE" \
           --TOOLKIT_IMAGE="$TOOLKIT_IMAGE" \
-          --INDEXER_API_IMAGE="$INDEXER_API_IMAGE" \
-          --CHAIN_INDEXER_IMAGE="$CHAIN_INDEXER_IMAGE" \
-          --WALLET_INDEXER_IMAGE="$WALLET_INDEXER_IMAGE"
+          --INDEXER_IMAGE="$INDEXER_IMAGE"
