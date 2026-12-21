@@ -16,4 +16,5 @@ messages to what current runtimes log, and only when the executing state's
 Everything else the runtime logs is unchanged. Use `-l pallet_cnight_observation=trace` (or
 `pallet_native_token_observation` for 1.0.x blocks) to see them again.
 
-PR:
+PR: https://github.com/midnightntwrk/midnight-node/pull/2651
+Issue: https://github.com/midnightntwrk/midnight-node/issues/1819
