@@ -44,6 +44,7 @@ where
 						reserve_input: None,
 						state_before: None,
 						state_after: None,
+						kind: ReserveSpendKind::Release,
 					},
 				},
 			},

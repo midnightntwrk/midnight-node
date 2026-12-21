@@ -59,6 +59,7 @@ fn reserve_transfer() -> BridgeTransferV1<BridgeRecipient> {
 				reserve_input: Some(UtxoId::new([6; 32], 0)),
 				state_before: Some(reserve_state(1_000, 21_600_000)),
 				state_after: Some(reserve_state(800, 43_200_000)),
+				kind: ReserveSpendKind::Release,
 			},
 		},
 	}
@@ -105,6 +106,7 @@ fn subminimal_reserve_transfer() -> BridgeTransferV1<BridgeRecipient> {
 					next_interval_start_ms: 43_200_000,
 					paused: false,
 				}),
+				kind: ReserveSpendKind::Release,
 			},
 		},
 	}
@@ -697,6 +699,23 @@ fn genesis_config_approved_txs_are_hex_encoded() {
 	assert_eq!(config.approved_txs, vec![McTxHash([1; 32])]);
 }
 
+/// Without decentralization a release is moved as it comes, but an unexpected spend is not.
+#[cfg(not(feature = "decentralization"))]
+#[test]
+fn an_unexpected_reserve_spend_moves_nothing() {
+	new_test_ext().execute_with(|| {
+		let mut transfer = reserve_transfer();
+		if let TransferRecipient::Reserve { release } = &mut transfer.recipient {
+			release.kind = ReserveSpendKind::Unexpected;
+		}
+		let applied = mock::mock_pallet::TransfersCount::<Test>::get();
+		assert_ok!(C2MBridge::handle_incoming_transfer(transfer));
+		assert_eq!(mock::mock_pallet::TransfersCount::<Test>::get(), applied);
+		assert_ok!(C2MBridge::handle_incoming_transfer(reserve_transfer()));
+		assert_eq!(mock::mock_pallet::TransfersCount::<Test>::get(), applied + 1);
+	});
+}
+
 #[cfg(feature = "decentralization")]
 mod reserve_releases {
 	use super::*;
@@ -724,9 +743,25 @@ mod reserve_releases {
 					reserve_input: Some(UtxoId::new([byte; 32], 0)),
 					state_before: before,
 					state_after: after,
+					kind: ReserveSpendKind::Release,
 				},
 			},
 		}
+	}
+
+	/// An unexpected spend of the Reserve by Cardano transaction `[byte; 32]`, of `amount` out of
+	/// it, between two Reserve states.
+	fn unexpected(
+		byte: u8,
+		amount: u64,
+		before: Option<ReserveRewardState>,
+		after: Option<ReserveRewardState>,
+	) -> BridgeTransferV1<BridgeRecipient> {
+		let mut transfer = release(byte, amount, before, after);
+		if let TransferRecipient::Reserve { release } = &mut transfer.recipient {
+			release.kind = ReserveSpendKind::Unexpected;
+		}
+		transfer
 	}
 
 	/// The release after [`reserve_transfer`]: a fifth of 800, from 800 left to 640.
@@ -916,6 +951,62 @@ mod reserve_releases {
 		)
 		.execute_with(|| {
 			assert_eq!(C2MBridge::release_schedule(), crate::DEFAULT_RELEASE_SCHEDULE);
+		});
+	}
+
+	#[test]
+	fn an_unexpected_spend_halts_even_when_it_looks_like_the_next_release() {
+		new_test_ext().execute_with(|| {
+			// States and amount of a valid first release, but not the shape of one on Cardano.
+			not_mirrored(
+				unexpected(
+					3,
+					200,
+					Some(reserve_state(1_000, 21_600_000)),
+					Some(reserve_state(800, 43_200_000)),
+				),
+				HaltReason::UnexpectedReserveSpend,
+			);
+			// The release after it waits for the reconciliation.
+			not_mirrored(reserve_transfer(), HaltReason::ReleaseAfterUnmirrored);
+		});
+	}
+
+	#[test]
+	fn an_unexpected_spend_that_moves_no_night_still_halts() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(
+				unexpected(3, 0, Some(reserve_state(1_000, 21_600_000)), None),
+				HaltReason::UnexpectedReserveSpend,
+			);
+		});
+	}
+
+	#[test]
+	fn an_unexpected_spend_can_only_be_dropped_and_the_next_release_continues_its_state() {
+		new_test_ext().execute_with(|| {
+			not_mirrored(
+				unexpected(
+					3,
+					200,
+					Some(reserve_state(1_000, 21_600_000)),
+					Some(reserve_state(800, 43_200_000)),
+				),
+				HaltReason::UnexpectedReserveSpend,
+			);
+			assert_noop!(
+				C2MBridge::mirror_unmirrored_release(RuntimeOrigin::root()),
+				Error::<Test>::NotARelease
+			);
+			assert_ok!(C2MBridge::drop_unmirrored_release(RuntimeOrigin::root()));
+			assert_eq!(C2MBridge::unassigned_released(), 0);
+			assert_eq!(LastReleaseState::<Test>::get(), Some(reserve_state(800, 43_200_000)));
+
+			// What Cardano released next continues the state the spend left.
+			let halted = halts().len();
+			assert_ok!(C2MBridge::handle_incoming_transfer(second_release()));
+			assert_eq!(C2MBridge::unassigned_released(), 160);
+			assert_eq!(halts().len(), halted);
 		});
 	}
 
