@@ -27,7 +27,10 @@
 //!   registration point is final, which decides the candidates.
 //! - Phase 2 carries that distribution's rows for those pools, one [`StakeRow`] per
 //!   delegating stake credential, in pages that follow a cursor the runtime keeps. Each
-//!   pool's rows must add up to its header.
+//!   pool's rows must add up to its header. A row says whether its credential is an owner
+//!   of the pool's certificate, and each owner the distribution does not delegate to the
+//!   pool gets a row of 0 lovelace, so the rows name every owner and no bound on owners is
+//!   needed.
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
@@ -68,10 +71,6 @@ pub const DEFAULT_MAX_LOCKS_VISITED_PER_BLOCK: u32 = 1_000;
 
 /// Default bound on the storage entries pruning removes per block.
 pub const DEFAULT_MAX_PRUNED_PER_BLOCK: u32 = 2_000;
-
-/// Default bound on a certificate's owners. The ledger sets none; this one is far above
-/// what pools declare.
-pub const DEFAULT_MAX_OWNERS_PER_POOL: u32 = 64;
 
 /// The stake and reward weights a snapshot takes (MIP rule 25), each as (numerator,
 /// denominator) with the denominator above 0.
@@ -156,16 +155,14 @@ pub struct PoolStakeHeader {
 	/// `ada(O)`: the pool's stake in lovelace in the stake distribution Ariadne reads for
 	/// the snapshot, 0 when it has no entry there.
 	pub ada: u64,
-	/// How many stake credentials that distribution delegates to the pool: how many rows
-	/// Phase 2 carries for it.
+	/// How many rows Phase 2 carries for the pool: the stake credentials that distribution
+	/// delegates to it, plus the owners of its certificate that are not among them.
 	pub delegator_count: u32,
 	/// Whether Cardano held the pool as registered at the snapshot point (MIP rule 18).
 	pub status: PoolStatus,
 	/// The margin of the pool's certificate at the snapshot point, as a reduced fraction,
 	/// numerator then denominator.
 	pub margin: (u64, u64),
-	/// The owners of that certificate, stake key hashes, ascending.
-	pub owners: Vec<[u8; 28]>,
 }
 
 /// Whether Cardano held a registered candidate as a registered pool at the snapshot point.
@@ -332,11 +329,11 @@ pub struct DelegatorPayee {
 	pub payout: DelegatorPayout,
 }
 
-/// The ADA side of a pool's payees in a snapshot. The rows of the pool's certificate owners
-/// are not delegators: their lovelace is the pool's pledge, the operator's own stake.
+/// The ADA side of a pool's payees in a snapshot. The owner rows are not delegators: their
+/// lovelace is the pool's pledge, the operator's own stake.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct PoolPayees {
-	/// `s_operator`: the lovelace of the rows of the pool's owners.
+	/// `s_operator`: the lovelace of the pool's owner rows.
 	pub pledge: u64,
 	/// Every other row, ascending by credential.
 	pub delegators: Vec<DelegatorPayee>,
@@ -396,16 +393,47 @@ pub enum StakeCredential {
 	Script([u8; 28]),
 }
 
-/// One row of the stake distribution Ariadne reads for a snapshot (MIP rule 23,
-/// `delegators`).
+/// One row of a pool in a snapshot (MIP rule 23, `delegators`): a credential the stake
+/// distribution Ariadne reads delegates to the pool, or an owner of the pool's certificate at
+/// the snapshot point that the distribution does not, with 0 lovelace.
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo)]
 pub struct StakeRow {
-	/// The pool the credential delegates to.
+	/// The pool.
 	pub pool_id: MainchainKeyHash,
-	/// The delegating credential.
+	/// The credential.
 	pub credential: StakeCredential,
-	/// Its stake, in lovelace.
+	/// Its stake delegated to the pool, in lovelace.
 	pub lovelace: u64,
+	/// Whether the credential is an owner of the pool's certificate: its lovelace is pledge.
+	pub is_owner: bool,
+}
+
+/// A [`StakeRow`] as the runtime stores it under its pool.
+#[derive(
+	Clone,
+	Copy,
+	Debug,
+	PartialEq,
+	Eq,
+	Encode,
+	Decode,
+	DecodeWithMemTracking,
+	TypeInfo,
+	MaxEncodedLen,
+)]
+pub struct PoolRow {
+	/// The credential.
+	pub credential: StakeCredential,
+	/// Its stake delegated to the pool, in lovelace.
+	pub lovelace: u64,
+	/// Whether the credential is an owner of the pool's certificate.
+	pub is_owner: bool,
+}
+
+impl From<&StakeRow> for PoolRow {
+	fn from(row: &StakeRow) -> Self {
+		Self { credential: row.credential, lovelace: row.lovelace, is_owner: row.is_owner }
+	}
 }
 
 /// One block's Phase 2 rows.
@@ -423,7 +451,7 @@ pub struct StakeRowsRequest {
 	/// The snapshot whose rows are due.
 	pub snapshot: McEpochNumber,
 	/// The pools whose rows are still due, ascending; the first is the one in progress.
-	/// Pools with no delegators are left out.
+	/// Pools with no rows are left out.
 	pub pools: Vec<MainchainKeyHash>,
 	/// The last credential of the first pool already taken, if any.
 	pub after: Option<StakeCredential>,
@@ -473,8 +501,8 @@ decl_runtime_apis! {
 		/// next snapshot's registration point is not final yet.
 		fn next_pool_stake() -> Option<(McEpochNumber, Vec<MainchainKeyHash>)>;
 
-		/// How many pools Phase 1 may carry, and how many owners each.
-		fn pool_stake_bounds() -> (u32, u32);
+		/// How many pools Phase 1 may carry.
+		fn pool_stake_bound() -> u32;
 
 		/// The candidates of `snapshot`, ascending by pool, or `None` while the runtime
 		/// does not have their headers.
@@ -528,9 +556,6 @@ decl_runtime_apis! {
 
 		/// The rows of `pool_id` in `snapshot`, ascending by credential, or `None` until
 		/// all of that snapshot's rows are in.
-		fn stake_rows(
-			snapshot: McEpochNumber,
-			pool_id: MainchainKeyHash,
-		) -> Option<Vec<(StakeCredential, u64)>>;
+		fn stake_rows(snapshot: McEpochNumber, pool_id: MainchainKeyHash) -> Option<Vec<PoolRow>>;
 	}
 }

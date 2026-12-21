@@ -4,7 +4,8 @@
 --   after the snapshot point. Stake: two keys and a script in epoch 8, one key in epoch 9.
 -- Pool B (0xb0..): certificate in epoch 3, retirement announced in 5 for epoch 7: retired.
 -- Pool C (0xc0..): retirement announced in 4 for epoch 6, re-registered in 5 at 0.01:
---   registered.
+--   registered. No stake; its owners are key 03, delegated to pool B, and key 05, delegated
+--   nowhere.
 -- Pool D (0xd0..): first certificate in epoch 8: not registered at the snapshot point.
 INSERT INTO block (id, hash, epoch_no, block_no) VALUES
   (1, decode(repeat('01', 32), 'hex'), NULL, NULL),
@@ -33,7 +34,8 @@ INSERT INTO stake_address (id, hash_raw) VALUES
   (1, decode('e0' || repeat('02', 28), 'hex')),
   (2, decode('e0' || repeat('01', 28), 'hex')),
   (3, decode('e0' || repeat('03', 28), 'hex')),
-  (4, decode('f0' || repeat('00', 28), 'hex'));
+  (4, decode('f0' || repeat('00', 28), 'hex')),
+  (5, decode('e0' || repeat('05', 28), 'hex'));
 INSERT INTO pool_update (id, hash_id, margin, registered_tx_id) VALUES
   (1, 1, 0.1, 1),
   (2, 1, 0.5, 7),
@@ -42,7 +44,7 @@ INSERT INTO pool_update (id, hash_id, margin, registered_tx_id) VALUES
   (5, 3, 0.01, 6),
   (6, 4, 0.2, 8);
 INSERT INTO pool_owner (id, addr_id, pool_update_id) VALUES
-  (1, 1, 1), (2, 2, 1), (3, 3, 2);
+  (1, 1, 1), (2, 2, 1), (3, 3, 2), (4, 3, 5), (5, 5, 5);
 INSERT INTO pool_retire (id, hash_id, announced_tx_id, retiring_epoch) VALUES
   (1, 2, 5, 7),
   (2, 3, 4, 6);

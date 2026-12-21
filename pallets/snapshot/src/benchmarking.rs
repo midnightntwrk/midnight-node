@@ -62,14 +62,18 @@ fn snapshot_due<T: Config>(n: u32, p: u32) -> StakeRowsBatch<T> {
 				delegator_count: delegators,
 				status: PoolStatus::Registered,
 				margin: (1, 10),
-				owners: BoundedVec::new(),
 				terms: CandidateTerms { reward_address: [0; 32], fixed_cost: 0 },
 			},
 		);
 		rows.extend((0..delegators).map(|j| {
 			let mut credential = [0u8; 28];
 			credential[..4].copy_from_slice(&j.to_be_bytes());
-			StakeRow { pool_id: *pool, credential: StakeCredential::Key(credential), lovelace }
+			StakeRow {
+				pool_id: *pool,
+				credential: StakeCredential::Key(credential),
+				lovelace,
+				is_owner: false,
+			}
 		}));
 	}
 	PoolStakeCount::<T>::insert(SNAPSHOT, p);

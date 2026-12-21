@@ -14,13 +14,18 @@
 use crate::mock::*;
 use crate::*;
 use frame_support::traits::Hooks;
-use midnight_primitives_snapshot::{SnapshotLock, StakeCredential};
+use midnight_primitives_snapshot::{PoolRow, SnapshotLock, StakeCredential};
 use sidechain_domain::{MainchainKeyHash, McEpochNumber, UtxoId};
 
 const A: MainchainKeyHash = MainchainKeyHash([1; 28]);
 const B: MainchainKeyHash = MainchainKeyHash([2; 28]);
 const C: MainchainKeyHash = MainchainKeyHash([3; 28]);
 const OWNER: StakeCredential = StakeCredential::Key([10; 28]);
+
+/// A row of pool A: an owner row for `OWNER`.
+fn row(credential: StakeCredential, lovelace: u64) -> PoolRow {
+	PoolRow { credential, lovelace, is_owner: credential == OWNER }
+}
 const D1: StakeCredential = StakeCredential::Key([11; 28]);
 const D2: StakeCredential = StakeCredential::Key([12; 28]);
 const A_ADDRESS: [u8; 32] = [0xa0; 32];
@@ -51,12 +56,11 @@ fn snapshot() {
 					reward_address: A_ADDRESS,
 					fixed_cost: 100_000,
 					margin: (1, 10),
-					owners: vec![[10; 28]],
 					reward_stake: 1_000,
 					ada_reward_weight: (1, 1),
 					cnight_reward_weight: (1, 1),
 				},
-				rows: vec![vec![(OWNER, 200), (D1, 300)], vec![(D2, 100)]],
+				rows: vec![vec![row(OWNER, 200), row(D1, 300)], vec![row(D2, 100)]],
 				locks: vec![SnapshotLock {
 					utxo: LOCK,
 					owner: D1,
@@ -72,7 +76,6 @@ fn snapshot() {
 					reward_address: B_ADDRESS,
 					fixed_cost: 1_000,
 					margin: (0, 1),
-					owners: vec![],
 					reward_stake: 0,
 					ada_reward_weight: (1, 1),
 					cnight_reward_weight: (1, 1),

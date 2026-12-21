@@ -43,7 +43,6 @@ impl SnapshotDataSource for SnapshotDataSourceMock {
 					delegator_count: 0,
 					status: midnight_primitives_snapshot::PoolStatus::Registered,
 					margin: (0, 1),
-					owners: Vec::new(),
 				})
 				.collect(),
 		})

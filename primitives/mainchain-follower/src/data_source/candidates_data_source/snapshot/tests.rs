@@ -66,7 +66,6 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 				delegator_count: 3,
 				status: PoolStatus::Registered,
 				margin: (1, 10),
-				owners: vec![[0x01; 28], [0x02; 28]],
 			},
 			PoolStakeHeader {
 				pool_id: pool(0xb0),
@@ -74,15 +73,14 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 				delegator_count: 1,
 				status: PoolStatus::PoolRetiredOnCardano,
 				margin: (1, 4),
-				owners: vec![],
 			},
+			// Its two owners have no stake in it: one row of 0 each.
 			PoolStakeHeader {
 				pool_id: pool(0xc0),
 				ada: 0,
-				delegator_count: 0,
+				delegator_count: 2,
 				status: PoolStatus::Registered,
 				margin: (1, 100),
-				owners: vec![],
 			},
 			PoolStakeHeader {
 				pool_id: pool(0xd0),
@@ -90,7 +88,6 @@ async fn reads_stake_and_the_certificate_at_the_snapshot_point() {
 				delegator_count: 0,
 				status: PoolStatus::PoolRetiredOnCardano,
 				margin: (0, 1),
-				owners: vec![],
 			},
 		]
 	);
@@ -160,7 +157,11 @@ mod stake_rows {
 	}
 
 	fn row(pool_byte: u8, credential: StakeCredential, lovelace: u64) -> StakeRow {
-		StakeRow { pool_id: pool(pool_byte), credential, lovelace }
+		StakeRow { pool_id: pool(pool_byte), credential, lovelace, is_owner: false }
+	}
+
+	fn owner_row(pool_byte: u8, key: u8, lovelace: u64) -> StakeRow {
+		StakeRow { is_owner: true, ..row(pool_byte, StakeCredential::Key([key; 28]), lovelace) }
 	}
 
 	async fn rows(request: &StakeRowsRequest) -> Vec<StakeRow> {
@@ -174,8 +175,8 @@ mod stake_rows {
 		assert_eq!(
 			rows(&request(&[0xa0, 0xb0], None, 10)).await,
 			vec![
-				row(0xa0, StakeCredential::Key([0x01; 28]), 200),
-				row(0xa0, StakeCredential::Key([0x02; 28]), 100),
+				owner_row(0xa0, 0x01, 200),
+				owner_row(0xa0, 0x02, 100),
 				row(0xa0, StakeCredential::Script([0x00; 28]), 7),
 				row(0xb0, StakeCredential::Key([0x03; 28]), 50),
 			]
@@ -186,10 +187,7 @@ mod stake_rows {
 	async fn pages_follow_the_cursor_into_the_next_pool() {
 		assert_eq!(
 			rows(&request(&[0xa0, 0xb0], None, 2)).await,
-			vec![
-				row(0xa0, StakeCredential::Key([0x01; 28]), 200),
-				row(0xa0, StakeCredential::Key([0x02; 28]), 100),
-			]
+			vec![owner_row(0xa0, 0x01, 200), owner_row(0xa0, 0x02, 100)]
 		);
 		assert_eq!(
 			rows(&request(&[0xa0, 0xb0], Some(StakeCredential::Key([0x02; 28])), 2)).await,
@@ -205,6 +203,23 @@ mod stake_rows {
 		assert_eq!(
 			rows(&request(&[0xb0], None, 10)).await,
 			vec![row(0xb0, StakeCredential::Key([0x03; 28]), 50)]
+		);
+	}
+
+	#[tokio::test]
+	async fn owners_without_an_entry_for_the_pool_get_a_row_of_0() {
+		// Key 03 delegates to pool B, key 05 nowhere; pool B's row of key 03 is no owner row.
+		assert_eq!(
+			rows(&request(&[0xb0, 0xc0], None, 10)).await,
+			vec![
+				row(0xb0, StakeCredential::Key([0x03; 28]), 50),
+				owner_row(0xc0, 0x03, 0),
+				owner_row(0xc0, 0x05, 0),
+			]
+		);
+		assert_eq!(
+			rows(&request(&[0xc0], Some(StakeCredential::Key([0x03; 28])), 10)).await,
+			vec![owner_row(0xc0, 0x05, 0)]
 		);
 	}
 }

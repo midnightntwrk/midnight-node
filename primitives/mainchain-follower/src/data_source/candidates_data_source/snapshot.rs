@@ -13,6 +13,12 @@
 
 //! Reading a NIGHT stake snapshot from db-sync (MIP rules 16, 18, 19 and 23): Phase 1's
 //! pool stake headers and Phase 2's stake rows.
+//!
+//! A pool's rows are its entries in the stake distribution, each flagged when its credential
+//! owns the pool's certificate at the snapshot point, plus a row of 0 lovelace for each owner
+//! of that certificate the distribution does not delegate to the pool. Phase 1 counts the
+//! latter into the header's delegator count, and Phase 2 reads them, through the same
+//! certificate.
 
 use super::{CandidatesDataSourceImpl, observed_async_trait};
 use crate::SnapshotDataSource;
@@ -24,7 +30,7 @@ use midnight_primitives_snapshot::{
 };
 use sidechain_domain::{MainchainKeyHash, McBlockHash, McEpochNumber};
 use sqlx::{Pool, Postgres};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 observed_async_trait!(
 impl SnapshotDataSource for CandidatesDataSourceImpl {
@@ -64,6 +70,8 @@ pub(crate) struct StakeDistributionRow {
 	pub credential: Vec<u8>,
 	/// Lovelace, as decimal text.
 	pub lovelace: String,
+	/// Whether the credential owns the pool's certificate at the snapshot point.
+	pub is_owner: bool,
 }
 
 impl TryFrom<StakeDistributionRow> for StakeRow {
@@ -82,13 +90,19 @@ impl TryFrom<StakeDistributionRow> for StakeRow {
 			.lovelace
 			.parse::<u64>()
 			.map_err(|e| format!("stake {:?}: {e}", row.lovelace))?;
-		Ok(StakeRow { pool_id: MainchainKeyHash(row.pool_hash), credential, lovelace })
+		Ok(StakeRow {
+			pool_id: MainchainKeyHash(row.pool_hash),
+			credential,
+			lovelace,
+			is_owner: row.is_owner,
+		})
 	}
 }
 
-/// The next rows of the stake distribution Ariadne reads for `request.snapshot`, for
-/// `request.pools`, after `request.after` in the first of them, in the order Phase 2 walks:
-/// pool, then credential kind, then credential hash, as `StakeCredential` orders.
+/// The next rows of `request.pools` in `request.snapshot`, after `request.after` in the first of
+/// them, in the order Phase 2 walks: pool, then credential kind, then credential hash, as
+/// `StakeCredential` orders. Their entries in the stake distribution Ariadne reads, and a row of
+/// 0 for each owner of the pool's certificate at the snapshot point that has no entry there.
 pub(crate) async fn read_stake_rows(
 	pool: &Pool<Postgres>,
 	request: &StakeRowsRequest,
@@ -103,16 +117,55 @@ pub(crate) async fn read_stake_rows(
 		Some(StakeCredential::Key(hash)) => (0, hash.to_vec()),
 		Some(StakeCredential::Script(hash)) => (1, hash.to_vec()),
 	};
+	// The certificate is chosen as `read_pool_stake` chooses it, so the owner rows added here
+	// are those Phase 1 counted.
 	sqlx::query_as::<_, StakeDistributionRow>(
-		"SELECT * FROM (
+		"WITH certificates AS (
+			SELECT DISTINCT ON (pool_update.hash_id)
+				pool_update.hash_id AS pool_id,
+				pool_update.id AS update_id
+			FROM pool_update
+			INNER JOIN pool_hash ON pool_hash.id = pool_update.hash_id
+			INNER JOIN tx ON tx.id = pool_update.registered_tx_id
+			INNER JOIN block ON block.id = tx.block_id
+			WHERE pool_hash.hash_raw = ANY($2) AND COALESCE(block.epoch_no, 0) <= $7
+			ORDER BY pool_update.hash_id, pool_update.registered_tx_id DESC,
+				pool_update.cert_index DESC
+		),
+		owners AS (
+			SELECT DISTINCT certificates.pool_id, pool_owner.addr_id
+			FROM certificates
+			INNER JOIN pool_owner ON pool_owner.pool_update_id = certificates.update_id
+		),
+		distribution AS (
+			SELECT epoch_stake.pool_id, epoch_stake.addr_id, epoch_stake.amount
+			FROM epoch_stake
+			INNER JOIN pool_hash ON pool_hash.id = epoch_stake.pool_id
+			WHERE epoch_stake.epoch_no = $1 AND pool_hash.hash_raw = ANY($2)
+		),
+		entries AS (
+			SELECT distribution.pool_id, distribution.addr_id,
+				CAST(distribution.amount AS NUMERIC) AS amount,
+				owners.addr_id IS NOT NULL AS is_owner
+			FROM distribution
+			LEFT JOIN owners ON owners.pool_id = distribution.pool_id
+				AND owners.addr_id = distribution.addr_id
+			UNION ALL
+			SELECT owners.pool_id, owners.addr_id, CAST(0 AS NUMERIC) AS amount, TRUE AS is_owner
+			FROM owners
+			LEFT JOIN distribution ON distribution.pool_id = owners.pool_id
+				AND distribution.addr_id = owners.addr_id
+			WHERE distribution.addr_id IS NULL
+		)
+		SELECT * FROM (
 			SELECT pool_hash.hash_raw AS pool_hash,
 				(get_byte(stake_address.hash_raw, 0) & 16) >> 4 AS kind,
 				substring(stake_address.hash_raw from 2) AS credential,
-				CAST(epoch_stake.amount AS TEXT) AS lovelace
-			FROM epoch_stake
-			INNER JOIN pool_hash ON pool_hash.id = epoch_stake.pool_id
-			INNER JOIN stake_address ON stake_address.id = epoch_stake.addr_id
-			WHERE epoch_stake.epoch_no = $1 AND pool_hash.hash_raw = ANY($2)
+				CAST(entries.amount AS TEXT) AS lovelace,
+				entries.is_owner AS is_owner
+			FROM entries
+			INNER JOIN pool_hash ON pool_hash.id = entries.pool_id
+			INNER JOIN stake_address ON stake_address.id = entries.addr_id
 		) AS rows
 		WHERE (rows.pool_hash::bytea, rows.kind, rows.credential) > ($3::bytea, $4::int, $5::bytea)
 		ORDER BY rows.pool_hash, rows.kind, rows.credential
@@ -124,6 +177,7 @@ pub(crate) async fn read_stake_rows(
 	.bind(after_kind)
 	.bind(after_hash)
 	.bind(i64::from(request.max_rows))
+	.bind(EpochNumber(request.snapshot.0.saturating_sub(SNAPSHOT_POINT_EPOCH_OFFSET)))
 	.fetch_all(pool)
 	.await
 }
@@ -161,6 +215,8 @@ pub(crate) struct OwnerRow {
 	pub update_id: i64,
 	/// The owner's stake address without its header byte: its key hash.
 	pub owner: Vec<u8>,
+	/// Whether the stake distribution has an entry of the owner for the certificate's pool.
+	pub staked: bool,
 }
 
 /// A retirement certificate announced by the snapshot point.
@@ -219,12 +275,20 @@ pub(crate) async fn read_pool_stake(
 	let update_ids: Vec<i64> = certificates.iter().map(|c| c.update_id).collect();
 	let owners = sqlx::query_as::<_, OwnerRow>(
 		"SELECT pool_owner.pool_update_id AS update_id,
-			substring(stake_address.hash_raw from 2) AS owner
+			substring(stake_address.hash_raw from 2) AS owner,
+			EXISTS (
+				SELECT 1 FROM epoch_stake
+				WHERE epoch_stake.epoch_no = $2
+					AND epoch_stake.pool_id = pool_update.hash_id
+					AND epoch_stake.addr_id = pool_owner.addr_id
+			) AS staked
 		FROM pool_owner
+		INNER JOIN pool_update ON pool_update.id = pool_owner.pool_update_id
 		INNER JOIN stake_address ON stake_address.id = pool_owner.addr_id
 		WHERE pool_owner.pool_update_id = ANY($1)",
 	)
 	.bind(&update_ids)
+	.bind(stake_epoch)
 	.fetch_all(pool)
 	.await?;
 
@@ -252,6 +316,9 @@ pub(crate) async fn read_pool_stake(
 /// no retirement announced after that certificate took effect by the start of `S - 3`; a
 /// later certificate cancels an earlier retirement, as in the ledger. A pool with no
 /// certificate by then is not registered, and has no margin or owners.
+///
+/// A pool's delegator count is its entries in the stake distribution plus the owners of its
+/// certificate without one: the rows Phase 2 reads for it.
 pub(crate) fn assemble_pool_stake_headers(
 	snapshot: McEpochNumber,
 	pools: &[MainchainKeyHash],
@@ -268,13 +335,15 @@ pub(crate) fn assemble_pool_stake_headers(
 		.collect::<Result<_, String>>()?;
 	let certificates: BTreeMap<[u8; 28], CertificateRow> =
 		rows.certificates.into_iter().map(|c| (c.pool_hash, c)).collect();
-	let mut owners: BTreeMap<i64, Vec<[u8; 28]>> = BTreeMap::new();
+	let mut unstaked_owners: BTreeMap<i64, BTreeSet<[u8; 28]>> = BTreeMap::new();
 	for row in rows.owners {
 		let owner: [u8; 28] = row
 			.owner
 			.try_into()
 			.map_err(|o: Vec<u8>| format!("owner of {} bytes, not 28", o.len()))?;
-		owners.entry(row.update_id).or_default().push(owner);
+		if !row.staked {
+			unstaked_owners.entry(row.update_id).or_default().insert(owner);
+		}
 	}
 	// The epoch right after the snapshot point: a retirement in effect from its start had
 	// taken effect at the point.
@@ -291,7 +360,6 @@ pub(crate) fn assemble_pool_stake_headers(
 					delegator_count,
 					status: PoolStatus::PoolRetiredOnCardano,
 					margin: (0, 1),
-					owners: Vec::new(),
 				});
 			};
 			let retired = rows.retirements.iter().any(|r| {
@@ -299,9 +367,11 @@ pub(crate) fn assemble_pool_stake_headers(
 					&& r.tx_id > certificate.tx_id
 					&& i64::from(r.retiring_epoch) <= effective_by
 			});
-			let mut owners = owners.get(&certificate.update_id).cloned().unwrap_or_default();
-			owners.sort();
-			owners.dedup();
+			let unstaked = unstaked_owners.get(&certificate.update_id).map_or(0, |o| o.len());
+			let delegator_count = u32::try_from(unstaked)
+				.ok()
+				.and_then(|unstaked| delegator_count.checked_add(unstaked))
+				.ok_or_else(|| format!("pool {pool_id:?} has more rows than u32 counts"))?;
 			Ok(PoolStakeHeader {
 				pool_id: *pool_id,
 				ada,
@@ -312,7 +382,6 @@ pub(crate) fn assemble_pool_stake_headers(
 					PoolStatus::Registered
 				},
 				margin: margin_fraction(certificate.margin)?,
-				owners,
 			})
 		})
 		.collect::<Result<Vec<_>, String>>()?;

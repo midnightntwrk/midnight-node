@@ -68,8 +68,8 @@
 //! the share goes to escrow under the credential (NIGHT block rewards MIP, Epoch reward split).
 //! The lock pass records, per snapshot, the address each owner's address locks name per pool
 //! ([`DelegatorAddresses`]) and across all pools ([`OwnerAddresses`]); the latter decides where
-//! a credential's escrow is released to. The rows of a pool's certificate owners are its
-//! pledge, not delegators.
+//! a credential's escrow is released to. A pool's owner rows, those of its certificate's
+//! owners, are its pledge, not delegators.
 //!
 //! [`Escrow`] holds the balances. The rewards pallet credits them through
 //! [`Pallet::credit_escrow`] and releases them through [`Pallet::release_escrow`] as it settles
@@ -198,7 +198,7 @@ pub mod pallet {
 	use crate::weights::WeightInfo;
 	use alloc::vec::Vec;
 	use midnight_primitives_snapshot::{
-		CandidateTerms, DelegatorPayee, DelegatorPayout, LockAddresses, PoolPayees,
+		CandidateTerms, DelegatorPayee, DelegatorPayout, LockAddresses, PoolPayees, PoolRow,
 		PoolStakeHeader, PoolStakeHeaders, PoolStatus, SNAPSHOT_POINT_EPOCH_OFFSET, SnapshotLock,
 		SnapshotPool, StakeCredential, StakeRow, StakeRowsPage, StakeRowsRequest, StakeWeights,
 	};
@@ -211,8 +211,7 @@ pub mod pallet {
 	pub type StakeRowsBatch<T> = BoundedVec<StakeRow, <T as Config>::MaxStakeRowsPerBlock>;
 
 	/// The rows of one pool that one page carried.
-	pub type StakeRowsChunk<T> =
-		BoundedVec<(StakeCredential, u64), <T as Config>::MaxStakeRowsPerBlock>;
+	pub type StakeRowsChunk<T> = BoundedVec<PoolRow, <T as Config>::MaxStakeRowsPerBlock>;
 
 	const STORAGE_VERSION: StorageVersion = StorageVersion::new(0);
 
@@ -245,10 +244,6 @@ pub mod pallet {
 		#[pallet::constant]
 		type MaxPoolsPerSnapshot: Get<u32>;
 
-		/// How many owners a pool's certificate may name.
-		#[pallet::constant]
-		type MaxOwnersPerPool: Get<u32>;
-
 		/// How many stake rows one block may carry.
 		#[pallet::constant]
 		type MaxStakeRowsPerBlock: Get<u32>;
@@ -261,18 +256,15 @@ pub mod pallet {
 	#[derive(
 		Clone, Debug, PartialEq, Eq, Encode, Decode, DecodeWithMemTracking, TypeInfo, MaxEncodedLen,
 	)]
-	#[scale_info(skip_type_params(MaxOwners))]
-	pub struct PoolStake<MaxOwners: Get<u32>> {
+	pub struct PoolStake {
 		/// `ada(O)` in lovelace.
 		pub ada: u64,
-		/// How many stake credentials delegate to the pool.
+		/// How many rows the pool has: its delegators and its certificate's other owners.
 		pub delegator_count: u32,
 		/// Whether Cardano held the pool as registered at the snapshot point.
 		pub status: PoolStatus,
 		/// The certificate's margin, numerator then denominator.
 		pub margin: (u64, u64),
-		/// The certificate's owners, ascending.
-		pub owners: BoundedVec<[u8; 28], MaxOwners>,
 		/// The pool's reward address and fixed cost in the snapshot.
 		pub terms: CandidateTerms,
 	}
@@ -317,7 +309,7 @@ pub mod pallet {
 		McEpochNumber,
 		Blake2_128Concat,
 		MainchainKeyHash,
-		PoolStake<T::MaxOwnersPerPool>,
+		PoolStake,
 		OptionQuery,
 	>;
 
@@ -330,7 +322,7 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type NextSnapshot<T: Config> = StorageValue<_, McEpochNumber, OptionQuery>;
 
-	/// Each snapshot's registered candidates that have delegators, ascending: the pools
+	/// Each snapshot's registered candidates that have rows, ascending: the pools
 	/// Phase 2 walks.
 	#[pallet::storage]
 	pub type RowsPools<T: Config> = StorageMap<
@@ -810,11 +802,6 @@ pub mod pallet {
 				if denominator == 0 || numerator > denominator {
 					return refuse("a margin is not a fraction of 0 to 1");
 				}
-				if header.owners.len() > T::MaxOwnersPerPool::get() as usize
-					|| !header.owners.windows(2).all(|w| w[0] < w[1])
-				{
-					return refuse("a pool's owners exceed the bound or are not ascending");
-				}
 			}
 			let Ok(pools) = PoolStakeBatch::<T>::try_from(pools) else {
 				return refuse("more candidates than MaxPoolsPerSnapshot");
@@ -854,8 +841,6 @@ pub mod pallet {
 						delegator_count: header.delegator_count,
 						status: header.status,
 						margin: header.margin,
-						// Bounded by `checked_pool_stake`.
-						owners: BoundedVec::truncate_from(header.owners),
 						terms: candidate.terms,
 					},
 				);
@@ -1072,7 +1057,7 @@ pub mod pallet {
 		}
 
 		/// The ADA delegators of `pool_id` in `snapshot`, each with where its share goes, and
-		/// the pool's pledge: the rows of its certificate owners, who are not paid as
+		/// the pool's pledge: its owner rows, those of its certificate's owners, who are not paid as
 		/// delegators. `None` until the snapshot's rows and lock pass are both in.
 		pub fn pool_payees(
 			snapshot: McEpochNumber,
@@ -1081,12 +1066,10 @@ pub mod pallet {
 			if !LocksComplete::<T>::get(snapshot) {
 				return None;
 			}
-			let stake = PoolStakes::<T>::get(snapshot, pool_id)?;
 			let mut pledge: u64 = 0;
 			let mut delegators = Vec::new();
-			for (credential, lovelace) in Self::stake_rows(snapshot, pool_id)? {
-				if matches!(credential, StakeCredential::Key(hash) if stake.owners.contains(&hash))
-				{
+			for PoolRow { credential, lovelace, is_owner } in Self::stake_rows(snapshot, pool_id)? {
+				if is_owner {
 					pledge = pledge.saturating_add(lovelace);
 					continue;
 				}
@@ -1336,7 +1319,7 @@ pub mod pallet {
 			rows: &[StakeRow],
 		) -> Option<(
 			RowsCursor,
-			Vec<(MainchainKeyHash, u32, Vec<(StakeCredential, u64)>)>,
+			Vec<(MainchainKeyHash, u32, Vec<PoolRow>)>,
 			Vec<(MainchainKeyHash, u32)>,
 		)> {
 			let refuse = |why: &str| {
@@ -1357,7 +1340,7 @@ pub mod pallet {
 			let pools = RowsPools::<T>::get(snapshot).unwrap_or_default();
 			let header = |pool: &MainchainKeyHash| PoolStakes::<T>::get(snapshot, pool);
 
-			let mut chunks: Vec<(MainchainKeyHash, u32, Vec<(StakeCredential, u64)>)> = Vec::new();
+			let mut chunks: Vec<(MainchainKeyHash, u32, Vec<PoolRow>)> = Vec::new();
 			// Pools whose rows this page completes, with their chunk count.
 			let mut completed: Vec<(MainchainKeyHash, u32)> = Vec::new();
 			for row in rows {
@@ -1369,6 +1352,10 @@ pub mod pallet {
 				}
 				if cursor.after.is_some_and(|after| row.credential <= after) {
 					return refuse("rows not ascending by credential");
+				}
+				// A certificate names its owners by stake key hash.
+				if row.is_owner && !matches!(row.credential, StakeCredential::Key(_)) {
+					return refuse("an owner row of a stake script");
 				}
 				let Some(stake) = header(&pool) else {
 					return refuse("a pool without a header");
@@ -1383,12 +1370,8 @@ pub mod pallet {
 					return refuse("a pool's rows exceed its delegator count");
 				}
 				match chunks.last_mut() {
-					Some((p, _, chunk)) if *p == pool => chunk.push((row.credential, row.lovelace)),
-					_ => chunks.push((
-						pool,
-						cursor.chunks,
-						alloc::vec![(row.credential, row.lovelace)],
-					)),
+					Some((p, _, chunk)) if *p == pool => chunk.push(row.into()),
+					_ => chunks.push((pool, cursor.chunks, alloc::vec![row.into()])),
 				}
 				if cursor.rows == stake.delegator_count {
 					if cursor.lovelace != stake.ada {
@@ -1425,10 +1408,10 @@ pub mod pallet {
 			for (pool, index, chunk) in chunks {
 				if let Some(weights) = weights {
 					let (ada_stake, reward_stake) =
-						chunk.iter().fold((0u128, 0u128), |(stake, reward), (_, lovelace)| {
+						chunk.iter().fold((0u128, 0u128), |(stake, reward), row| {
 							(
-								stake.saturating_add(weights.ada_term(*lovelace)),
-								reward.saturating_add(weights.ada_reward_term(*lovelace)),
+								stake.saturating_add(weights.ada_term(row.lovelace)),
+								reward.saturating_add(weights.ada_reward_term(row.lovelace)),
 							)
 						});
 					PoolAdaStake::<T>::mutate(snapshot, pool, |sum| {
@@ -1468,7 +1451,6 @@ pub mod pallet {
 						delegator_count: stake.delegator_count,
 						status: stake.status,
 						margin: stake.margin,
-						owners: stake.owners.into_inner(),
 					},
 					terms: stake.terms,
 					cnight: locks_complete.then(|| PoolCnight::<T>::get(snapshot, pool_id)),
@@ -1499,11 +1481,11 @@ pub mod pallet {
 		}
 
 		/// The rows of `pool_id` in `snapshot`, ascending by credential, once all of the
-		/// snapshot's rows are in. A candidate with no delegators has none.
+		/// snapshot's rows are in. A candidate with no delegators and no owners has none.
 		pub fn stake_rows(
 			snapshot: McEpochNumber,
 			pool_id: MainchainKeyHash,
-		) -> Option<Vec<(StakeCredential, u64)>> {
+		) -> Option<Vec<PoolRow>> {
 			if !StakeRowsComplete::<T>::get(snapshot) {
 				return None;
 			}
@@ -1520,7 +1502,7 @@ pub mod pallet {
 	#[cfg(feature = "runtime-benchmarks")]
 	impl<T: Config> Pallet<T> {
 		/// Stores `pool` as a registered candidate of `snapshot`, which is then ready and
-		/// complete: its header with `terms`, `margin` and `owners`, `rows` as its stake rows,
+		/// complete: its header with `terms` and `margin`, `rows` as its stake rows,
 		/// `locks` as its counting locks, each of `addresses` as the one address a credential's
 		/// address locks name for the pool and across pools, and `weights`.
 		#[allow(clippy::too_many_arguments)]
@@ -1529,8 +1511,7 @@ pub mod pallet {
 			pool: MainchainKeyHash,
 			terms: CandidateTerms,
 			margin: (u64, u64),
-			owners: Vec<[u8; 28]>,
-			rows: Vec<(StakeCredential, u64)>,
+			rows: Vec<PoolRow>,
 			locks: Vec<SnapshotLock>,
 			addresses: Vec<(StakeCredential, [u8; 32])>,
 			weights: StakeWeights,
@@ -1540,16 +1521,15 @@ pub mod pallet {
 				snapshot,
 				pool,
 				PoolStake {
-					ada: rows.iter().map(|(_, lovelace)| *lovelace).sum(),
+					ada: rows.iter().map(|row| row.lovelace).sum(),
 					delegator_count: rows.len() as u32,
 					status: PoolStatus::Registered,
 					margin,
-					owners: BoundedVec::truncate_from(owners),
 					terms,
 				},
 			);
 			let ada_reward: u128 =
-				rows.iter().map(|(_, lovelace)| weights.ada_reward_term(*lovelace)).sum();
+				rows.iter().map(|row| weights.ada_reward_term(row.lovelace)).sum();
 			let lock_reward: u128 =
 				locks.iter().map(|lock| weights.cnight_reward_term(lock.cnight)).sum();
 			PoolAdaRewardStake::<T>::insert(snapshot, pool, ada_reward);
