@@ -16,7 +16,12 @@
 
 #![allow(deprecated)]
 
-use frame_support::{assert_ok, storage::with_storage_layer, traits::OnFinalize};
+use frame_support::{
+	assert_ok,
+	dispatch::GetDispatchInfo as _,
+	storage::with_storage_layer,
+	traits::{OnFinalize, PalletInfoAccess},
+};
 use midnight_node_ledger::{
 	has_ledger_state, latest::storage::get_state_root_count, types::active_version::BlockContext,
 };
@@ -28,15 +33,46 @@ use pallet_midnight::{
 	Call as MidnightCall,
 	mock::{self, RuntimeOrigin, Test},
 };
+use parity_scale_codec::Encode as _;
 use sp_runtime::{
-	DispatchError,
-	traits::ValidateUnsigned,
+	DispatchError, ModuleInvalidity,
+	traits::DispatchTransaction as _,
 	transaction_validity::{InvalidTransaction, TransactionSource, TransactionValidityError},
 };
 
 /// `LedgerApiError::NoLedgerState`'s wire code — what an unresolvable state key looks
 /// like from the mempool.
 const NO_LEDGER_STATE: u8 = 151;
+
+fn validate(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
+	frame_system::AuthorizeCall::<Test>::new()
+		.validate_only(
+			RuntimeOrigin::none(),
+			call,
+			&call.get_dispatch_info(),
+			call.encoded_size(),
+			TransactionSource::External,
+			0,
+		)
+		.map(|_| ())
+}
+
+fn validate_in_block(call: &mock::RuntimeCall) -> Result<(), TransactionValidityError> {
+	frame_system::AuthorizeCall::<Test>::new()
+		.validate_only(
+			RuntimeOrigin::none(),
+			call,
+			&call.get_dispatch_info(),
+			call.encoded_size(),
+			TransactionSource::InBlock,
+			0,
+		)
+		.map(|_| ())
+}
+
+fn authorized() -> RuntimeOrigin {
+	frame_system::RawOrigin::Authorized.into()
+}
 
 fn init_ledger_state(block_context: BlockContext) {
 	let path_buf = tempfile::tempdir().unwrap().keep();
@@ -78,8 +114,10 @@ fn keep_alive_invariants() {
 	let (maintenance_tx, maintenance_ctx) =
 		midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(MAINTENANCE_TX);
 
-	let deploy_call = MidnightCall::<Test>::send_mn_transaction { midnight_tx: deploy_tx.clone() };
-	let store_call = MidnightCall::<Test>::send_mn_transaction { midnight_tx: store_tx.clone() };
+	let deploy_call: mock::RuntimeCall =
+		MidnightCall::send_mn_transaction { midnight_tx: deploy_tx.clone() }.into();
+	let store_call: mock::RuntimeCall =
+		MidnightCall::send_mn_transaction { midnight_tx: store_tx.clone() }.into();
 
 	mock::new_test_ext().execute_with(|| {
 		init_ledger_state(deploy_ctx.clone().into());
@@ -91,11 +129,8 @@ fn keep_alive_invariants() {
 			"genesis is persisted at rc=1 by alloc_with_initial_state"
 		);
 
-		assert_ok!(<mock::Midnight as ValidateUnsigned>::validate_unsigned(
-			TransactionSource::External,
-			&deploy_call
-		));
-		assert_ok!(<mock::Midnight as ValidateUnsigned>::pre_dispatch(&deploy_call));
+		assert_ok!(validate(&deploy_call));
+		assert_ok!(validate_in_block(&deploy_call));
 		assert_eq!(current_state_key(), genesis_key);
 		assert_eq!(
 			get_state_root_count(&genesis_key),
@@ -104,7 +139,7 @@ fn keep_alive_invariants() {
 		);
 
 		// Block 1: apply DEPLOY.
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), deploy_tx));
+		assert_ok!(mock::Midnight::send_mn_transaction(authorized(), deploy_tx));
 		let post_deploy_key = current_state_key();
 		assert_ne!(post_deploy_key, genesis_key);
 		assert_eq!(
@@ -126,19 +161,17 @@ fn keep_alive_invariants() {
 		// intermediate key, mid-block.
 		assert_ok!(mock::Midnight::get_ledger_state_root());
 		assert_ok!(mock::Midnight::get_transaction_cost(&store_tx));
-		// These fixtures' dust proofs don't survive `validate_unsigned`'s block-context
+		// These fixtures' dust proofs don't survive `validate`'s block-context
 		// skew, so only assert the state resolved: rejection is fine, `NoLedgerState` isn't.
-		for outcome in [
-			<mock::Midnight as ValidateUnsigned>::validate_unsigned(
-				TransactionSource::External,
-				&store_call,
-			)
-			.map(|_| ()),
-			<mock::Midnight as ValidateUnsigned>::pre_dispatch(&store_call),
-		] {
+		for outcome in [validate(&store_call), validate_in_block(&store_call)] {
 			assert_ne!(
 				outcome,
-				Err(TransactionValidityError::Invalid(InvalidTransaction::Custom(NO_LEDGER_STATE))),
+				Err(TransactionValidityError::Invalid(InvalidTransaction::Module(
+					ModuleInvalidity {
+						index: mock::Midnight::index() as u8,
+						error: NO_LEDGER_STATE.into(),
+					}
+				))),
 				"validation must resolve the intra-block intermediate tip"
 			);
 		}
@@ -165,7 +198,7 @@ fn keep_alive_invariants() {
 		);
 
 		// Block 2: apply STORE against the persisted tip.
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), store_tx));
+		assert_ok!(mock::Midnight::send_mn_transaction(authorized(), store_tx));
 		let post_store_key = current_state_key();
 		assert_eq!(get_state_root_count(&post_store_key), None, "intermediate, so not rooted");
 		assert!(has_ledger_state(false, &post_store_key));
@@ -178,7 +211,7 @@ fn keep_alive_invariants() {
 		assert!(!has_ledger_state(false, &post_store_key));
 
 		// Block 3: apply CHECK, then finalize into the parent of the fork below.
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), check_tx));
+		assert_ok!(mock::Midnight::send_mn_transaction(authorized(), check_tx));
 		let post_check_key = current_state_key();
 		assert_eq!(get_state_root_count(&post_check_key), None);
 		assert!(has_ledger_state(false, &post_check_key));
@@ -196,14 +229,14 @@ fn keep_alive_invariants() {
 		// A layer that fails after a successful apply reverts `StateKey`, but not the ledger.
 		let fork_parent = current_state_key();
 		let rolled_back = with_storage_layer(|| {
-			mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), maintenance_tx.clone())?;
+			mock::Midnight::send_mn_transaction(authorized(), maintenance_tx.clone())?;
 			Err::<(), _>(DispatchError::Other("roll back after a successful apply"))
 		});
 		assert!(rolled_back.is_err());
 		assert_eq!(current_state_key(), fork_parent, "the rollback reverts StateKey");
 
 		// Re-applying on the reverted key reproduces the rolled-back state, now held twice.
-		assert_ok!(mock::Midnight::send_mn_transaction(RuntimeOrigin::none(), maintenance_tx));
+		assert_ok!(mock::Midnight::send_mn_transaction(authorized(), maintenance_tx));
 		let replayed_key = current_state_key();
 		assert_ne!(replayed_key, fork_parent);
 		assert_eq!(get_state_root_count(&replayed_key), None, "still never rooted");

@@ -35,10 +35,10 @@ blake2 = "0.10.6"
 tracing = { workspace = true, default-features = true }
 tracing-subscriber = { workspace = true }
 midnight-node-e2e-macros = { path = "macros" }
+midnight-node-toolkit = { path = "../../util/toolkit" }
 reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
-midnight-node-toolkit = { path = "../../util/toolkit" }
 tempfile.workspace = true
 
 [[test]]

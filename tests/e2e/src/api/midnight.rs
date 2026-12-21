@@ -1179,8 +1179,9 @@ impl MidnightClient {
         Box<dyn std::error::Error>,
     > {
         let mn_tx = mn_meta::tx().midnight().send_mn_transaction(tx_bytes);
-        let unsigned_extrinsic = self.online_client().tx().await?.create_unsigned(&mn_tx)?;
-        Ok(unsigned_extrinsic.submit_and_watch().await?)
+        let tx_client = self.online_client().tx().await?;
+        let extrinsic = midnight_node_toolkit::sender::create_general(&tx_client, &mn_tx)?;
+        Ok(extrinsic.submit_and_watch().await?)
     }
 
     /// Submit a Midnight transaction expecting it to be rejected at pre_dispatch.
