@@ -8,7 +8,7 @@ use {
 	crate::authority_selection_inputs::AuthoritySelectionInputsCreationError,
 	sidechain_domain::mainchain_epoch::MainchainEpochDerivation,
 	sidechain_domain::*,
-	sp_api::ProvideRuntimeApi,
+	sp_api::{ApiExt, ProvideRuntimeApi},
 	sp_consensus_slots::Slot,
 	sp_inherents::{InherentData, InherentIdentifier},
 	sp_runtime::traits::Block as BlockT,
@@ -138,20 +138,61 @@ where
 			ScEpochNumber,
 		>,
 {
-	let next_unset_epoch = client.runtime_api().get_next_unset_epoch_number(parent_hash)?;
-
-	let for_sc_epoch_number = {
-		// A special case for the genesis committee (current epoch 0, next unset epoch 1).
-		// The genesis committee epoch is initialized with 0, so in the very first block we need to provide
-		// the epoch number based on the current slot number
-		if next_unset_epoch == ScEpochNumber(1) {
-			sc_slot_config.epoch_number(slot)
-		} else {
-			next_unset_epoch
-		}
-	};
+	let for_sc_epoch_number = selection_target_epoch::<Block, CommitteeMember, T>(
+		client,
+		sc_slot_config,
+		parent_hash,
+		slot,
+	)?;
 
 	sc_epoch_to_mc_epoch(for_sc_epoch_number, sc_slot_config, epoch_config)
+}
+
+/// The epoch that the block at `slot`, built on `parent_hash`, selects a committee for.
+///
+/// From API version 3 the runtime computes it, including the catch-up rotation and block 1's
+/// re-stamping of the genesis committees. Older runtimes keep the previous rule, which fetches
+/// inputs for the parent's next unset epoch and for block 1 uses the block's own epoch. Blocks
+/// already on chain were built with that rule and must still verify.
+#[cfg(feature = "std")]
+fn selection_target_epoch<Block, CommitteeMember, T>(
+	client: &T,
+	sc_slot_config: &ScSlotConfig,
+	parent_hash: <Block as BlockT>::Hash,
+	slot: Slot,
+) -> Result<ScEpochNumber, InherentProviderCreationError>
+where
+	Block: BlockT,
+	CommitteeMember: Decode + Encode + CommitteeMemberT,
+	CommitteeMember::AuthorityKeys: Decode + Encode,
+	CommitteeMember::AuthorityId: Decode + Encode,
+	T: ProvideRuntimeApi<Block> + Send + Sync,
+	T::Api: SessionValidatorManagementApi<
+			Block,
+			CommitteeMember,
+			AuthoritySelectionInputs,
+			ScEpochNumber,
+		>,
+{
+	let api = client.runtime_api();
+	let api_version = api
+		.api_version::<dyn SessionValidatorManagementApi<
+				Block,
+				CommitteeMember,
+				AuthoritySelectionInputs,
+				ScEpochNumber,
+			>>(parent_hash)?
+		.unwrap_or(1);
+	if api_version >= 3 {
+		return Ok(api.get_selection_target_epoch(parent_hash, ScSlotNumber(*slot))?);
+	}
+	let next_unset_epoch = api.get_next_unset_epoch_number(parent_hash)?;
+	// The genesis committees are stored with epoch 0, so the next unset epoch is 1 at genesis.
+	if next_unset_epoch == ScEpochNumber(1) {
+		Ok(sc_slot_config.epoch_number(slot))
+	} else {
+		Ok(next_unset_epoch)
+	}
 }
 
 #[cfg(feature = "std")]
@@ -314,7 +355,99 @@ mod tests {
 	}
 
 	fn client(next_unset_epoch_number: ScEpochNumber) -> TestApi {
-		TestApi { next_unset_epoch_number }
+		TestApi { next_unset_epoch_number, selection_target_epoch: next_unset_epoch_number }
+	}
+
+	fn permissioned_candidate(key: u8) -> PermissionedCandidateData {
+		PermissionedCandidateData {
+			sidechain_public_key: SidechainPublicKey(vec![key; 33]),
+			keys: CandidateKeys(vec![]),
+		}
+	}
+
+	/// After skipped epochs the next block's catch-up rotation moves the selection target
+	/// forward. The inputs come from the main chain epoch of that target, not of the parent's
+	/// next unset epoch, even when the two fall into different main chain epochs.
+	#[tokio::test]
+	async fn fetches_inputs_for_the_selection_target_epoch() {
+		// 10 partner chain epochs per main chain epoch: epoch 9 maps to main chain epoch 0,
+		// epoch 11 to main chain epoch 1.
+		let api = TestApi {
+			next_unset_epoch_number: ScEpochNumber(9),
+			selection_target_epoch: ScEpochNumber(11),
+		};
+		let data_source =
+			MockAuthoritySelectionDataSource::default().with_permissioned_candidates(vec![
+				Some(vec![permissioned_candidate(0)]),
+				Some(vec![permissioned_candidate(1)]),
+			]);
+		let ariadne_idp = AriadneInherentDataProvider::new(
+			&api,
+			&sc_slot_config(),
+			&epoch_config(),
+			H256::zero(),
+			// First slot of epoch 11, the block whose initialization catches up.
+			Slot::from(110u64),
+			&data_source,
+			McEpochNumber(5),
+		)
+		.await
+		.unwrap();
+
+		assert_eq!(
+			ariadne_idp.data.unwrap().permissioned_candidates,
+			vec![permissioned_candidate(1)]
+		);
+	}
+
+	/// Inputs for block 1, whose epoch is `block_epoch`, with permissioned candidate `n` in
+	/// main chain epoch `n`.
+	async fn first_block_inputs(block_epoch: u64) -> AuthoritySelectionInputs {
+		// At genesis the next unset epoch is 1. The runtime reports the epoch block 1 selects for.
+		let api = TestApi {
+			next_unset_epoch_number: ScEpochNumber(1),
+			selection_target_epoch: ScEpochNumber(block_epoch + 1),
+		};
+		let data_source =
+			MockAuthoritySelectionDataSource::default().with_permissioned_candidates(vec![
+				Some(vec![permissioned_candidate(0)]),
+				Some(vec![permissioned_candidate(1)]),
+			]);
+		AriadneInherentDataProvider::new(
+			&api,
+			&sc_slot_config(),
+			&epoch_config(),
+			H256::zero(),
+			Slot::from(block_epoch * 10),
+			&data_source,
+			McEpochNumber(5),
+		)
+		.await
+		.unwrap()
+		.data
+		.unwrap()
+	}
+
+	/// Block 1 selects for the epoch after its own. When that epoch starts in the next main
+	/// chain epoch, the inputs come from there, not from the main chain epoch of block 1.
+	#[tokio::test]
+	async fn first_block_fetches_inputs_for_the_epoch_after_its_own() {
+		// Epoch 9 maps to main chain epoch 0, epoch 10 to main chain epoch 1.
+		assert_eq!(
+			first_block_inputs(9).await.permissioned_candidates,
+			vec![permissioned_candidate(1)]
+		);
+	}
+
+	/// Control: both epochs start in the same main chain epoch, so the inputs are the same as
+	/// for block 1's own epoch.
+	#[tokio::test]
+	async fn first_block_inputs_within_one_main_chain_epoch() {
+		// Epochs 5 and 6 both map to main chain epoch 0.
+		assert_eq!(
+			first_block_inputs(5).await.permissioned_candidates,
+			vec![permissioned_candidate(0)]
+		);
 	}
 
 	fn epoch_config() -> MainchainEpochConfig {

@@ -1984,6 +1984,10 @@ impl_runtime_apis! {
 		fn get_next_unset_epoch_number() -> sidechain_domain::ScEpochNumber {
 			SessionCommitteeManagement::get_next_unset_epoch_number()
 		}
+		fn get_selection_target_epoch(slot: ScSlotNumber) -> sidechain_domain::ScEpochNumber {
+			let epoch = Sidechain::slots_per_epoch().epoch_number_from_sc_slot(slot);
+			SessionCommitteeManagement::selection_target_epoch_at(epoch)
+		}
 		fn calculate_committee(authority_selection_inputs: AuthoritySelectionInputs, sidechain_epoch: sidechain_domain::ScEpochNumber) -> Option<Vec<authority_selection_inherents::CommitteeMember<CrossChainPublic, opaque::SessionKeys>>> {
 			SessionCommitteeManagement::calculate_committee(authority_selection_inputs, sidechain_epoch)
 		}

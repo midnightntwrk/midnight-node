@@ -10,6 +10,7 @@ pub type Block = sp_runtime::generic::Block<
 #[derive(Clone)]
 pub struct TestApi {
 	pub next_unset_epoch_number: ScEpochNumber,
+	pub selection_target_epoch: ScEpochNumber,
 }
 
 impl sp_api::ProvideRuntimeApi<Block> for TestApi {
@@ -29,6 +30,9 @@ sp_api::mock_impl_runtime_apis! {
 		}
 		fn get_next_unset_epoch_number() -> sidechain_domain::ScEpochNumber {
 			self.next_unset_epoch_number
+		}
+		fn get_selection_target_epoch(_slot: ScSlotNumber) -> sidechain_domain::ScEpochNumber {
+			self.selection_target_epoch
 		}
 		fn calculate_committee(
 			_authority_selection_inputs: AuthoritySelectionInputs,
