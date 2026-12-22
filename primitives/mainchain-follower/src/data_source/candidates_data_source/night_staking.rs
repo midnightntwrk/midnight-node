@@ -311,8 +311,8 @@ fn decode_action(data: &PlutusData) -> Result<StakingAction, String> {
 }
 
 /// `DelegationLock { owner, pool_id, reward_address, return_address, unbond_at,
-/// attributes }`. `return_address` is the contract's alone; `attributes` defines no name
-/// Midnight reads (rule 13), but must be a map.
+/// attributes }`. `return_address` is only checked, as rule 2, Output, requires; Midnight does not
+/// use it. `attributes` defines no name Midnight reads (rule 13), but must be a map.
 pub(crate) fn decode_lock(data: &PlutusData) -> Result<DecodedLock, String> {
 	let (alternative, fields) = constructor(data, "DelegationLock")?;
 	if alternative != 0 || fields.len() != 6 {
@@ -331,6 +331,7 @@ pub(crate) fn decode_lock(data: &PlutusData) -> Result<DecodedLock, String> {
 		(1, none) if none.is_empty() => false,
 		_ => return Err("unbond_at is not an Option<Int>".into()),
 	};
+	check_return_address(&fields[3])?;
 	if fields[5].as_map().is_none() {
 		return Err("attributes is not a map".into());
 	}
@@ -340,6 +341,42 @@ pub(crate) fn decode_lock(data: &PlutusData) -> Result<DecodedLock, String> {
 		reward_address: fixed(&fields[2], "reward_address")?,
 		unbonding,
 	})
+}
+
+/// Rule 2, Output: `return_address` is an `Address`, as the contract's `expect` decodes it, whose
+/// payment credential holds a 28-byte hash.
+fn check_return_address(data: &PlutusData) -> Result<(), String> {
+	let credential = |data: &PlutusData, what: &str| match constructor(data, what)? {
+		(0 | 1, hash) if hash.len() == 1 && hash[0].as_bytes().is_some() => {
+			Ok(hash[0].as_bytes().unwrap_or_default())
+		},
+		_ => Err(format!("{what} is not a Credential")),
+	};
+	let (0, fields) = constructor(data, "return_address")? else {
+		return Err("return_address is not an Address".into());
+	};
+	let [payment, stake] = &fields[..] else {
+		return Err("return_address is not an Address".into());
+	};
+	let hash = credential(payment, "the return address's payment credential")?;
+	if hash.len() != 28 {
+		return Err(format!(
+			"the return address's payment credential is {} bytes, not 28",
+			hash.len()
+		));
+	}
+	let is_int = |data: &PlutusData| data.as_integer().is_some();
+	match constructor(stake, "the return address's stake credential")? {
+		(1, none) if none.is_empty() => Ok(()),
+		(0, some) if some.len() == 1 => match constructor(&some[0], "a stake credential")? {
+			(0, inline) if inline.len() == 1 => {
+				credential(&inline[0], "the return address's stake credential").map(|_| ())
+			},
+			(1, pointer) if pointer.len() == 3 && pointer.iter().all(is_int) => Ok(()),
+			_ => Err("the return address's stake credential is not a StakeCredential".into()),
+		},
+		_ => Err("the return address's stake credential is not an Option".into()),
+	}
 }
 
 fn plutus(cbor: &[u8]) -> Result<PlutusData, String> {
