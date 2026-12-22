@@ -8,4 +8,5 @@ federated-authority and candidates "latest UTxO" queries (`LIMIT 1`) could also 
 different row on each validator. All of them now break ties on the transaction hash, and the
 `LIMIT 1` queries also on the output index. Pre-Dijkstra results are unchanged.
 
+PR: https://github.com/midnightntwrk/midnight-node/pull/2653
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2467
