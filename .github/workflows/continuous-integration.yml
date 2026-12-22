@@ -1253,9 +1253,7 @@ jobs:
       packages: read
       contents: write
     outputs:
-      indexer_api_image: ${{ steps.image_meta.outputs.indexer_api_image }}
-      chain_indexer_image: ${{ steps.image_meta.outputs.chain_indexer_image }}
-      wallet_indexer_image: ${{ steps.image_meta.outputs.wallet_indexer_image }}
+      indexer_image: ${{ steps.image_meta.outputs.indexer_image }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 #v7.0.1
@@ -1273,16 +1271,14 @@ jobs:
         env:
           FORCE_REBUILD: ${{ github.event.inputs.force_rebuild }}
         run: |
-          # Use the indexer submodule's tree hash — indexer images depend on submodule content, not main repo
+          # Use the indexer submodule's tree hash — the indexer image depends on submodule content, not main repo
           content_hash=$(git -C indexer rev-parse "HEAD^{tree}" | cut -c1-12)
           registry="$GHCR_REGISTRY"
           if [ "$IS_FORK_PR" = "true" ]; then
             registry="${FORK_IMAGE_REGISTRY}/${GHCR_REGISTRY#ghcr.io/}"
           fi
           {
-            echo "indexer_api_image=${registry}/indexer-api:${content_hash}"
-            echo "chain_indexer_image=${registry}/chain-indexer:${content_hash}"
-            echo "wallet_indexer_image=${registry}/wallet-indexer:${content_hash}"
+            echo "indexer_image=${registry}/midnight-indexer:${content_hash}"
             echo "content_hash=${content_hash}"
           } >> "$GITHUB_OUTPUT"
 
@@ -1292,13 +1288,9 @@ jobs:
             exit 0
           fi
 
-          API_EXISTS=$(docker manifest inspect "${GHCR_REGISTRY}/indexer-api:${content_hash}" > /dev/null 2>&1 && echo true || echo false)
-          CHAIN_EXISTS=$(docker manifest inspect "${GHCR_REGISTRY}/chain-indexer:${content_hash}" > /dev/null 2>&1 && echo true || echo false)
-          WALLET_EXISTS=$(docker manifest inspect "${GHCR_REGISTRY}/wallet-indexer:${content_hash}" > /dev/null 2>&1 && echo true || echo false)
-
-          if [ "$API_EXISTS" = "true" ] && [ "$CHAIN_EXISTS" = "true" ] && [ "$WALLET_EXISTS" = "true" ]; then
+          if docker manifest inspect "${GHCR_REGISTRY}/midnight-indexer:${content_hash}" > /dev/null 2>&1; then
             echo "skip_build=true" >> "$GITHUB_OUTPUT"
-            echo "Indexer images already exist for ${content_hash}, skipping build and tests"
+            echo "Indexer image already exists for ${content_hash}, skipping build and tests"
           else
             echo "skip_build=false" >> "$GITHUB_OUTPUT"
           fi
@@ -1313,12 +1305,10 @@ jobs:
         with:
           tool: just
 
-      - name: Build indexer images
+      - name: Build indexer image
         if: steps.image_meta.outputs.skip_build != 'true'
         env:
-          INDEXER_API_IMAGE: ${{ steps.image_meta.outputs.indexer_api_image }}
-          CHAIN_INDEXER_IMAGE: ${{ steps.image_meta.outputs.chain_indexer_image }}
-          WALLET_INDEXER_IMAGE: ${{ steps.image_meta.outputs.wallet_indexer_image }}
+          INDEXER_IMAGE: ${{ steps.image_meta.outputs.indexer_image }}
         run: |
           mkdir -p "$HOME/.cargo"
           echo "[net]" >> "$HOME/.cargo/config"
@@ -1332,33 +1322,25 @@ jobs:
           cd indexer || exit 1
           . .envrc
 
-          DOCKER_DEFAULT_PLATFORM=linux/amd64 just build-docker-image indexer-api
-          DOCKER_DEFAULT_PLATFORM=linux/amd64 just build-docker-image chain-indexer
-          DOCKER_DEFAULT_PLATFORM=linux/amd64 just build-docker-image wallet-indexer
+          DOCKER_DEFAULT_PLATFORM=linux/amd64 just build-docker-image midnight-indexer
 
           # Retag with the submodule's content hash
           SUBMODULE_COMMIT=$(git rev-parse --short=8 HEAD)
 
-          docker tag "midnightntwrk/indexer-api:${SUBMODULE_COMMIT}" "$INDEXER_API_IMAGE"
-          docker tag "midnightntwrk/chain-indexer:${SUBMODULE_COMMIT}" "$CHAIN_INDEXER_IMAGE"
-          docker tag "midnightntwrk/wallet-indexer:${SUBMODULE_COMMIT}" "$WALLET_INDEXER_IMAGE"
+          docker tag "midnightntwrk/midnight-indexer:${SUBMODULE_COMMIT}" "$INDEXER_IMAGE"
 
-          # Fork PRs hand the images on as an artifact (next step) instead.
+          # Fork PRs hand the image on as an artifact (next step) instead.
           if [ "$IS_FORK_PR" != "true" ]; then
-            docker push "$INDEXER_API_IMAGE"
-            docker push "$CHAIN_INDEXER_IMAGE"
-            docker push "$WALLET_INDEXER_IMAGE"
+            docker push "$INDEXER_IMAGE"
           fi
 
-      - name: Save indexer images for downstream jobs (fork PRs)
+      - name: Save indexer image for downstream jobs (fork PRs)
         if: steps.image_meta.outputs.skip_build != 'true' && env.IS_FORK_PR == 'true'
         uses: ./.github/actions/save-fork-images # zizmor: ignore[self-repository] actionlint does not yet accept $/
         with:
           artifact-name: fork-images-indexer
           images: |
-            ${{ steps.image_meta.outputs.indexer_api_image }}
-            ${{ steps.image_meta.outputs.chain_indexer_image }}
-            ${{ steps.image_meta.outputs.wallet_indexer_image }}
+            ${{ steps.image_meta.outputs.indexer_image }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 #v2.9.3
         if: steps.image_meta.outputs.skip_build != 'true'
@@ -1390,7 +1372,7 @@ jobs:
           . ./.envrc
           git config --global url."https://@github.com".insteadOf "ssh://git@github.com"
           cd indexer || exit 1
-          just feature=standalone test
+          just test
 
   local-environment-tests:
     name: Local Environment Tests
@@ -1444,9 +1426,7 @@ jobs:
           tag: CI
           image: ${{ needs.run.outputs.node_image }}:${{ needs.run.outputs.node_image_tag }}
           toolkit-image: ${{ needs.run.outputs.toolkit_image }}:${{ needs.run.outputs.toolkit_image_tag }}
-          indexer-api-image: ${{ needs.build-indexer-images.outputs.indexer_api_image }}
-          chain-indexer-image: ${{ needs.build-indexer-images.outputs.chain_indexer_image }}
-          wallet-indexer-image: ${{ needs.build-indexer-images.outputs.wallet_indexer_image }}
+          indexer-image: ${{ needs.build-indexer-images.outputs.indexer_image }}
           indexer-tag: unused
           sha: ${{ needs.run.outputs.sha }}
           tests: premerge

@@ -20,9 +20,7 @@ export const requiredImageVars = [
   "CARDANO_IMAGE",
   "DBSYNC_IMAGE",
   "OGMIOS_IMAGE",
-  "INDEXER_CHAIN_IMAGE",
-  "INDEXER_WALLET_IMAGE",
-  "INDEXER_API_IMAGE",
+  "INDEXER_IMAGE",
   "KUPO_IMAGE",
   "YACI_STORE_IMAGE",
   "YACI_VIEWER_IMAGE",
@@ -36,9 +34,6 @@ export const LOCAL_ENV_FILE_PATH = "../../.env.default";
 export function generateSecretsIfMissing() {
   const secrets: [string, number][] = [
     ["localenv_postgres.password", 16],
-    ["localenv_app_storage.password", 16],
-    ["localenv_pubsub.password", 32],
-    ["localenv_ledger_state_storage.password", 32],
     ["localenv_app_infra_secret.password", 32],
     ["localenv_faucet_postgres.password", 16],
     ["localenv_faucet_encryption_key.password", 32],
@@ -62,18 +57,6 @@ export function getLocalEnvSecretVars(): Record<string, string> {
   if (!process.env.LOCALENV_POSTGRES_PASSWORD) {
     result.LOCALENV_POSTGRES_PASSWORD = fs
       .readFileSync("localenv_postgres.password", "utf-8")
-      .trim();
-  }
-
-  if (!process.env.APP__INFRA__STORAGE__PASSWORD) {
-    result.APP__INFRA__STORAGE__PASSWORD = fs
-      .readFileSync("localenv_app_storage.password", "utf-8")
-      .trim();
-  }
-
-  if (!process.env.APP__INFRA__PUB_SUB__PASSWORD) {
-    result.APP__INFRA__PUB_SUB__PASSWORD = fs
-      .readFileSync("localenv_pubsub.password", "utf-8")
       .trim();
   }
 

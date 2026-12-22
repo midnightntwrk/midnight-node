@@ -49,6 +49,9 @@ repository = "https://github.com/midnightntwrk/mn4"
 unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
+[workspace.lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(substrate_runtime)'] }
+
 [workspace.lints.clippy]
 all = { level = "allow", priority = 0 }
 correctness = { level = "warn", priority = 1 }

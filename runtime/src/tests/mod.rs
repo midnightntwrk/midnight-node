@@ -496,6 +496,26 @@ mod runtime_api_views {
 			NextCommittee::<Runtime>::put(next.clone());
 			assert_eq!(api!(get_next_committee), Some((ScEpochNumber(8), next.committee.to_vec())));
 			assert_eq!(api!(get_next_unset_epoch_number), ScEpochNumber(9));
+			// The next block's slot decides whether its rotation catches up skipped epochs.
+			let first_slot_of = |epoch: u64| {
+				sidechain_domain::ScSlotNumber(epoch * u64::from(crate::Sidechain::slots_per_epoch().0))
+			};
+			let selection_target_epoch = |epoch: u64| {
+				<Runtime as SessionValidatorManagementApi<
+					Block,
+					CommitteeMemberOf,
+					AuthoritySelectionInputs,
+					ScEpochNumber,
+				>>::get_selection_target_epoch(first_slot_of(epoch))
+			};
+			// The genesis state still holds a next committee here, but block 1 re-stamps the
+			// committees with its own epoch and selects for the one after it.
+			assert_eq!(frame_system::Pallet::<Runtime>::block_number(), 0);
+			assert_eq!(selection_target_epoch(10), ScEpochNumber(11));
+			frame_system::Pallet::<Runtime>::set_block_number(5);
+			assert_eq!(selection_target_epoch(7), ScEpochNumber(9));
+			assert_eq!(selection_target_epoch(8), ScEpochNumber(9));
+			assert_eq!(selection_target_epoch(10), ScEpochNumber(11));
 			assert_eq!(api!(get_main_chain_scripts), scripts);
 		});
 	}
@@ -1277,6 +1297,177 @@ mod tx_pause_inherents {
 			assert!(Filter::contains(&send_tx));
 			assert_ok!(TxPause::pause(RuntimeOrigin::root(), name(&send_tx)));
 			assert!(!Filter::contains(&send_tx));
+		});
+	}
+}
+
+mod midnight_tx_extension {
+	use crate::check_call_filter::CheckCallFilter;
+	use crate::{Executive, Midnight, Runtime, RuntimeCall, TxExtension, UncheckedExtrinsic};
+	use frame_support::{pallet_prelude::TransactionSource, traits::PalletInfoAccess};
+	use frame_system::offchain::CreateAuthorizedTransaction;
+	use sp_runtime::{
+		BuildStorage,
+		transaction_validity::{InvalidTransaction, TransactionValidity, TransactionValidityError},
+	};
+	use sp_runtime::{generic::Era, traits::TransactionExtension};
+
+	/// `CheckCallFilter` reads the explicit bytes of the extensions after it as `[era, nonce]`.
+	/// Any change to that tail has to revisit the `[0, 0]` comparison there.
+	#[test]
+	fn extensions_after_check_call_filter_are_pinned() {
+		let ids: Vec<_> = TxExtension::metadata().into_iter().map(|m| m.identifier).collect();
+		let tail =
+			&ids[ids.iter().position(|id| *id == CheckCallFilter::IDENTIFIER).unwrap() + 1..];
+		assert_eq!(
+			tail,
+			[
+				"CheckMortality",
+				"CheckNonce",
+				"CheckWeight",
+				"CheckThrottle",
+				"AuthorizeCall",
+				"WeightReclaim"
+			]
+		);
+	}
+
+	fn validate_general(call: RuntimeCall) -> TransactionValidity {
+		validate_general_after(|| (), call)
+	}
+
+	fn validate_general_after(setup: impl FnOnce(), call: RuntimeCall) -> TransactionValidity {
+		validate_general_with(canonical_ext(), setup, call)
+	}
+
+	fn canonical_ext() -> TxExtension {
+		<Runtime as CreateAuthorizedTransaction<RuntimeCall>>::create_extension()
+	}
+
+	fn validate_general_with(
+		ext: TxExtension,
+		setup: impl FnOnce(),
+		call: RuntimeCall,
+	) -> TransactionValidity {
+		let xt = UncheckedExtrinsic::new_transaction(call, ext);
+		#[allow(clippy::unwrap_in_result)]
+		let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+		sp_io::TestExternalities::from(t).execute_with(|| {
+			setup();
+			Executive::validate_transaction(TransactionSource::External, xt, Default::default())
+		})
+	}
+
+	fn send_mn_transaction() -> RuntimeCall {
+		RuntimeCall::Midnight(pallet_midnight::Call::send_mn_transaction {
+			midnight_tx: vec![0u8; 8],
+		})
+	}
+
+	/// A rejection carrying the Midnight pallet index can only come from
+	/// `send_mn_transaction`'s `authorize`, so the extensions ahead of it let the call through.
+	#[test]
+	fn general_send_mn_transaction_reaches_midnight_validation() {
+		match validate_general(send_mn_transaction()) {
+			Err(TransactionValidityError::Invalid(InvalidTransaction::Module(m))) => {
+				assert_eq!(m.index, Midnight::index() as u8)
+			},
+			other => panic!("expected a Midnight module invalidity, got {other:?}"),
+		}
+	}
+
+	#[test]
+	fn general_non_governance_call_is_still_filtered() {
+		let call = RuntimeCall::System(frame_system::Call::remark { remark: vec![] });
+		assert_eq!(
+			validate_general(call),
+			Err(TransactionValidityError::Invalid(InvalidTransaction::Call))
+		);
+	}
+
+	#[test]
+	fn send_mn_transaction_is_rejected_in_safe_mode() {
+		let enter_safe_mode =
+			|| pallet_safe_mode::EnteredUntil::<Runtime>::put(crate::BlockNumber::MAX);
+		assert_eq!(
+			validate_general_after(enter_safe_mode, send_mn_transaction()),
+			Err(TransactionValidityError::Invalid(InvalidTransaction::Call))
+		);
+	}
+
+	/// Nothing signs a General extrinsic's era or nonce, so only one value of each may be
+	/// valid, or a relayer could re-encode the transaction under another extrinsic hash.
+	#[test]
+	fn general_send_mn_transaction_needs_canonical_era_and_nonce() {
+		for (era, nonce) in [(Era::Immortal, 1), (Era::mortal(64, 0), 0)] {
+			let mut ext = canonical_ext();
+			ext.5 = frame_system::CheckEra::from(era);
+			ext.6 = frame_system::CheckNonce::from(nonce);
+			assert_eq!(
+				validate_general_with(ext, || (), send_mn_transaction()),
+				Err(TransactionValidityError::Invalid(InvalidTransaction::Call)),
+				"{era:?}, nonce {nonce}"
+			);
+		}
+	}
+
+	#[test]
+	fn bare_send_mn_transaction_is_refused_by_the_pool() {
+		let xt = UncheckedExtrinsic::new_bare(send_mn_transaction());
+		let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+		let res = sp_io::TestExternalities::from(t).execute_with(|| {
+			Executive::validate_transaction(TransactionSource::External, xt, Default::default())
+		});
+		assert!(res.is_err(), "{res:?}");
+	}
+
+	/// A validity error, not a failed dispatch: an author skips the extrinsic, and a block
+	/// that includes it anyway is invalid.
+	#[test]
+	fn bare_send_mn_transaction_cannot_be_applied() {
+		use frame_support::dispatch::GetDispatchInfo;
+		use parity_scale_codec::Encode;
+		use sp_runtime::traits::{Applyable, Checkable};
+
+		let call = send_mn_transaction();
+		let xt = UncheckedExtrinsic::new_bare(call.clone());
+		let len = xt.encode().len();
+		let t = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+		let res = sp_io::TestExternalities::from(t).execute_with(|| {
+			let info = call.get_dispatch_info();
+			let checked =
+				Checkable::check(xt, &frame_system::ChainContext::<Runtime>::default()).unwrap();
+			checked.apply::<Runtime>(&info, len)
+		});
+		assert_eq!(res.map(|_| ()), Err(InvalidTransaction::Call.into()));
+	}
+
+	#[test]
+	fn signed_send_mn_transaction_is_rejected() {
+		use crate::RuntimeOrigin;
+		use sp_runtime::traits::ImplicationParts;
+
+		let validate = |origin| {
+			let call = send_mn_transaction();
+			let canonical = (Era::Immortal, parity_scale_codec::Compact(0u32));
+			CheckCallFilter
+				.validate(
+					origin,
+					&call,
+					&Default::default(),
+					0,
+					(),
+					&ImplicationParts { base: &call, explicit: canonical, implicit: () },
+					TransactionSource::External,
+				)
+				.map(|_| ())
+		};
+		sp_io::TestExternalities::default().execute_with(|| {
+			assert_eq!(validate(RuntimeOrigin::none()), Ok(()));
+			assert_eq!(
+				validate(RuntimeOrigin::signed(crate::AccountId::new([1; 32]))),
+				Err(InvalidTransaction::Call.into())
+			);
 		});
 	}
 }
