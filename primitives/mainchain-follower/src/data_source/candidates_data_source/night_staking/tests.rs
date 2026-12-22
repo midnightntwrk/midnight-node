@@ -35,11 +35,21 @@ fn lock_datum(
 	reward: &[u8],
 	unbond_at: Option<u64>,
 ) -> PlutusData {
+	let return_address = constr(0, &[constr(0, &[byte_string(&[0x0e; 28])]), constr(1, &[])]);
+	lock_datum_returning_to(owner, pool_id, reward, unbond_at, return_address)
+}
+
+fn lock_datum_returning_to(
+	owner: PlutusData,
+	pool_id: &[u8],
+	reward: &[u8],
+	unbond_at: Option<u64>,
+	return_address: PlutusData,
+) -> PlutusData {
 	let unbond_at = match unbond_at {
 		Some(t) => constr(0, &[PlutusData::new_integer(&BigInt::from(t))]),
 		None => constr(1, &[]),
 	};
-	let return_address = constr(0, &[constr(0, &[byte_string(&[0x0e; 28])]), constr(1, &[])]);
 	constr(
 		0,
 		&[
@@ -87,6 +97,70 @@ mod decoding {
 	fn rejects_wrong_lengths() {
 		assert!(decode_lock(&lock_datum(key_owner(), &[1; 27], &[0x0b; 32], None)).is_err());
 		assert!(decode_lock(&lock_datum(key_owner(), &POOL, &[0x0b; 31], None)).is_err());
+	}
+
+	/// Rule 2, Output, through rule 13: the return address's payment credential holds 28 bytes.
+	#[test]
+	fn rejects_a_return_address_payment_hash_of_another_length() {
+		let returning_to = |payment: PlutusData, stake: PlutusData| {
+			decode_lock(&lock_datum_returning_to(
+				key_owner(),
+				&POOL,
+				&[0x0b; 32],
+				None,
+				constr(0, &[payment, stake]),
+			))
+		};
+		let none = || constr(1, &[]);
+		for length in [27, 29, 0] {
+			let key = constr(0, &[byte_string(&vec![0x0e; length])]);
+			let script = constr(1, &[byte_string(&vec![0x0e; length])]);
+			assert!(returning_to(key, none()).is_err(), "a {length}-byte key hash was read");
+			assert!(returning_to(script, none()).is_err(), "a {length}-byte script hash was read");
+		}
+		let key = || constr(0, &[byte_string(&[0x0e; 28])]);
+		assert!(returning_to(key(), none()).is_ok());
+		assert!(returning_to(constr(1, &[byte_string(&[0x0e; 28])]), none()).is_ok());
+		// A stake part, inline or a pointer, is any `StakeCredential`.
+		let inline = constr(0, &[constr(0, &[constr(1, &[byte_string(&[0x0f; 28])])])]);
+		assert!(returning_to(key(), inline).is_ok());
+		let int = |n: u64| PlutusData::new_integer(&BigInt::from(n));
+		let pointer = constr(0, &[constr(1, &[int(1), int(2), int(3)])]);
+		assert!(returning_to(key(), pointer).is_ok());
+	}
+
+	#[test]
+	fn rejects_a_return_address_that_is_not_an_address() {
+		let returning_to = |return_address: PlutusData| {
+			decode_lock(&lock_datum_returning_to(
+				key_owner(),
+				&POOL,
+				&[0x0b; 32],
+				None,
+				return_address,
+			))
+		};
+		let key = || constr(0, &[byte_string(&[0x0e; 28])]);
+		for (what, return_address) in [
+			("bytes", byte_string(&[0x0e; 28])),
+			("another constructor", constr(1, &[key(), constr(1, &[])])),
+			("no stake part", constr(0, &[key()])),
+			(
+				"a payment credential of 3",
+				constr(0, &[constr(2, &[byte_string(&[0x0e; 28])]), constr(1, &[])]),
+			),
+			("a stake part not an Option", constr(0, &[key(), constr(2, &[])])),
+			("a stake credential of 2", constr(0, &[key(), constr(0, &[constr(2, &[key()])])])),
+			(
+				"a pointer of two",
+				constr(
+					0,
+					&[key(), constr(0, &[constr(1, &[byte_string(&[1]), byte_string(&[2])])])],
+				),
+			),
+		] {
+			assert!(returning_to(return_address).is_err(), "{what} was read");
+		}
 	}
 
 	#[test]
@@ -156,6 +230,18 @@ mod assembling {
 	fn a_lock_created_unbonding_is_not_counted() {
 		let mut lock = row(1, StakingAction::Lock);
 		lock.created_datum = Some(datum(&POOL, Some(1)));
+		let observation = assemble_lock_observation(vec![lock], Default::default(), 5, 10);
+		assert_eq!(observation.events[0].created, None);
+	}
+
+	#[test]
+	fn a_lock_created_with_a_short_return_address_hash_is_not_counted() {
+		let mut lock = row(1, StakingAction::Lock);
+		let return_address = constr(0, &[constr(0, &[byte_string(&[0x0e; 27])]), constr(1, &[])]);
+		lock.created_datum = Some(
+			lock_datum_returning_to(key_owner(), &POOL, &[0x0b; 32], None, return_address)
+				.to_bytes(),
+		);
 		let observation = assemble_lock_observation(vec![lock], Default::default(), 5, 10);
 		assert_eq!(observation.events[0].created, None);
 	}
