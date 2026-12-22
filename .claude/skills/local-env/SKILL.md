@@ -48,8 +48,10 @@ nohup npm run run:local-env > <log> 2>&1 &
 | Kupo (`--match=*`, from origin) | `1442` | `kupo:1442` |
 | Cardano node | socket in volume `local-env_cardano-node-1-data` at `/data/node.socket`; TCP `30000` via socat | |
 
-Cardano devnet: `--testnet-magic 42`, one-second slots, 60-slot epochs (so a Cardano epoch
-is a minute), k = 5, every slot a block. Ogmios `queryNetwork/genesisConfiguration` confirms it.
+Cardano devnet: `--testnet-magic 42`, one-second slots, `LOCAL_ENV_CARDANO_EPOCH_SLOTS`-slot
+epochs (300 by default, five minutes; CI and the moth demo use 60), k = 5, every slot a block.
+Ogmios `queryNetwork/genesisConfiguration` confirms it. By default the genesis holds 3,500 ADA
+delegators and `bulk-locks` creates 1,750 locks (README, "Bulk stake").
 
 ## Doing things on Cardano
 
@@ -95,11 +97,14 @@ Node-1 to node-3 are permissioned and draw no rewards.
 
 ## Timing
 
-- First settlement into the ledger: about four minutes after the chain starts (block ~40).
+In Cardano epochs, so multiply by the epoch length (five minutes by default, one with 60 slots):
+
+- The Midnight chain starts two epochs after the contracts deploy.
+- First settlement into the ledger: about four epochs after the chain starts.
 - The stake snapshot for Cardano epoch E reads stake as of the end of E−4, so a new
-  delegation or lock counts four to five minutes later.
-- Bob's escrow drains to a lock's reward address about six minutes after the lock is created.
-- A cNIGHT lock unlocks four minutes after its unbond; a lock without cNIGHT at once.
+  delegation or lock counts four to five epochs later.
+- Bob's escrow drains to a lock's reward address about six epochs after the lock is created.
+- A cNIGHT lock unlocks four epochs after its unbond; a lock without cNIGHT at once.
 
 ## Mainnet-sized stake snapshots
 

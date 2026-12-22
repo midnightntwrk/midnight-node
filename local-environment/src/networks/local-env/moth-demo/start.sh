@@ -40,6 +40,9 @@ source .envrc >/dev/null 2>&1 || true
 cd local-environment
 source .envrc >/dev/null 2>&1 || true
 export MIDNIGHT_NODE_IMAGE=$IMAGE TOOLKIT_IMAGE=$TOOLKIT LOCAL_ENV_MANUAL_REGISTRATION=1
+# DEMO.md's timings are for one-minute Cardano epochs, without the bulk stake.
+export LOCAL_ENV_CARDANO_EPOCH_SLOTS=${LOCAL_ENV_CARDANO_EPOCH_SLOTS:-60}
+export LOCAL_ENV_BULK_DELEGATORS=${LOCAL_ENV_BULK_DELEGATORS:-0} LOCAL_ENV_BULK_LOCKS=${LOCAL_ENV_BULK_LOCKS:-0}
 
 echo "Stopping and removing any previous local-env..."
 npm run stop:local-env >/dev/null 2>&1 || true

@@ -33,8 +33,8 @@
 # not in the headers, so the runtime refuses them and S's Phase 2 stalls: hence the newest
 # epoch only, unless --force.
 #
-# A local-env Cardano epoch is 60 one-second slots, about 10 Midnight blocks or 20,000 rows of
-# Phase 2. One epoch of mainnet volume takes about 646 blocks to load, and the snapshots after
+# A local-env Cardano epoch is 300 one-second slots by default, 50 Midnight blocks or 100,000
+# rows of Phase 2. One epoch of mainnet volume takes about 646 blocks to load, and the snapshots after
 # it wait behind it; --watch at that volume makes the backlog grow without end.
 #
 # Each synthetic credential is a key stake address, `e0` and 28 bytes of md5 of its index,

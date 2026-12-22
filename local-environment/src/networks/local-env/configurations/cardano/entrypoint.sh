@@ -59,6 +59,49 @@ start_node() {
   set -x
 }
 
+# Adds BULK_DELEGATORS genesis delegators, alternately to node-4's and node-5's pools, so a
+# stake snapshot carries pages of Phase 2 rows from Cardano epoch 0 on, with no transaction.
+# The first BULK_KEYED_DELEGATORS get a real stake key in /runtime-values/bulk-delegators, which
+# bulk-locks.sh uses to own their address locks; the rest are bare key hashes nobody holds,
+# whose rewards stay in escrow. Each one's ADA sits at a base address of the funded wallet's
+# payment key and its own stake credential.
+add_bulk_delegators() {
+  local count=${BULK_DELEGATORS:-0} keyed=${BULK_KEYED_DELEGATORS:-0}
+  [ "$count" -gt 0 ] || return 0
+  # Thousands of iterations: no trace of each.
+  local -
+  set +x
+  [ "$keyed" -le "$count" ] || keyed=$count
+  local pools=(eb9a6a32ea722df3f2548e07b16345c3cb40cfa3ab013a508b017ab3 aa23dc01768ddef9238eddf7e63e3389118df762b0308187844d9743)
+  local dir=/runtime-values/bulk-delegators payment_hash i hash pool
+  payment_hash=$(cardano-cli latest address key-hash --payment-verification-key-file /keys/funded_address.vkey)
+  mkdir -p "$dir"
+  : > /tmp/bulk-delegators.tsv
+  : > "$dir/keyed.tsv"
+  for (( i = 0; i < count; i++ )); do
+    pool=${pools[$(( i % 2 ))]}
+    if (( i < keyed )); then
+      mkdir -p "$dir/$i"
+      cardano-cli latest stake-address key-gen \
+        --verification-key-file "$dir/$i/stake.vkey" --signing-key-file "$dir/$i/stake.skey"
+      hash=$(cardano-cli latest stake-address key-hash --stake-verification-key-file "$dir/$i/stake.vkey")
+      echo "$i $hash $pool" >> "$dir/keyed.tsv"
+    else
+      # Any 28 bytes are a key hash; nobody holds a key for these.
+      hash=$(printf 'b1%054x' "$i")
+    fi
+    # 1,000 to 33,000 ADA, near mainnet's average of 16,600 ADA per delegator.
+    echo "$hash $pool $(( (1000 + (i * 7919) % 32000) * 1000000 ))" >> /tmp/bulk-delegators.tsv
+  done
+  jq --rawfile rows /tmp/bulk-delegators.tsv --arg payment "$payment_hash" '
+    ($rows | split("\n") | map(select(length > 0) | split(" "))) as $rows
+    | .staking.stake += ($rows | map({(.[0]): .[1]}) | add)
+    | .initialFunds += ($rows | map({("00" + $payment + .[0]): (.[2] | tonumber)}) | add)' \
+    /shared/shelley/genesis.json > /tmp/genesis.json
+  mv /tmp/genesis.json /shared/shelley/genesis.json
+  echo "Added $count genesis delegators ($keyed with keys) to node-4's and node-5's pools"
+}
+
 # Regenerate config files from base templates.
 # Copies genesis files, recomputes their hashes, and substitutes them into config files.
 # This allows config/genesis changes to be picked up on restart without a full re-init.
@@ -119,6 +162,9 @@ echo "Calculating target time for synchronised chain start..."
 
 # Local env Partner Chains epochs are 30 seconds long. PC and MC epochs have to align. The following line makes MC epoch 0 start at some PC epoch start.
 target_time=$(( ($(date +%s) / 30 + 1) * 30 ))
+# A Cardano epoch of EPOCH_SLOTS one-second slots, a whole number of those 30 s epochs.
+EPOCH_SLOTS=${EPOCH_SLOTS:-300}
+(( EPOCH_SLOTS % 30 == 0 )) || { echo "EPOCH_SLOTS=$EPOCH_SLOTS is not a multiple of 30"; exit 1; }
 echo "$target_time" > /shared/cardano.start
 byron_startTime=$target_time
 shelley_systemStart=$(date --utc +"%Y-%m-%dT%H:%M:%SZ" --date="@$target_time")
@@ -126,12 +172,13 @@ shelley_systemStart=$(date --utc +"%Y-%m-%dT%H:%M:%SZ" --date="@$target_time")
 /shared/busybox sed "s/\"startTime\": [0-9]*/\"startTime\": $byron_startTime/" /shared/byron/genesis.json.base > /shared/byron/genesis.json
 echo "Updated startTime value in Byron genesis.json to: $byron_startTime"
 
-/shared/busybox sed "s/\"systemStart\": \"[^\"]*\"/\"systemStart\": \"$shelley_systemStart\"/" /shared/shelley/genesis.json.base > /shared/shelley/genesis.json
-echo "Updated systemStart value in Shelley genesis.json to: $shelley_systemStart"
+jq --arg start "$shelley_systemStart" --argjson slots "$EPOCH_SLOTS" \
+  '.systemStart = $start | .epochLength = $slots' /shared/shelley/genesis.json.base > /shared/shelley/genesis.json
+echo "Updated Shelley genesis.json: systemStart $shelley_systemStart, epochLength $EPOCH_SLOTS"
+add_bulk_delegators
 
 extract_value() {
-    local key=$1
-    /shared/busybox awk -F':|,' '/"'$key'"/ {print $2}' /shared/shelley/genesis.json.base
+    jq -r ".$1" /shared/shelley/genesis.json
 }
 
 echo "Parsing vars from Shelley genesis.json..."

@@ -58,7 +58,7 @@ POOL_DIR=${1:-/pool}
 SIGNATURES=${2:-}
 REWARD_ADDRESS_ARG=${3:-}
 # The pool's fixed cost, in STAR per Cardano epoch (10 NIGHT): below what a pool earns in
-# local-env's one-minute epochs, so the demo's delegators and locks are paid too.
+# a local-env epoch, so the demo's delegators and locks are paid too.
 FIXED_COST=10000000
 
 nr_init

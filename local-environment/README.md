@@ -337,6 +337,7 @@ the next phase starts; `reserve-release-keeper` then keeps running.
 |     8 | `sign-night-registrations`            | sign nodes 4 and 5's NIGHT registrations with their nodes' keys (`midnight-node night-registration-signatures`)           |
 |     9 | `register-night-candidates`           | register node 4's and node 5's pools in the NIGHT registration set (one `Create` each)                                     |
 |    10 | `demo-stake`                          | the rewards demo's stake: alice (900 ADA to node 5, with a lock), bob (500 ADA to node 4, no lock), a cNIGHT lock on node 4 |
+|    10 | `bulk-locks`                          | the bulk stake's locks: 1,750 address and staking locks on nodes 4 and 5 (see "Bulk stake")                             |
 |     7 | `reserve-release-register`            | register `reserve_logic_v2`'s stake credential and mint its one-shot `"main"`/`"staging"` init tokens                      |
 |     8 | `reserve-release-promote`             | stage and promote `reserve_logic_v2` to the Reserve's logic, then `Init` the Reserve under the same governance, burning the `"main"` init token (one UTxO: forever NFT, NIGHT, state) |
 |     9 | `reserve-release-keeper`              | release one interval to the ICS every minute from the Reserve's single UTxO; Midnight's bridge mirrors each                |
@@ -365,7 +366,7 @@ cd src/networks/local-env/configurations/init-night-staking
 
 A lock without cNIGHT only names where its owner's ADA delegation is paid, so the contract
 unlocks it at once. A cNIGHT lock is unbonded first: it counts for no snapshot from then on.
-It can be unlocked `unbonding_delay_ms` (4 minutes here, four Cardano epochs) after its
+It can be unlocked `unbonding_delay_ms` (four Cardano epochs, 20 minutes by default) after its
 `unbond_at`; `unlock-cnight-lock.sh` waits for that unless `NO_WAIT` is set, then returns the
 cNIGHT to the lock's return address.
 
@@ -390,8 +391,8 @@ which settle once the Reserve release covers them: each reward address's share i
 unclaimed rewards in the ledger, out of `block_reward_pool`, and claimable with `ClaimRewards`.
 
 `demo-stake` puts one payee of each kind behind the two registered pools, and the pools register
-with a fixed cost of 10 NIGHT per Cardano epoch, below what a pool earns in local-env's one-minute
-epochs. A few Cardano epochs after start-up, report the rewards with:
+with a fixed cost of 10 NIGHT per Cardano epoch, below what a pool earns in a local-env epoch. A
+few Cardano epochs after start-up, report the rewards with:
 
 ```sh
 python3 src/networks/local-env/configurations/rewards/rewards-report.py
@@ -401,6 +402,38 @@ It prints the reward Reserve (outstanding, drawn, released and not yet settled),
 Cardano epoch's split per pool (operator, delegators, locks) and what each reward address has been
 credited: the pools' operators, alice's lock address, the cNIGHT lock's address, and bob's share
 once his escrow has an address to go to (it has none here, so it stays in escrow).
+
+#### Bulk stake
+
+A Cardano epoch here is `LOCAL_ENV_CARDANO_EPOCH_SLOTS` one-second slots, 300 by default: five
+minutes, 50 Midnight blocks. Behind node-4's and node-5's pools sits about a page and three
+quarters of each per-block bound of a stake snapshot, so its paged paths run over several
+blocks:
+
+| Variable | Default | What |
+|---|---|---|
+| `LOCAL_ENV_CARDANO_EPOCH_SLOTS` | 300 | Cardano epoch length, a multiple of 30 |
+| `LOCAL_ENV_BULK_DELEGATORS` | 3500 | genesis ADA delegators: 1.75 Phase 2 pages of 2,000 rows |
+| `LOCAL_ENV_BULK_KEYED_DELEGATORS` | 100 | how many of them have a stake key |
+| `LOCAL_ENV_BULK_LOCKS` | 1750 | locks: 1.75 lock-pass pages of 1,000 |
+
+- **Delegators** are in the Shelley genesis (`configurations/cardano/entrypoint.sh`,
+  `add_bulk_delegators`), alternately to node-4's and node-5's pools, so they are in the stake
+  distribution from Cardano epoch 0 with no transaction. The keyed ones' stake keys are in
+  `runtime-values/bulk-delegators/<i>/`; the others are bare key hashes nobody holds, whose
+  rewards stay in escrow.
+- **Locks** are created by `bulk-locks` (`configurations/init-night-staking/bulk-locks.sh`) once
+  the pools are registered: an address lock for each keyed delegator, a second one naming
+  another address for every tenth (its share then goes to escrow), and staking locks of 1 to
+  1,000 NIGHT for the rest, owned by eight keys in `runtime-values/bulk-locks/`, each with its
+  own reward address. The first lock of each kind is balanced by the node; the rest are built
+  offline at its measured cost and submitted as one chain, which takes some minutes.
+
+The Midnight chain starts two Cardano epochs after the contracts are deployed, so about ten
+minutes after Cardano does, and snapshot E reads stake as of the end of Cardano epoch E − 4: a
+new delegation or lock counts some 20 minutes later. For the old pace, set
+`LOCAL_ENV_CARDANO_EPOCH_SLOTS=60 LOCAL_ENV_BULK_DELEGATORS=0 LOCAL_ENV_BULK_LOCKS=0`, as CI's
+Earthly targets and `moth-demo/start.sh` do.
 
 #### NIGHT registration set
 

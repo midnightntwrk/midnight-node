@@ -126,6 +126,12 @@ release_anchor_ms=$(( $(date +%s) / 60 * 60 * 1000 ))
 sed -i '/^\[config\.local\]$/,/^\[/ s/^release_anchor_posix_ms = .*/release_anchor_posix_ms = '"$release_anchor_ms"'/' aiken.toml
 [ "$(toml get aiken.toml config.local.release_anchor_posix_ms)" = "$release_anchor_ms" ] \
   || { echo "ERROR: release_anchor_posix_ms not set to $release_anchor_ms"; exit 1; }
+# UNBONDING_DELAY is four Cardano epochs (staking MIP); local-env's epoch is EPOCH_SLOTS
+# one-second slots.
+unbonding_delay_ms=$(( 4 * ${EPOCH_SLOTS:?} * 1000 ))
+sed -i '/^\[config\.local\]$/,/^\[/ s/^unbonding_delay_ms = .*/unbonding_delay_ms = '"$unbonding_delay_ms"'/' aiken.toml
+[ "$(toml get aiken.toml config.local.unbonding_delay_ms)" = "$unbonding_delay_ms" ] \
+  || { echo "ERROR: unbonding_delay_ms not set to $unbonding_delay_ms"; exit 1; }
 
 # Debug: Show the updated local section of aiken.toml
 echo "--- aiken.toml config.local values ---"

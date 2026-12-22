@@ -2001,7 +2001,8 @@ start-local-env-with-indexer-ci:
     # genesis/runtime expectations disagree. The non-CI sibling target
     # `+start-local-env-with-indexer` does this same down already.
     RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_IMAGE=$INDEXER_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run stop:local-env -- -p withindexer
-    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_IMAGE=$INDEXER_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run run:local-env-with-indexer -- -p withindexer
+    # CI keeps one-minute Cardano epochs and no bulk stake (local-environment/README.md, "Bulk stake").
+    RUN LOCAL_ENV_CARDANO_EPOCH_SLOTS=60 LOCAL_ENV_BULK_DELEGATORS=0 LOCAL_ENV_BULK_LOCKS=0 ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_IMAGE=$INDEXER_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run run:local-env-with-indexer -- -p withindexer
 
 
 # Preparation has no node-image dependency, so CI can overlap it with the build.
@@ -2020,6 +2021,11 @@ local-env-ci-prepare:
 # Each invocation gets its own nested Docker daemon and chain state.
 local-env-ci:
     FROM +local-env-ci-prepare
+    # CI keeps local-env's one-minute Cardano epochs and no bulk stake: its suites time
+    # their waits by them (local-environment/README.md, "Bulk stake").
+    ENV LOCAL_ENV_CARDANO_EPOCH_SLOTS=60
+    ENV LOCAL_ENV_BULK_DELEGATORS=0
+    ENV LOCAL_ENV_BULK_LOCKS=0
     ARG NODE_IMAGE
     ARG INDEXER_IMAGE
     ARG TOOLKIT_IMAGE
@@ -2094,6 +2100,11 @@ local-env-ci:
 #   docker save <toolkit> -o toolkit-image.tar
 local-env-full-ci-localimg:
     FROM +prep
+    # CI keeps local-env's one-minute Cardano epochs and no bulk stake: its suites time
+    # their waits by them (local-environment/README.md, "Bulk stake").
+    ENV LOCAL_ENV_CARDANO_EPOCH_SLOTS=60
+    ENV LOCAL_ENV_BULK_DELEGATORS=0
+    ENV LOCAL_ENV_BULK_LOCKS=0
     ARG NODE_IMAGE
     ARG INDEXER_IMAGE
     ARG TOOLKIT_IMAGE
@@ -2154,6 +2165,11 @@ local-env-full-ci-localimg:
 # toolkit/CI-image after (the in-sandbox indexer builds re-run each time — ephemeral DinD).
 local-env-oneshot:
     FROM +prep
+    # CI keeps local-env's one-minute Cardano epochs and no bulk stake: its suites time
+    # their waits by them (local-environment/README.md, "Bulk stake").
+    ENV LOCAL_ENV_CARDANO_EPOCH_SLOTS=60
+    ENV LOCAL_ENV_BULK_DELEGATORS=0
+    ENV LOCAL_ENV_BULK_LOCKS=0
     ARG USERARCH
     COPY --dir local-environment midnight-reserve-contracts scripts indexer .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
