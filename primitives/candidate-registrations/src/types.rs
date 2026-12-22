@@ -119,11 +119,9 @@ pub struct CandidateKey {
 	pub proof: KeyProofBytes,
 }
 
-/// The key list of one registration.
-///
-/// Canonical form is ascending by `id` with no duplicate `id`; a datum that is
-/// not in canonical form is admitted as an invalid registration rather than
-/// re-sorted.
+/// The key list of one registration, in the datum's order, which carries no meaning: keys are
+/// looked up by `id`. A datum that repeats an `id` is admitted as an invalid registration
+/// (MIP rule 20, Registration validity).
 pub type CandidateKeys = BoundedVec<CandidateKey, ConstU32<MAX_KEYS_PER_REGISTRATION>>;
 
 /// Compressed secp256k1 key that determines the candidate's `AccountId`.
@@ -461,8 +459,8 @@ pub enum RegistrationInvalidReason {
 	/// The node's session keys, their signatures or its cross-chain key are not
 	/// in the shape Midnight reads.
 	MalformedDatum,
-	/// `keys` was not ascending by `id`, or carried a duplicate `id`.
-	NonCanonicalKeys,
+	/// `keys` carried an `id` twice (MIP rule 20, Registration validity).
+	DuplicateKeyId,
 	/// One of the runtime's session key types was absent from `keys`.
 	MissingKeyProof(KeyTypeIdBytes),
 	/// A key's proof of possession did not verify against it.

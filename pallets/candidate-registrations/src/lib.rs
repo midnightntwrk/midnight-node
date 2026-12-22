@@ -986,7 +986,7 @@ pub mod pallet {
 		/// than the last, and none writes.
 		fn check(datum: &RegistrationDatum) -> Result<KeysOf<T>, RegistrationInvalidReason> {
 			// Phase A — free. No crypto, no state read, no state change.
-			validation::check_canonical_keys(&datum.keys)?;
+			validation::check_unique_key_ids(&datum.keys)?;
 
 			// A key of a type this runtime does not define is ignored, not
 			// rejected (MIP rule 13, Datum validation), so a registration can
