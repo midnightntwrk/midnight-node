@@ -671,6 +671,19 @@ fn block_9_sub_tx() -> McTxHash {
 	McTxHash(hex!("c00000000000000000000000000000000000000000000000000000000000000a"))
 }
 
+// Hashes below `deep_metadata_tx`'s, so the tie group is not already in insertion order.
+fn block_9_low_sub_tx() -> McTxHash {
+	McTxHash(hex!("b00000000000000000000000000000000000000000000000000000000000000a"))
+}
+
+fn block_9_low_sub_tx_transfer() -> BridgeTransferV1<ByteString> {
+	BridgeTransferV1 {
+		amount: 5,
+		recipient: TransferRecipient::Address { recipient: ByteString(hex!("5555").to_vec()) },
+		mc_tx_hash: block_9_low_sub_tx(),
+	}
+}
+
 fn block_9_sub_tx_transfer() -> BridgeTransferV1<ByteString> {
 	BridgeTransferV1 {
 		amount: 3,
@@ -680,9 +693,10 @@ fn block_9_sub_tx_transfer() -> BridgeTransferV1<ByteString> {
 }
 
 // Db-Sync stores a Dijkstra sub-transaction as its own `tx` row with its parent's `block_index`,
-// so this deposit shares block 9's position 0 with `deep_metadata_tx`. Real Db-Sync has no
+// so these deposits share block 9's position 0 with `deep_metadata_tx`, one hashing below it
+// and one above. Real Db-Sync has no
 // unique index on `(block_id, block_index)`; the fixture schema does.
-async fn add_sub_tx_sharing_deep_metadata_tx_position(pool: &PgPool) {
+async fn add_sub_txs_sharing_deep_metadata_tx_position(pool: &PgPool) {
 	sqlx::raw_sql(
 		"
 ALTER TABLE tx DROP CONSTRAINT unique_tx_block_index;
@@ -692,6 +706,12 @@ INSERT INTO tx_out ( id, tx_id, index, address, address_raw, address_has_script,
 	VALUES ( 72, 72, 0, 'ics address', '', TRUE, NULL, NULL, 0, NULL );
 INSERT INTO ma_tx_out ( id, quantity, tx_out_id, ident ) VALUES ( 72, 3, 72, 1 );
 INSERT INTO tx_metadata ( id, \"key\", json, bytes, tx_id ) VALUES ( 72, 6500973, '[\"0x7777\"]', '', 72 );
+INSERT INTO tx ( id, hash, block_id, block_index, out_sum, fee, deposit, size, invalid_before, invalid_hereafter, valid_contract, script_size )
+	VALUES ( 73, decode('b00000000000000000000000000000000000000000000000000000000000000a', 'hex'), 9, 0, 0, 0, 0, 1024, NULL, NULL, TRUE, 1024 );
+INSERT INTO tx_out ( id, tx_id, index, address, address_raw, address_has_script, payment_cred, stake_address_id, value, data_hash )
+	VALUES ( 73, 73, 0, 'ics address', '', TRUE, NULL, NULL, 0, NULL );
+INSERT INTO ma_tx_out ( id, quantity, tx_out_id, ident ) VALUES ( 73, 5, 73, 1 );
+INSERT INTO tx_metadata ( id, \"key\", json, bytes, tx_id ) VALUES ( 73, 6500973, '[\"0x5555\"]', '', 73 );
 ",
 	)
 	.execute(pool)
@@ -705,7 +725,7 @@ async fn pages_through_sub_txs_sharing_a_tx_position(
 ) {
 	let mut checkpoint = BridgeDataCheckpoint::Tx(reserve_and_user_transfer_tx());
 	let mut seen = vec![];
-	for _ in 0..4 {
+	for _ in 0..5 {
 		let (transfers, next) = data_source
 			.get_transfers(main_chain_scripts(), checkpoint.clone(), 1, block_9_hash())
 			.await
@@ -717,7 +737,10 @@ async fn pages_through_sub_txs_sharing_a_tx_position(
 		checkpoint = next;
 	}
 	seen.sort_by_key(|t| t.mc_tx_hash.0);
-	assert_eq!(seen, vec![deep_metadata_transfer(), block_9_sub_tx_transfer()]);
+	assert_eq!(
+		seen,
+		vec![block_9_low_sub_tx_transfer(), deep_metadata_transfer(), block_9_sub_tx_transfer()]
+	);
 	assert_eq!(checkpoint, BridgeDataCheckpoint::Block(McBlockNumber(9)));
 }
 
@@ -726,7 +749,7 @@ mod sub_tx_sharing_a_tx_position {
 
 	async fn run(migrations: &str, cached: bool) {
 		let (pool, _db) = crate::test_db::test_db(migrations).await;
-		add_sub_tx_sharing_deep_metadata_tx_position(&pool).await;
+		add_sub_txs_sharing_deep_metadata_tx_position(&pool).await;
 		if cached {
 			pages_through_sub_txs_sharing_a_tx_position(&create_cached_source(pool)).await
 		} else {
