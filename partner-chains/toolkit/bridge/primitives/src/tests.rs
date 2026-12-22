@@ -85,6 +85,15 @@ async fn creates_v1_provider_for_pallet_version_1() {
 	));
 }
 
+/// The addresses are empty, which only the v2 provider treats as inert.
+#[tokio::test]
+async fn creates_v2_provider_for_pallet_version_2() {
+	assert!(matches!(
+		test_api_for_pallet_version_handling(2).await,
+		Ok(TokenBridgeInherentDataProvider::Inert)
+	));
+}
+
 /// The runtime API version stays 1 here, so only the pallet version can reject the data.
 #[tokio::test]
 async fn rejects_pallet_version_unknown_to_the_node() {

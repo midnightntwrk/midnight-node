@@ -2,7 +2,7 @@
 
 # Bridge observation stays inactive on incomplete or invalid configuration
 
-With runtimes of `TokenBridgeIDPRuntimeApi` version 2, the bridge inherent data provider is
+With bridge pallet version 2, the bridge inherent data provider is
 inert, instead of observing, when:
 
 - either the illiquid circulation supply or the reserve validator address is empty. With an
@@ -13,7 +13,7 @@ inert, instead of observing, when:
   inherent data creation fail, stopping block production, and a later transaction or block
   moved the checkpoint back to the referenced block.
 
-Runtimes of API version 1 keep the old behaviour, so the node still syncs a chain whose
+Pallet version 1 keeps the old behaviour, so the node still syncs a chain whose
 checkpoint was moved back that way. `TokenBridgeDataSource::get_transfers` now returns a
 `TransfersQueryResult`, which tells an unknown checkpoint apart from one after the reference.
 

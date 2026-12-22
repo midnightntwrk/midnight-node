@@ -268,7 +268,7 @@ pub mod pallet {
 	/// Nodes select the inherent data format by this version, so bump it whenever the encoding
 	/// or meaning of the inherent data or of the types the runtime API returns changes, even if
 	/// the runtime API signatures stay the same.
-	pub const PALLET_VERSION: u32 = 1;
+	pub const PALLET_VERSION: u32 = 2;
 
 	#[pallet::pallet]
 	pub struct Pallet<T>(_);

@@ -456,10 +456,7 @@ impl<RecipientAddress: Encode + Send + Sync> sp_inherents::InherentDataProvider
 
 sp_api::decl_runtime_apis! {
 	/// Runtime API used by [TokenBridgeInherentDataProvider]
-	///
-	/// The version selects the inherent data provider's behaviour, see
-	/// [TokenBridgeInherentDataProvider::new_v2]. The API itself is the same in all versions.
-	#[api_version(2)]
+	#[api_version(1)]
 	pub trait TokenBridgeIDPRuntimeApi {
 		/// Returns the current version of the pallet, 1-based.
 		fn get_pallet_version() -> u32;
@@ -509,7 +506,7 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		}
 	}
 
-	/// Creates new [TokenBridgeInherentDataProvider] the way runtimes of API version 1 expect
+	/// Creates new [TokenBridgeInherentDataProvider] the way pallet version 1 expects
 	///
 	/// Observes with empty validator addresses. A checkpoint transaction not on Cardano fails,
 	/// and a checkpoint after the referenced block is moved back to that block.
@@ -557,7 +554,7 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		Ok(Self::ActiveV1 { data })
 	}
 
-	/// Creates new [TokenBridgeInherentDataProvider] the way runtimes of API version 2 expect
+	/// Creates new [TokenBridgeInherentDataProvider] the way pallet version 2 expects
 	///
 	/// Unlike [Self::new_v1], stays [Self::Inert] while either validator address is empty or
 	/// the checkpoint is not on Cardano at or before the referenced block, logging the latter as
