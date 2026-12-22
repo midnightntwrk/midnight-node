@@ -45,6 +45,7 @@ pub mod payload;
 pub mod peer_info_rpc;
 pub mod reference_hardware;
 pub mod rpc;
+pub mod runtime_logging;
 pub mod service;
 pub mod session_key_check;
 pub mod sidechain_params_cmd;

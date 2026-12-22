@@ -8646,6 +8646,7 @@ dependencies = [
  "sp-mmr-primitives",
  "sp-partner-chains-bridge",
  "sp-runtime",
+ "sp-runtime-interface",
  "sp-session-validator-management",
  "sp-session-validator-management-query",
  "sp-sidechain",

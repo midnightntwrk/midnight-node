@@ -197,7 +197,7 @@ build-node-only:
         CACHE --sharing shared --id cargo-reg /usr/local/cargo/registry
         CACHE --id target-${CACHE_KEY}-${TARGETARCH} /target
     END
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata res runtime util tests relay partner-chains .
 
     COPY scripts/assert-no-fork-transition.sh ./scripts/
@@ -881,13 +881,6 @@ prep-no-copy:
       && echo "[net]" >> "$CARGO_HOME/config.toml" \
       && echo "git-fetch-with-cli = true" >> "$CARGO_HOME/config.toml"
 
-    # rustc 1.98.1 dropped `--allow-undefined` from the wasm32v1-none target spec's
-    # pre-link-args, which Substrate's `sp_io` host-function imports rely on. The repo's
-    # .cargo/config.toml sets this for local builds, but the build/check targets descend
-    # from here and never COPY .cargo in (adding it would also drag in `[profile.release]
-    # debug = 1`), so set it as an ENV for every derived target.
-    ENV WASM_BUILD_RUSTFLAGS="-C link-arg=--allow-undefined"
-
     # Wrapper that mints a throw-away ~/.netrc so cargo can fetch private git dependencies.
     # Every cargo step that resolves the dependency graph runs through it with
     # `--secret NODE_GIT_TOKEN`; a shared RUN would bake the token into a cached layer and
@@ -1092,7 +1085,7 @@ check-rust:
         CACHE --sharing shared --id cargo-reg /usr/local/cargo/registry
     END
     COPY --keep-ts --dir \
-        Cargo.lock Cargo.toml .config .sqlx deny.toml docs \
+        Cargo.lock Cargo.toml .cargo .config .sqlx deny.toml docs \
         ledger LICENSE node pallets primitives README.md res runtime \
     	metadata rustfmt.toml util tests relay partner-chains COMPACTC_VERSION .
 
@@ -1120,7 +1113,7 @@ check-feature-unification:
     COPY scripts/package.json scripts/package-lock.json scripts/
     RUN cd scripts && npm ci --no-audit --no-fund
     COPY --keep-ts --dir \
-        Cargo.lock Cargo.toml .config .sqlx deny.toml docs \
+        Cargo.lock Cargo.toml .cargo .config .sqlx deny.toml docs \
         ledger LICENSE node pallets primitives README.md res runtime \
     	metadata rustfmt.toml util tests relay partner-chains COMPACTC_VERSION .
     COPY scripts/feature-unification-scope.ts scripts/feature-unification-scope.ts
@@ -1177,7 +1170,7 @@ test:
     # Test
     RUN mkdir /test-artifacts
     # Note: debug and opt-level=1 OOM the linker (>24GB) due to large test binaries
-    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2 -C debuginfo=1"
+    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2"
     COPY .envrc ./bin/.envrc
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
@@ -1230,7 +1223,7 @@ test-retention-nightly:
     END
 
     # Same flags as +test, which explains them.
-    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2 -C debuginfo=1"
+    ENV RUSTFLAGS="-C target-cpu=native -C opt-level=2"
     RUN --secret NODE_GIT_TOKEN MIDNIGHT_LEDGER_EXPERIMENTAL=1 PROPTEST_CASES=$PROPTEST_CASES \
         with-git-creds cargo nextest r --profile ci --release --locked \
         --package pallet-midnight-system --lib --run-ignored only \
@@ -1252,7 +1245,6 @@ test-pallet-fixtures:
     # These tests use a mock runtime (MockBlock<Test>), not the real WASM runtime.
     # Debug mode skips LLVM optimization passes, compiling faster than release on free CI runners.
     ENV SKIP_WASM_BUILD=1
-    ENV RUSTFLAGS="-C debuginfo=1"
     COPY .envrc ./bin/.envrc
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
@@ -1285,8 +1277,7 @@ toolkit-test-archive:
     # x86-64-v3, not target-cpu=native: in CI the archive runs on a different runner than
     # the one that built it. MIDNIGHT_LEDGER_EXPERIMENTAL is read by the ledger's `env!`.
     RUN --secret NODE_GIT_TOKEN \
-        if [ "$TARGETARCH" = "amd64" ]; then export RUSTFLAGS="-C target-cpu=x86-64-v3 -C debuginfo=1"; \
-        else export RUSTFLAGS="-C debuginfo=1"; fi && \
+        if [ "$TARGETARCH" = "amd64" ]; then export RUSTFLAGS="-C target-cpu=x86-64-v3"; fi && \
         FEATURES="" && \
         if [ "$RUN_COMPACT_CONTRACT_TESTS" = "true" ]; then FEATURES="--features compact-contract-tests"; fi && \
         MIDNIGHT_LEDGER_EXPERIMENTAL=1 with-git-creds cargo nextest archive \
@@ -1399,6 +1390,9 @@ build-prepare:
     ARG EARTHLY_GIT_SHORT_HASH
     ENV SUBSTRATE_CLI_GIT_COMMIT_HASH=$EARTHLY_GIT_SHORT_HASH
     ENV CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG=true
+    # Images ship without debuginfo: line tables take the arm64 node binary from 325 MiB to
+    # 2.6 GiB (+191 MiB gzipped). An env var outranks Cargo.toml and every config file.
+    ENV CARGO_PROFILE_RELEASE_DEBUG=0
     ENV CC=clang
     ENV CXX=clang++
 
@@ -1420,7 +1414,7 @@ build:
         # See top-of-file CACHE_KEY ARG for why /target is scoped per branch.
         CACHE --id target-${CACHE_KEY}-${TARGETARCH} /target
     END
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata res runtime util tests relay partner-chains COMPACTC_VERSION .
 
     ARG NATIVEARCH
@@ -1467,7 +1461,7 @@ build:
 
 build-benchmarks:
     FROM +build-prepare
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata relay res runtime util tests partner-chains .
 
     ARG NATIVEARCH
@@ -1492,7 +1486,7 @@ try-runtime-build:
         CACHE --sharing shared --id cargo-reg /usr/local/cargo/registry
         CACHE --id target-${CACHE_KEY}-${TARGETARCH} /target
     END
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata res runtime util tests relay partner-chains COMPACTC_VERSION .
     COPY scripts/assert-no-fork-transition.sh ./scripts/
 
@@ -1918,12 +1912,11 @@ testnet-sync-e2e:
 # local-env-e2e executes any tests that depend on a running local-env
 local-env-e2e:
     FROM +prep
-    COPY --keep-ts --dir Cargo.lock Cargo.toml docs .sqlx \
+    COPY --keep-ts --dir Cargo.lock Cargo.toml .cargo docs .sqlx \
     ledger node pallets primitives metadata res runtime util tests relay partner-chains local-environment scripts .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
     WORKDIR tests/e2e
-    ENV RUSTFLAGS="-C debuginfo=1"
     RUN --secret NODE_GIT_TOKEN E2E_FAUCET_WORKERS=16 with-git-creds cargo test --test e2e_tests -- --test-threads=16 --nocapture
 
 # compares chain parameters with testnet-02
@@ -1987,23 +1980,19 @@ start-local-env-with-indexer:
     ARG NODE_IMAGE
     ARG TARGETPLATFORM
     ARG USERARCH
-    ARG INDEXER_API_IMAGE
-    ARG CHAIN_INDEXER_IMAGE
-    ARG WALLET_INDEXER_IMAGE
+    ARG INDEXER_IMAGE
     ARG TOOLKIT_IMAGE
     WORKDIR local-environment
     RUN npm ci
-    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_CHAIN_IMAGE=$CHAIN_INDEXER_IMAGE INDEXER_WALLET_IMAGE=$WALLET_INDEXER_IMAGE INDEXER_API_IMAGE=$INDEXER_API_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run stop:local-env -- -p withindexer
-    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_CHAIN_IMAGE=$CHAIN_INDEXER_IMAGE INDEXER_WALLET_IMAGE=$WALLET_INDEXER_IMAGE INDEXER_API_IMAGE=$INDEXER_API_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run run:local-env-with-indexer -- -p withindexer
+    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_IMAGE=$INDEXER_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run stop:local-env -- -p withindexer
+    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_IMAGE=$INDEXER_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run run:local-env-with-indexer -- -p withindexer
 
 start-local-env-with-indexer-ci:
     LOCALLY
     ARG NODE_IMAGE
     ARG TARGETPLATFORM
     ARG USERARCH
-    ARG INDEXER_API_IMAGE
-    ARG CHAIN_INDEXER_IMAGE
-    ARG WALLET_INDEXER_IMAGE
+    ARG INDEXER_IMAGE
     ARG TOOLKIT_IMAGE
     WORKDIR local-environment
     RUN npm ci
@@ -2011,11 +2000,11 @@ start-local-env-with-indexer-ci:
     # one. Without this, named volumes (local-env_midnight-node-N-data, etc.)
     # persist on shared CI hosts (e.g. self-hosted runners) and the new
     # run boots validators with stale db state from the prior run — which
-    # breaks chain-indexer with "unsupported protocol version" when the
+    # breaks the indexer with "unsupported protocol version" when the
     # genesis/runtime expectations disagree. The non-CI sibling target
     # `+start-local-env-with-indexer` does this same down already.
-    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_CHAIN_IMAGE=$CHAIN_INDEXER_IMAGE INDEXER_WALLET_IMAGE=$WALLET_INDEXER_IMAGE INDEXER_API_IMAGE=$INDEXER_API_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run stop:local-env -- -p withindexer
-    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_CHAIN_IMAGE=$CHAIN_INDEXER_IMAGE INDEXER_WALLET_IMAGE=$WALLET_INDEXER_IMAGE INDEXER_API_IMAGE=$INDEXER_API_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run run:local-env-with-indexer -- -p withindexer
+    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_IMAGE=$INDEXER_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run stop:local-env -- -p withindexer
+    RUN ARCHITECTURE=linux/$USERARCH MIDNIGHT_RESERVE_CONTRACTS_PATH="$(cd .. && pwd)/midnight-reserve-contracts" MIDNIGHT_NODE_IMAGE=$NODE_IMAGE INDEXER_IMAGE=$INDEXER_IMAGE TOOLKIT_IMAGE=$TOOLKIT_IMAGE npm run run:local-env-with-indexer -- -p withindexer
 
 
 # Preparation has no node-image dependency, so CI can overlap it with the build.
@@ -2028,7 +2017,6 @@ local-env-ci-prepare:
     COPY --dir scripts .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
-    ENV RUSTFLAGS="-C debuginfo=1"
     RUN --secret NODE_GIT_TOKEN cd tests/e2e && with-git-creds cargo test --test e2e_tests --no-default-features --features local --no-run
     SAVE IMAGE
 
@@ -2036,35 +2024,28 @@ local-env-ci-prepare:
 local-env-ci:
     FROM +local-env-ci-prepare
     ARG NODE_IMAGE
-    ARG INDEXER_API_IMAGE
-    ARG CHAIN_INDEXER_IMAGE
-    ARG WALLET_INDEXER_IMAGE
+    ARG INDEXER_IMAGE
     ARG TOOLKIT_IMAGE
     ARG USERARCH
     ARG CI_EXECUTION=""
     # Fail early + kindly if any image ref is empty — otherwise `WITH DOCKER --pull` below
     # gets an empty arg and dies with the opaque "invalid reference format".
-    RUN test -n "$NODE_IMAGE" && test -n "$TOOLKIT_IMAGE" && test -n "$INDEXER_API_IMAGE" \
-          && test -n "$CHAIN_INDEXER_IMAGE" && test -n "$WALLET_INDEXER_IMAGE" || { \
-        echo "+local-env-ci needs all five image refs, e.g.:"; \
+    RUN test -n "$NODE_IMAGE" && test -n "$TOOLKIT_IMAGE" && test -n "$INDEXER_IMAGE" || { \
+        echo "+local-env-ci needs all three image refs, e.g.:"; \
         echo "  earthly -P +local-env-ci \\"; \
         echo "    --NODE_IMAGE=$GHCR_REGISTRY/$IMAGE_REPO:<tag> \\"; \
         echo "    --TOOLKIT_IMAGE=$GHCR_REGISTRY/$IMAGE_REPO-toolkit:<tag> \\"; \
-        echo "    --INDEXER_API_IMAGE=$GHCR_REGISTRY/indexer-api:<tag> \\"; \
-        echo "    --CHAIN_INDEXER_IMAGE=$GHCR_REGISTRY/chain-indexer:<tag> \\"; \
-        echo "    --WALLET_INDEXER_IMAGE=$GHCR_REGISTRY/wallet-indexer:<tag>"; \
+        echo "    --INDEXER_IMAGE=$GHCR_REGISTRY/midnight-indexer:<tag>"; \
         echo "(no GHCR access? use +local-env-full-ci-localimg — builds/loads images locally.)"; \
         exit 1; }
     # --pull so earthly's buildkit (GHCR auth + layer cache) loads the private node/
     # indexer/toolkit images into the authless DinD daemon. Public deps (cardano-node,
-    # db-sync, ogmios, kupo, yaci, postgres, nats) are pulled by compose inside DinD —
+    # db-sync, ogmios, kupo, yaci, postgres) are pulled by compose inside DinD —
     # hence the optional docker login below (see +test for the --secret semantics);
     # empty secrets → anonymous pulls (fork PRs/local), rate-limited but functional.
     WITH DOCKER \
             --pull $NODE_IMAGE \
-            --pull $INDEXER_API_IMAGE \
-            --pull $CHAIN_INDEXER_IMAGE \
-            --pull $WALLET_INDEXER_IMAGE \
+            --pull $INDEXER_IMAGE \
             --pull $TOOLKIT_IMAGE
         RUN --secret NODE_GIT_TOKEN --secret DOCKERHUB_USER --secret DOCKERHUB_TOKEN \
             echo "CI execution: $CI_EXECUTION" && \
@@ -2078,9 +2059,7 @@ local-env-ci:
             ( ARCHITECTURE=linux/$USERARCH \
               MIDNIGHT_RESERVE_CONTRACTS_PATH="$ROOT/midnight-reserve-contracts" \
               MIDNIGHT_NODE_IMAGE=$NODE_IMAGE \
-              INDEXER_CHAIN_IMAGE=$CHAIN_INDEXER_IMAGE \
-              INDEXER_WALLET_IMAGE=$WALLET_INDEXER_IMAGE \
-              INDEXER_API_IMAGE=$INDEXER_API_IMAGE \
+              INDEXER_IMAGE=$INDEXER_IMAGE \
               TOOLKIT_IMAGE=$TOOLKIT_IMAGE \
               npm run run:local-env-with-indexer -- -p withindexer ; rc=$? ; \
               if [ $rc -ne 0 ]; then \
@@ -2114,14 +2093,12 @@ local-env-ci:
 # checkout, an air-gapped box — can reproduce the CI run end-to-end locally. It's the
 # permissionless twin of +local-env-ci (identical surface; that one --pulls in CI).
 # Build the tarballs first, e.g.:
-#   docker save <node> <chain-indexer> <wallet-indexer> <indexer-api> -o local-env-images.tar
+#   docker save <node> <midnight-indexer> -o local-env-images.tar
 #   docker save <toolkit> -o toolkit-image.tar
 local-env-full-ci-localimg:
     FROM +prep
     ARG NODE_IMAGE
-    ARG INDEXER_API_IMAGE
-    ARG CHAIN_INDEXER_IMAGE
-    ARG WALLET_INDEXER_IMAGE
+    ARG INDEXER_IMAGE
     ARG TOOLKIT_IMAGE
     ARG USERARCH
     # node/npm + the docker compose-v2 plugin both ship in the +prep base image.
@@ -2131,7 +2108,6 @@ local-env-full-ci-localimg:
     COPY --dir scripts .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
-    ENV RUSTFLAGS="-C debuginfo=1"
     # Pre-build the e2e binary as a cacheable layer (same flags as the run below).
     RUN --secret NODE_GIT_TOKEN cd tests/e2e && with-git-creds cargo test --test e2e_tests --no-default-features --features local --no-run
     COPY local-env-images.tar .
@@ -2145,9 +2121,7 @@ local-env-full-ci-localimg:
             ( ARCHITECTURE=linux/$USERARCH \
               MIDNIGHT_RESERVE_CONTRACTS_PATH="$ROOT/midnight-reserve-contracts" \
               MIDNIGHT_NODE_IMAGE=$NODE_IMAGE \
-              INDEXER_CHAIN_IMAGE=$CHAIN_INDEXER_IMAGE \
-              INDEXER_WALLET_IMAGE=$WALLET_INDEXER_IMAGE \
-              INDEXER_API_IMAGE=$INDEXER_API_IMAGE \
+              INDEXER_IMAGE=$INDEXER_IMAGE \
               TOOLKIT_IMAGE=$TOOLKIT_IMAGE \
               npm run run:local-env-with-indexer -- -p withindexer ; rc=$? ; \
               if [ $rc -ne 0 ]; then \
@@ -2177,7 +2151,7 @@ local-env-full-ci-localimg:
 # +local-env-ci (--pulls published images; needs GHCR creds + tags) and
 # +local-env-full-ci-localimg (loads pre-saved tarballs; needs the images built + saved
 # first), this builds the node + toolkit (earthly `--load`, like +start-local-env-latest)
-# and the 3 indexer images (docker build of the submodule, in-sandbox), all under fixed
+# and the indexer image (docker build of the submodule, in-sandbox), all under fixed
 # :local tags, then runs the full integration suite. Just: `earthly -P +local-env-oneshot`.
 # First run is long (node + toolkit + indexer + CI-image builds); earthly caches node/
 # toolkit/CI-image after (the in-sandbox indexer builds re-run each time — ephemeral DinD).
@@ -2187,35 +2161,35 @@ local-env-oneshot:
     COPY --dir local-environment midnight-reserve-contracts scripts indexer .
     COPY static/contracts/simple-merkle-tree /test-static/simple-merkle-tree
     ENV MIDNIGHT_LEDGER_TEST_STATIC_DIR=/test-static
-    ENV RUSTFLAGS="-C debuginfo=1"
     # Fail fast + kindly if the submodules aren't checked out: COPY of an empty submodule
     # silently yields an empty dir, which would otherwise blow up later as "could not find
     # indexer/...". Checked before the ~5-min e2e compile below. (CI always has them via
     # checkout submodules:true; locally: git submodule update --init --recursive.)
-    RUN test -f indexer/indexer-api/Dockerfile && test -f midnight-reserve-contracts/aiken.toml || { \
+    RUN test -f indexer/midnight-indexer/Dockerfile && test -f midnight-reserve-contracts/aiken.toml || { \
         echo "Submodules not checked out — indexer/ and/or midnight-reserve-contracts/ are empty."; \
         echo "Run:  git submodule update --init --recursive"; \
         exit 1; }
     RUN --secret NODE_GIT_TOKEN cd tests/e2e && with-git-creds cargo test --test e2e_tests --no-default-features --features local --no-run
     # --load builds the node + toolkit images and loads them into the nested daemon under
-    # fixed :local tags (no registry). The 3 indexer images are built in-sandbox below.
+    # fixed :local tags (no registry). The indexer image is built in-sandbox below.
     WITH DOCKER \
             --load ghcr.io/midnight-ntwrk/midnight-node:local=+node-image \
             --load ghcr.io/midnight-ntwrk/midnight-node-toolkit:local=+toolkit-image
         RUN --secret NODE_GIT_TOKEN ROOT="$PWD" && \
             IRV=$(grep '^channel' indexer/rust-toolchain.toml | sed -r 's/.*"(.*)".*/\1/') && \
-            for pkg in indexer-api chain-indexer wallet-indexer; do \
-              docker build --build-arg RUST_VERSION="$IRV" --build-arg PROFILE=dev \
-                -t "midnightntwrk/$pkg:local" -f "indexer/$pkg/Dockerfile" indexer ; \
-            done && \
+            IWF=indexer/.github/workflows/build-indexer-images.yaml && \
+            ICAV=$(grep -E '^\s+CARGO_AUDITABLE_VERSION:' "$IWF" | sed -E 's/#.*//; s/^[^:]*:\s*//; s/["\x27[:space:]]//g') && \
+            ICCV=$(grep -E '^\s+CARGO_CHEF_VERSION:' "$IWF" | sed -E 's/#.*//; s/^[^:]*:\s*//; s/["\x27[:space:]]//g') && \
+            docker build --build-arg RUST_VERSION="$IRV" --build-arg PROFILE=dev \
+              --build-arg CARGO_AUDITABLE_VERSION="$ICAV" --build-arg CARGO_CHEF_VERSION="$ICCV" \
+              --build-arg MIDNIGHT_INDEXER_GIT_SHA=local \
+              -t midnightntwrk/midnight-indexer:local -f indexer/midnight-indexer/Dockerfile indexer && \
             cd local-environment && \
             npm ci && \
             ( ARCHITECTURE=linux/$USERARCH \
               MIDNIGHT_RESERVE_CONTRACTS_PATH="$ROOT/midnight-reserve-contracts" \
               MIDNIGHT_NODE_IMAGE=ghcr.io/midnight-ntwrk/midnight-node:local \
-              INDEXER_CHAIN_IMAGE=midnightntwrk/chain-indexer:local \
-              INDEXER_WALLET_IMAGE=midnightntwrk/wallet-indexer:local \
-              INDEXER_API_IMAGE=midnightntwrk/indexer-api:local \
+              INDEXER_IMAGE=midnightntwrk/midnight-indexer:local \
               TOOLKIT_IMAGE=ghcr.io/midnight-ntwrk/midnight-node-toolkit:local \
               npm run run:local-env-with-indexer -- -p withindexer ; rc=$? ; \
               if [ $rc -ne 0 ]; then \
