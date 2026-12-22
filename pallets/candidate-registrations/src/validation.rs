@@ -32,19 +32,14 @@ use sp_core::{
 	sr25519,
 };
 
-/// Phase A. No crypto, no state read, no state change.
-///
-/// Canonical means ascending by `id` with no duplicate `id`. A non-canonical
-/// datum is not re-sorted into shape — it is rejected, so there is exactly one
-/// key list a given registration can mean.
-pub fn check_canonical_keys(keys: &CandidateKeys) -> Result<(), RegistrationInvalidReason> {
-	let mut previous: Option<[u8; 4]> = None;
-	for key in keys.iter() {
-		match previous {
-			Some(previous_id) if key.id <= previous_id => {
-				return Err(RegistrationInvalidReason::NonCanonicalKeys);
-			},
-			_ => previous = Some(key.id),
+/// Phase A. No crypto, no state read, no state change: no `id` is repeated (MIP rule 20,
+/// Registration validity). The order of the keys is free, since each is looked up by `id`
+/// and no message covers the list.
+pub fn check_unique_key_ids(keys: &CandidateKeys) -> Result<(), RegistrationInvalidReason> {
+	// At most `MAX_KEYS_PER_REGISTRATION` keys, so comparing every pair costs nothing.
+	for (index, key) in keys.iter().enumerate() {
+		if keys.iter().skip(index + 1).any(|other| other.id == key.id) {
+			return Err(RegistrationInvalidReason::DuplicateKeyId);
 		}
 	}
 	Ok(())

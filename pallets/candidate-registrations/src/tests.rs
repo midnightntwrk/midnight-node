@@ -373,8 +373,9 @@ fn a_fully_proven_registration_is_admitted() {
 	});
 }
 
+/// Rule 20 forbids only a repeated id; keys in any order are the same registration.
 #[test]
-fn non_canonical_keys_are_rejected_before_any_crypto() {
+fn keys_in_any_order_are_admitted() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(2);
 		let mut datum = operator.register();
@@ -384,15 +385,31 @@ fn non_canonical_keys_are_rejected_before_any_crypto() {
 
 		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
 
+		assert_eq!(state_of(operator.pool_id()), RegistrationState::Active);
+	});
+}
+
+#[test]
+fn a_repeated_key_type_is_rejected_wherever_it_is() {
+	new_test_ext().execute_with(|| {
+		let operator = Operator::from_seed(4);
+		let mut datum = operator.register();
+		let mut keys = datum.keys.to_vec();
+		let first = keys[0].clone();
+		keys.push(first);
+		datum.keys = CandidateKeys::try_from(keys).unwrap();
+
+		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
+
 		assert_eq!(
 			state_of(operator.pool_id()),
-			RegistrationState::Invalid(RegistrationInvalidReason::NonCanonicalKeys)
+			RegistrationState::Invalid(RegistrationInvalidReason::DuplicateKeyId)
 		);
 	});
 }
 
 #[test]
-fn a_duplicated_key_type_is_not_canonical() {
+fn a_duplicated_key_type_is_rejected() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(3);
 		let mut datum = operator.register();
@@ -405,7 +422,7 @@ fn a_duplicated_key_type_is_not_canonical() {
 
 		assert_eq!(
 			state_of(operator.pool_id()),
-			RegistrationState::Invalid(RegistrationInvalidReason::NonCanonicalKeys)
+			RegistrationState::Invalid(RegistrationInvalidReason::DuplicateKeyId)
 		);
 	});
 }
