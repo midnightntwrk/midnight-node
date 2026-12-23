@@ -263,6 +263,17 @@ impl<S: SignatureKind<D>, D: DB> Transaction<S, D> {
 		self.0.identifiers()
 	}
 
+	/// Number of contract actions, read from storage annotations: nothing is copied.
+	pub(crate) fn action_count(&self) -> usize {
+		match &self.0 {
+			Tx::Standard(tx) => tx
+				.intents
+				.values()
+				.fold(0usize, |count, intent| count.saturating_add(intent.actions.len())),
+			Tx::ClaimRewards(_) => 1,
+		}
+	}
+
 	/// Returns an iterator of `Operation`s from the transaction
 	///
 	/// Optionally, you can filter segments (failed segments, for example) by providing the segments IDs as `filtered_segments`
