@@ -663,12 +663,14 @@ impl BridgeTx {
 	}
 
 	pub(crate) fn ordering_key(&self) -> TxOrderingKey {
-		(self.block_number, self.tx_ix)
+		(self.block_number, self.tx_ix, self.tx_hash)
 	}
 }
 
+/// Total order of bridge transactions. Dijkstra sub-transactions share their parent's
+/// `block_index`, so the hash breaks the tie; Postgres compares `bytea` bytewise, as Rust does.
 #[cfg(feature = "bridge")]
-pub(crate) type TxOrderingKey = (BlockNumber, TxIndexInBlock);
+pub(crate) type TxOrderingKey = (BlockNumber, TxIndexInBlock, TxHash);
 
 #[cfg(feature = "bridge")]
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -676,12 +678,14 @@ pub(crate) enum ResolvedBridgeDataCheckpoint {
 	Tx {
 		block_number: BlockNumber,
 		tx_ix: TxIndexInBlock,
+		tx_hash: TxHash,
 	},
 	/// A transaction that has to be returned again, without its reserve transfer, which has
 	/// already been processed by the runtime.
 	TxReserveTransfer {
 		block_number: BlockNumber,
 		tx_ix: TxIndexInBlock,
+		tx_hash: TxHash,
 	},
 	Block {
 		number: BlockNumber,
@@ -748,13 +752,21 @@ pub(crate) async fn get_bridge_txs(
 		ResolvedBridgeDataCheckpoint::Block { number } => {
 			format!("block.block_no > {}", number.0)
 		},
-		ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix } => {
-			format!("(block.block_no, tx.block_index) > ({}, {})", block_number.0, tx_ix.0)
-		},
+		ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix, tx_hash } => format!(
+			"(block.block_no, tx.block_index, tx.hash) > ({}, {}, decode('{}', 'hex'))",
+			block_number.0,
+			tx_ix.0,
+			hex::encode(tx_hash.0)
+		),
 		// The transaction itself may still have its ICS transfer left to process, so it is
 		// included. Its reserve transfer is filtered out by the caller.
-		ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix } => {
-			format!("(block.block_no, tx.block_index) >= ({}, {})", block_number.0, tx_ix.0)
+		ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix, tx_hash } => {
+			format!(
+				"(block.block_no, tx.block_index, tx.hash) >= ({}, {}, decode('{}', 'hex'))",
+				block_number.0,
+				tx_ix.0,
+				hex::encode(tx_hash.0)
+			)
 		},
 	};
 
@@ -875,7 +887,7 @@ pub(crate) async fn get_bridge_txs(
 			WHERE block.block_no <= $6
 				AND {checkpoint_limit}) AS bridge_tx_totals
 		WHERE bridge_out > bridge_in OR reserve_in > reserve_out
-		ORDER BY block_number, tx_ix
+		ORDER BY block_number, tx_ix, tx_hash
 		LIMIT {max_rows};
 		"
 	));
