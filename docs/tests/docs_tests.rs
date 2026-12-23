@@ -60,7 +60,7 @@ fn check_doc_files_are_linked_in_readme() {
 #[test]
 fn check_metadata_package_version_matches_runtime_version() {
 	// The metadata crate embeds the runtime's metadata, so it is keyed by the
-	// runtime, not the node: a node-only patch release leaves both untouched.
+	// runtime, not the node: a node-only release leaves both untouched.
 	let runtime_manifest_str = std::fs::read_to_string("../runtime/Cargo.toml").unwrap();
 	let runtime_manifest: Manifest =
 		toml::from_str(&runtime_manifest_str).expect("Failed to parse runtime Cargo.toml");
@@ -96,18 +96,15 @@ fn check_node_version_is_at_or_after_spec_version() {
 		.map(|s| s.parse().unwrap())
 		.collect();
 
-	// A client-only release ships a newer node over an unchanged runtime, so the
-	// node may run ahead of spec_version on the patch digit - never behind it,
-	// and never on a different major.minor.
-	assert_eq!(
-		(node[0], node[1]),
-		(spec[0], spec[1]),
-		"node major.minor must match runtime spec_version major.minor"
-	);
+	// A client-only minor release can reset the patch number, e.g. node 2.2.0
+	// with runtime 2.1.300. Compare minor and patch together within a major.
+	assert_eq!(node[0], spec[0], "node and runtime spec_version must have the same major");
 	assert!(
-		node[2] >= spec[2],
-		"node patch version {} is behind runtime spec_version patch {}",
-		node[2],
+		(node[1], node[2]) >= (spec[1], spec[2]),
+		"node version {} is behind runtime spec_version {}.{}.{}",
+		node_manifest.package.version,
+		spec[0],
+		spec[1],
 		spec[2]
 	);
 }
