@@ -1204,9 +1204,12 @@ mod membership_reset_origin {
 	}
 }
 
-/// Inherents are required in every block, so `TxPause` must not be able to pause them.
+/// `TxPause` must not be able to pause the inherents every block needs, nor the governance
+/// recovery path needed to pass a motion that unpauses.
 mod tx_pause_inherents {
-	use crate::check_call_filter::InherentCalls;
+	use crate::check_call_filter::{
+		FederatedMotionCalls, GovernanceAuthorityCallFilter, InherentCalls,
+	};
 	use crate::{Runtime, RuntimeCall, RuntimeOrigin, TxPause, UncheckedExtrinsic};
 	use frame_support::{
 		assert_noop, assert_ok,
@@ -1252,7 +1255,7 @@ mod tx_pause_inherents {
 		ext
 	}
 
-	/// Both `InherentCalls` lists must cover exactly the runtime's inherents, so a new
+	/// Both `InherentCalls` impls must cover exactly the runtime's inherents, so a new
 	/// inherent or a renamed call fails here.
 	#[test]
 	fn whitelists_match_runtime_inherents() {
@@ -1279,6 +1282,68 @@ mod tx_pause_inherents {
 	fn inherents_cannot_be_paused() {
 		new_ext().execute_with(|| {
 			for call in every_call().iter().filter(|c| is_inherent(c)) {
+				assert_noop!(
+					TxPause::pause(RuntimeOrigin::root(), name(call)),
+					pallet_tx_pause::Error::<Runtime>::Unpausable
+				);
+				assert!(Filter::contains(call));
+			}
+		});
+	}
+
+	/// The name-based governance whitelists must agree with their `RuntimeCall` versions.
+	#[test]
+	fn governance_whitelists_match_by_name() {
+		for call in &every_call() {
+			let CallMetadata { pallet_name, function_name } = call.get_call_metadata();
+			assert_eq!(
+				<GovernanceAuthorityCallFilter as Contains<RuntimeCall>>::contains(call),
+				<GovernanceAuthorityCallFilter as Contains<RuntimeCallNameOf<Runtime>>>::contains(
+					&name(call)
+				),
+				"{pallet_name}::{function_name}"
+			);
+			assert_eq!(
+				<FederatedMotionCalls as Contains<RuntimeCall>>::contains(call),
+				<FederatedMotionCalls as Contains<RuntimeCallNameOf<Runtime>>>::contains(&name(
+					call
+				)),
+				"{pallet_name}::{function_name}"
+			);
+		}
+	}
+
+	#[test]
+	fn governance_calls_cannot_be_paused() {
+		new_ext().execute_with(|| {
+			let calls = [
+				RuntimeCall::Council(pallet_collective::Call::propose {
+					threshold: 1,
+					proposal: Box::new(RuntimeCall::System(frame_system::Call::remark {
+						remark: vec![],
+					})),
+					length_bound: 0,
+				}),
+				RuntimeCall::TechnicalCommittee(pallet_collective::Call::vote {
+					proposal: Default::default(),
+					index: 0,
+					approve: true,
+				}),
+				RuntimeCall::FederatedAuthority(pallet_federated_authority::Call::motion_approve {
+					call: Box::new(RuntimeCall::System(frame_system::Call::remark {
+						remark: vec![],
+					})),
+				}),
+				RuntimeCall::FederatedAuthority(pallet_federated_authority::Call::motion_revoke {
+					motion_hash: Default::default(),
+				}),
+				RuntimeCall::FederatedAuthority(pallet_federated_authority::Call::motion_close {
+					motion_hash: Default::default(),
+					proposal_weight_bound: Default::default(),
+				}),
+				RuntimeCall::System(frame_system::Call::apply_authorized_upgrade { code: vec![] }),
+			];
+			for call in &calls {
 				assert_noop!(
 					TxPause::pause(RuntimeOrigin::root(), name(call)),
 					pallet_tx_pause::Error::<Runtime>::Unpausable
