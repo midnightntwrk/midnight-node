@@ -98,6 +98,7 @@ LIMIT 1";
 
 /// Returns the token data of the given policy at the given slot.
 /// Accepts a pre-resolved `multi_asset.id` (ident) to avoid joining the `multi_asset` table.
+/// Total ORDER BY for the same reason as `get_governance_body_utxo`.
 pub(crate) async fn get_token_utxo_for_epoch(
 	pool: &Pool<Postgres>,
 	ident: i64,
@@ -118,7 +119,7 @@ pub(crate) async fn get_token_utxo_for_epoch(
         LEFT JOIN datum                 ON tx_out.data_hash = datum.hash
         WHERE ma_tx_out.ident = $1
         AND origin_block.epoch_no <= $2
-        ORDER BY tx_block_no DESC, origin_tx.block_index DESC
+        ORDER BY tx_block_no DESC, origin_tx.block_index DESC, origin_tx.hash DESC, tx_out.index DESC
         LIMIT 1";
 	Ok(sqlx::query_as::<_, TokenTxOutput>(sql)
 		.bind(ident)

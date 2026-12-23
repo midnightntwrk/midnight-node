@@ -105,13 +105,15 @@ observed_async_trait!(
 				BridgeDataCheckpoint::Tx(tx_hash) => {
 					let TxBlockInfo { block_number, tx_ix } =
 						self.resolve_tx_position(*tx_hash).await?;
-					ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix }
+					let tx_hash = (*tx_hash).into();
+					ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix, tx_hash }
 				},
 				// The reserve transfer of this transaction, which the runtime has already
 				// handled, is left out of the returned data below.
 				BridgeDataCheckpoint::TxReserveTransfer(tx) => {
 					let TxBlockInfo { block_number, tx_ix } = self.resolve_tx_position(*tx).await?;
-					ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix }
+					let tx_hash = (*tx).into();
+					ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix, tx_hash }
 				},
 				BridgeDataCheckpoint::Block(number) => {
 					ResolvedBridgeDataCheckpoint::Block { number: (*number).into() }
