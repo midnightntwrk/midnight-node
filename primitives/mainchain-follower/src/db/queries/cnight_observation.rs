@@ -33,7 +33,9 @@ pub async fn get_registrations(
 	assert!(query.limit < i32::MAX as usize);
 	assert!(query.offset < i32::MAX as usize);
 	// The ORDER BY must be total: LIMIT can split a transaction's rows, and every
-	// validator must keep the same ones.
+	// validator must keep the same ones. Dijkstra sub-transactions share their
+	// parent's `block_index`, so `tx.hash` breaks the tie, matching the
+	// `utxo_tx_hash` order `cmp_observed_utxos_by_data` counts `utxo_offset` in.
 	sqlx::query_as!(
 		RegistrationRow,
 		r#"
@@ -59,7 +61,7 @@ WHERE tx.id >= $9 AND tx.id <= $10
     AND ma_tx_out.quantity = 1
     AND (block.block_no > $3 OR (block.block_no = $3 AND tx.block_index >= $4))
     AND (block.block_no < $5 OR (block.block_no = $5 AND tx.block_index < $6))
-ORDER BY block.block_no, tx.block_index, tx_out.index
+ORDER BY block.block_no, tx.block_index, tx.hash, tx_out.index
 LIMIT $7 OFFSET $8;
         "#,
 		smart_contract_address,
@@ -141,6 +143,7 @@ pub(crate) async fn get_asset_creates(
 ) -> Result<Vec<AssetCreateRow>, SqlxError> {
 	assert!(query.limit < i32::MAX as usize);
 	assert!(query.offset < i32::MAX as usize);
+	// Total ORDER BY for the same reasons as `get_registrations`.
 	sqlx::query_as!(
 		AssetCreateRow,
 		r#"
@@ -164,7 +167,7 @@ WHERE tx.id >= $8 AND tx.id <= $9
     AND ma_tx_out.ident = $1
     AND (block.block_no > $2 OR (block.block_no = $2 AND tx.block_index >= $3))
     AND (block.block_no < $4 OR (block.block_no = $4 AND tx.block_index < $5))
-ORDER BY block.block_no, tx.block_index, tx_out.index
+ORDER BY block.block_no, tx.block_index, tx.hash, tx_out.index
 LIMIT $6 OFFSET $7;
     "#,
 		ident,
