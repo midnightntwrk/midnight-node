@@ -1441,6 +1441,27 @@ async fn shielded_pool_e2e() {
 	);
 }
 
+/// A contract mints a shielded token into its own balance, releases it to the caller and takes
+/// it back, so the call effects alone decide how each offer balances
+/// (<https://github.com/midnightntwrk/midnight-node/issues/2597>).
+#[cfg(feature = "compact-contract-tests")]
+#[tokio::test]
+async fn vault_e2e() {
+	let url = node_ws_url().await;
+	let seed: &str = &funded_seed();
+	let helper = ToolkitTestHelper::new(url, seed);
+
+	assert!(helper.prerequisites_ready(), "contract test prerequisites must be available");
+
+	let (vault, private_state) = helper.deploy_contract(ContractSpec::new("vault")).await;
+
+	for circuit_id in ["hold", "release", "deposit"] {
+		vault
+			.call(&private_state, &[], CircuitCall { circuit_id, call_args: &[] })
+			.await;
+	}
+}
+
 /// End-to-end coverage for ledger-9 ECDSA unshielded-signature support in the toolkit
 /// (<https://github.com/midnightntwrk/midnight-node/issues/1542>), ported from the former
 /// `scripts/tests/toolkit-ecdsa-e2e.sh`. Runs against the shared `dev` node, whose genesis is
