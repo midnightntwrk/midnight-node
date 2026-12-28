@@ -287,6 +287,7 @@ scheme selects the backend:
 No Ogmios release can follow Cardano into Dijkstra yet, which is why nothing defaults to it.
 `KOIOS_TOKEN` raises the rate limits of Koios's anonymous tier. `E2E_SUBMIT_API_URL` sends
 transactions to another `cardano-submit-api`, for example when Koios submissions time out.
+Set both URLs when local-env does not use its default ports (5432 and 8090).
 
 The `c2m_bridge` tests need governance keys. Outside local-env, pass them as comma-separated
 secret URIs in `E2E_COUNCIL_KEYS` and `E2E_TC_KEYS`.

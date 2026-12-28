@@ -7,3 +7,4 @@ minutes in. Ogmios 7.0.0 and Kupo 2.12.0 cannot follow the fork and stop there. 
 `cardano-submit-api` service accepts transactions in both eras.
 
 PR: https://github.com/midnightntwrk/midnight-node/pull/2662
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2467

@@ -23,6 +23,11 @@ if [ -f /runtime-values/contracts-active-epoch ]; then
   exit 0
 fi
 
+echo "Waiting for Ogmios and Kupo..."
+until curl -sf http://ogmios:1337/health && curl -sf http://kupo:1442/health; do
+  sleep 2
+done > /dev/null
+
 echo "=== Governance Contract Compiler and Deployer ==="
 
 RUNTIME_VALUES="/runtime-values"

@@ -126,14 +126,16 @@ pub struct Settings {
     pub finality_timeout: Duration,
 }
 
-/// local-env generates the database password when it first starts.
+/// local-env takes its database password from the environment, or generates one.
 #[cfg(any(feature = "local", feature = "local-dev", feature = "local-ci"))]
 fn local_db_sync_url(host: &str) -> String {
     let password_file = format!(
         "{}/../../local-environment/localenv_postgres.password",
         env!("CARGO_MANIFEST_DIR")
     );
-    let password = std::fs::read_to_string(password_file).unwrap_or_default();
+    let password = std::env::var("LOCALENV_POSTGRES_PASSWORD")
+        .or_else(|_| std::fs::read_to_string(password_file))
+        .unwrap_or_default();
     format!(
         "postgres://postgres:{}@{host}:5432/cexplorer",
         password.trim()

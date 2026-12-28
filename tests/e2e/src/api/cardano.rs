@@ -13,7 +13,7 @@
 
 use crate::api::db_sync::DbSyncClient;
 use crate::api::koios::KoiosClient;
-use crate::api::nested_tx::nest;
+use crate::api::nested_tx::{nest, signed_transaction_id};
 use crate::config::{self, Constants, OgmiosClientSettings};
 use aiken_contracts_lib::{
     FederatedOpsCandidate, GovernanceMember, build_federated_ops_datum,
@@ -101,13 +101,6 @@ pub fn is_already_registered_error(e: &OgmiosClientError) -> bool {
         || s.contains("re-register")
         || s.contains("already registered")
         || s.contains("accountalreadyregistered")
-}
-
-/// Compute a tx id locally, for when a submission was accepted but its
-/// response was lost in transit.
-fn local_tx_id(tx_bytes: &[u8]) -> Option<[u8; 32]> {
-    let hash_hex = whisky::calculate_tx_hash(&hex::encode(tx_bytes)).ok()?;
-    hex::decode(hash_hex).ok()?.try_into().ok()
 }
 
 /// Detects the "ogmios response was missing a required field" parse failure — typically the
@@ -518,7 +511,7 @@ impl CardanoClient {
                 Err(e) => {
                     if submit_outcome_unknown && is_inputs_spent_error(&e) {
                         if let OgmiosRequest::SubmitTx { tx_bytes } = &req {
-                            if let Some(id) = local_tx_id(tx_bytes) {
+                            if let Ok(id) = signed_transaction_id(tx_bytes) {
                                 tracing::warn!(
                                     "ogmios request: SubmitTx re-submission rejected for \
                                      consumed inputs after an earlier ambiguous failure — \

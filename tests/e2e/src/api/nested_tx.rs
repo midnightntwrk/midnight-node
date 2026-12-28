@@ -80,6 +80,15 @@ fn signed_transaction(body: &[u8], mut witnesses: Fields, keys: &[PrivateKey]) -
     .concat()
 }
 
+/// Works on the original bytes, so it holds for bodies that whisky cannot parse.
+pub fn signed_transaction_id(tx: &[u8]) -> Result<[u8; 32], decode::Error> {
+    let mut decoder = Decoder::new(tx);
+    decoder.array()?;
+    let start = decoder.position();
+    decoder.skip()?;
+    Ok(transaction_id(&tx[start..decoder.position()]))
+}
+
 fn transaction_id(body: &[u8]) -> [u8; 32] {
     Blake2b::<U32>::digest(body).into()
 }
@@ -115,4 +124,25 @@ fn encode(
     let mut encoder = Encoder::new(Vec::new());
     write(&mut encoder).expect("writing to a Vec cannot fail");
     encoder.into_writer()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_of_a_nested_transaction_is_the_hash_of_its_body() {
+        // [{0: [], 2: 5}, {}, null]
+        let top_level = [0x83, 0xa2, 0x00, 0x80, 0x02, 0x05, 0xa0, 0xf6];
+        let nested = nest(&top_level, &top_level, &[]).unwrap();
+
+        // [{0: [], 2: 5, 23: [[{0: []}, {0: []}, null]]}, {0: []}, null]
+        let nested_tx = [0x83, 0xa1, 0x00, 0x80, 0xa1, 0x00, 0x80, 0xf6];
+        let body = [&[0xa3, 0x00, 0x80, 0x02, 0x05, 0x17, 0x81][..], &nested_tx].concat();
+        assert_eq!(
+            signed_transaction_id(&nested.signed_tx_bytes).unwrap(),
+            transaction_id(&body)
+        );
+        assert_eq!(nested.nested_tx_id, transaction_id(&[0xa1, 0x00, 0x80]));
+    }
 }

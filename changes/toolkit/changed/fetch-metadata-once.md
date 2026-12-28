@@ -7,3 +7,4 @@ on a fresh start or after a runtime upgrade. Workers now cache the metadata for 
 a batch before fetching the rest, and keep at most 50 block requests in flight.
 
 PR: https://github.com/midnightntwrk/midnight-node/pull/2662
+Issue: https://github.com/midnightntwrk/midnight-node/issues/2467

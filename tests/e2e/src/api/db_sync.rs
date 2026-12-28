@@ -25,8 +25,9 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 
 const SUBMIT_API_PORT: u16 = 8090;
 
-const SHELLEY_GENESIS: &str = include_str!(
-    "../../../../local-environment/src/networks/local-env/configurations/genesis/shelley/genesis.json"
+const SHELLEY_GENESIS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../local-environment/src/networks/local-env/configurations/genesis/shelley/genesis.json"
 );
 
 const START_TIME: &str = r#"
@@ -115,7 +116,9 @@ impl DbSyncClient {
 
     async fn genesis(&self) -> Result<Value, OgmiosClientError> {
         let start_time: String = self.fetch_one(START_TIME).await?;
-        let genesis = parse(SHELLEY_GENESIS)?;
+        let genesis = std::fs::read_to_string(SHELLEY_GENESIS)
+            .map_err(|e| OgmiosClientError::ParametersError(format!("{SHELLEY_GENESIS}: {e}")))?;
+        let genesis = parse(&genesis)?;
         Ok(json!({
             "networkMagic": genesis["networkMagic"],
             "network": "testnet",

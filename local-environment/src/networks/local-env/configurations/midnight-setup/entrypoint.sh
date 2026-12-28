@@ -97,17 +97,11 @@ echo "Partnerchain configuration is complete, and will be able to start after tw
 phase "Awaiting activation"
 
 echo "Waiting for contracts to become active at epoch $contracts_active_epoch..."
-epoch=$(curl -s --request POST \
-    --url "http://ogmios:1337" \
-    --header 'Content-Type: application/json' \
-    --data '{"jsonrpc": "2.0", "method": "queryLedgerState/epoch"}' | jq .result)
-echo "Current epoch: $epoch"
-while [ "$epoch" -lt "$contracts_active_epoch" ]; do
+# Taken from the clock, because Ogmios stops when Cardano forks to Dijkstra.
+source /runtime-values/mc.env
+activation_time=$((MC__FIRST_EPOCH_TIMESTAMP_MILLIS / 1000 + contracts_active_epoch * MC__EPOCH_DURATION_MILLIS / 1000))
+while [ "$(date +%s)" -lt "$activation_time" ]; do
+  echo "$((activation_time - $(date +%s)))s left"
   sleep 10
-  epoch=$(curl -s --request POST \
-    --url "http://ogmios:1337" \
-    --header 'Content-Type: application/json' \
-    --data '{"jsonrpc": "2.0", "method": "queryLedgerState/epoch"}' | jq .result)
-  echo "Current epoch: $epoch"
 done
 echo "DParam is now active!"

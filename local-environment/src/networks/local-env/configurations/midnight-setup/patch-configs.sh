@@ -24,6 +24,13 @@ set -euo pipefail
 
 source /midnight-setup/common.sh
 
+# These configs only feed the chain spec, and patching them needs Ogmios, which does
+# not survive the Dijkstra fork.
+if [ -f /shared/chain-spec.json ]; then
+  echo "/shared/chain-spec.json already exists — skipping config patching."
+  exit 0
+fi
+
 export OGMIOS_URL=http://ogmios:$OGMIOS_PORT
 
 CONTRACT_INFO="/runtime-values/contracts-info.json"

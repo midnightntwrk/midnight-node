@@ -718,72 +718,78 @@ impl MidnightClient {
 
     /// Return the first finalized block after `min_block_number` whose bridge
     /// handler data satisfies `matches`.
-    pub async fn subscribe_to_c2m_bridge_transfers(
+    /// Polls finalized blocks after `min_block_number`, because a subscription
+    /// does not survive the hours that Cardano Preview takes.
+    pub async fn wait_for_c2m_bridge_transfers(
         &self,
         timeout_duration: Duration,
         min_block_number: u64,
         matches: impl Fn(&C2MBridgePalletCalls) -> bool,
     ) -> Result<C2MBridgePalletCalls, Box<dyn std::error::Error>> {
-        tracing::info!("Subscribing for C-to-M transfer extrinsic");
-        let mut blocks_sub = self.online_client().stream_blocks().await?;
-
-        let inner = async {
-            while let Some(block_result) = blocks_sub.next().await {
-                let block = block_result?;
-                let block_number = block.number();
-                if block_number <= min_block_number {
-                    tracing::debug!("Skipping block {block_number} not after {min_block_number}");
-                    continue;
-                }
-                tracing::info!("Streamed block {}", block_number);
-                let block_ref = block.at().await?;
-                let extrinsics = block_ref.extrinsics().fetch().await?;
-
-                let transfers: Vec<BridgeTransferV1<BridgeRecipient>> = extrinsics
-                    .iter()
-                    .filter_map(|res| {
-                        res.ok()
-                            .and_then(|ext| ext.decode_call_data_as::<mn_meta::Call>().ok())
-                            .and_then(MidnightClient::extract_bridge_calls)
-                    })
-                    .flatten()
-                    .collect();
-                if transfers.is_empty() {
-                    continue;
-                }
-
-                let block_events = block_ref.events().fetch().await?;
-
-                let mut c2m_bridge_events = Vec::new();
-                for ev in block_events.iter().filter_map(Result::ok) {
-                    if let Ok(mn_meta::Event::C2MBridge(inner)) = ev.decode_as::<mn_meta::Event>() {
-                        c2m_bridge_events.push(inner);
+        let poll = async {
+            let mut next_block = min_block_number + 1;
+            loop {
+                let finalized = self
+                    .get_finalized_block_number_recovering()
+                    .await
+                    .unwrap_or_default();
+                while next_block <= finalized {
+                    match self.c2m_bridge_calls_at(next_block).await {
+                        Ok(Some(calls)) if matches(&calls) => return calls,
+                        Ok(_) => next_block += 1,
+                        Err(e) => {
+                            tracing::warn!("Reading block {next_block} failed, retrying: {e}");
+                            break;
+                        }
                     }
                 }
-
-                let mut system_transactions_applied = Vec::new();
-                for ev in block_events.iter().filter_map(Result::ok) {
-                    if let Some(Ok(sta)) = ev.decode_fields_as::<SystemTransactionApplied>() {
-                        system_transactions_applied.push(sta);
-                    }
-                }
-
-                let result = C2MBridgePalletCalls {
-                    block_number,
-                    c2m_bridge_events,
-                    transfers,
-                    system_transactions_applied,
-                };
-                if matches(&result) {
-                    return Ok(result);
-                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            Err("Did not find bridge extrinsics".into())
         };
-
-        timeout(timeout_duration, inner)
+        timeout(timeout_duration, poll)
             .await
-            .unwrap_or_else(|_| Err("Timeout waiting for bridge exrinsics".into()))
+            .map_err(|_| "Timeout waiting for bridge extrinsics".into())
+    }
+
+    /// The bridge activity in a block, or `None` when it carries no transfers.
+    async fn c2m_bridge_calls_at(
+        &self,
+        block_number: u64,
+    ) -> Result<Option<C2MBridgePalletCalls>, Box<dyn std::error::Error>> {
+        let block = self.online_client().at_block(block_number).await?;
+        let transfers: Vec<BridgeTransferV1<BridgeRecipient>> = block
+            .extrinsics()
+            .fetch()
+            .await?
+            .iter()
+            .filter_map(|res| {
+                res.ok()
+                    .and_then(|ext| ext.decode_call_data_as::<mn_meta::Call>().ok())
+                    .and_then(MidnightClient::extract_bridge_calls)
+            })
+            .flatten()
+            .collect();
+        if transfers.is_empty() {
+            return Ok(None);
+        }
+
+        let block_events = block.events().fetch().await?;
+        let mut c2m_bridge_events = Vec::new();
+        let mut system_transactions_applied = Vec::new();
+        for ev in block_events.iter().filter_map(Result::ok) {
+            if let Ok(mn_meta::Event::C2MBridge(inner)) = ev.decode_as::<mn_meta::Event>() {
+                c2m_bridge_events.push(inner);
+            }
+            if let Some(Ok(sta)) = ev.decode_fields_as::<SystemTransactionApplied>() {
+                system_transactions_applied.push(sta);
+            }
+        }
+        Ok(Some(C2MBridgePalletCalls {
+            block_number,
+            c2m_bridge_events,
+            transfers,
+            system_transactions_applied,
+        }))
     }
 
     pub fn calculate_nonce(prefix: &[u8], tx_hash: [u8; 32], tx_index: u16) -> String {

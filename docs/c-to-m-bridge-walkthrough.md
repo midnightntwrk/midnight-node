@@ -109,7 +109,7 @@ Four things you *do* (steps 1, 2, 3, 5) and one thing you *wait for* (step 4).
 | 1 | **The `midnight-node-toolkit` binary** | Build from this repo: `cargo build --release -p midnight-node-toolkit` → `target/release/midnight-node-toolkit`. Or use the published `midnight-node-toolkit` Docker image. Used here for `show-address`, `root-call`, `show-wallet`, and the claim. **⚠️ Build from `main` (or at least commit `fd0ae836`, #1766) — the claimable-balance fields `show-wallet` reports in Steps 5–6 were added there and are *not* on `release/node-2.0.0`.** |
 | 2 | **A Midnight wallet seed** (32-byte hex) | This is your *recipient identity* on Midnight and the thing that later claims. Any 32-byte hex works, e.g. `0000…0001`. Keep it — you need the same seed in Step 1 (derive) and Step 6 (claim). |
 | 3 | **A Cardano *Preview* wallet** with cNIGHT + ADA, and its payment signing-key file | Stagenet follows **Cardano Preview**. The wallet must hold some Stagenet cNIGHT (policy `d2dbff…`, empty asset name) plus a little ADA for fees/min-UTXO. The signing key is a standard `*.skey` JSON. Get cNIGHT from the [Midnight faucet](https://midnight-faucet.nethermind.dev/) and Preview ADA from the [Cardano testnets faucet](https://docs.cardano.org/cardano-testnets/tools/faucet). |
-| 4 | **`cardano-cli` + a Cardano *Preview* node socket** | You build, sign, and submit the lock with `cardano-cli`, which needs `CARDANO_NODE_SOCKET_PATH` pointed at a running **Preview** node (that's what lets you read the tx hash *before* submitting — the whole point of the ordering). *If you instead use the one-shot toolkit `bridge-transfer`, you need an Ogmios endpoint following Preview — `wss://ogmios.devnet.midnight.network` (WebSocket, `wss://`) — rather than a node socket.* |
+| 4 | **`cardano-cli` + a Cardano *Preview* node socket** | You build, sign, and submit the lock with `cardano-cli`, which needs `CARDANO_NODE_SOCKET_PATH` pointed at a running **Preview** node (that's what lets you read the tx hash *before* submitting — the whole point of the ordering). *If you instead use the one-shot toolkit `bridge-transfer`, you need an Ogmios endpoint following Preview — `wss://ogmios.devnet.shielded.tools` (WebSocket, `wss://`) — rather than a node socket.* |
 | 5 | **The Stagenet RPC URL** | The Midnight node you approve, observe, and claim against: `wss://rpc.stagenet.shielded.tools`. |
 | 6 | **Governance keys for the approval step** *(Step 3)* | The approved-tx allow-list is a temporary safety gate (see [`c-to-m-bridge.md`](./c-to-m-bridge.md) → *Unapproved Transfers*). On Stagenet, approving a hash requires **Technical Committee + Council** keys, held by the 7 permissioned validators (TC = validators 1–3, Council = 4–6). **You almost certainly do not hold these** — coordinate with the node team to run Step 3, or have them share the keys for a test run. This is the one step you cannot do unilaterally. |
 | 7 | **A proof server (optional)** for the claim | The claim (Step 6) is a ZK transaction. By default the toolkit proves it in-process with a local prover (needs ZK params available in your environment — `.envrc` wires these in a dev checkout). To offload proving, pass `--proof-server <url>`. |
@@ -313,8 +313,11 @@ under 432 blocks first (step 5's wait).
 >     --ics-config res/stagenet/ics-config.json \
 >     --recipient-address bc610dd07c52f59012a88c2f9f1c5f34cbacc75b868202975d6f19beaf37284b \
 >     --amount 49000000 \
->     --ogmios-url wss://ogmios.devnet.midnight.network
+>     --ogmios-url wss://ogmios.devnet.shielded.tools
 > ```
+>
+> This command only speaks Ogmios, and no Ogmios release can follow Cardano into Dijkstra
+> yet. Until one does, it works neither on Preview nor on a local-env past its fork.
 >
 > It logs the hash (`Bridge transfer transaction submitted: 9f3c…e21a`) — but only
 > **after** submitting, so it can't feed step 3 ahead of time. Using it inverts the

@@ -77,11 +77,13 @@ services:
     build:
       context: ./configurations/contract-compiler
       dockerfile: Dockerfile
+    # Not service_healthy: neither recovers after the Dijkstra fork, which would
+    # block restarting an existing chain. The script waits for them when it needs them.
     depends_on:
       kupo:
-        condition: service_healthy
+        condition: service_started
       ogmios:
-        condition: service_healthy
+        condition: service_started
     volumes:
       - ./runtime-values:/runtime-values
       - ${MIDNIGHT_RESERVE_CONTRACTS_PATH}:/contracts
@@ -576,8 +578,6 @@ services:
     image: ${MIDNIGHT_NODE_IMAGE}
     platform: ${ARCHITECTURE}
     depends_on:
-      ogmios:
-        condition: service_healthy
       contract-compiler:
         condition: service_completed_successfully
       mint-cnight-supply:
@@ -586,6 +586,7 @@ services:
       - no-new-privileges:true
     user: "0:0"
     volumes:
+      - shared-volume:/shared:ro
       - ./configurations/midnight-setup/:/midnight-setup/
       - ../../../../res/:/res/
       - ./runtime-values:/runtime-values
@@ -614,8 +615,6 @@ services:
     image: ${MIDNIGHT_NODE_IMAGE}
     platform: ${ARCHITECTURE}
     depends_on:
-      ogmios:
-        condition: service_healthy
       midnight-setup-genesis:
         condition: service_completed_successfully
     security_opt:

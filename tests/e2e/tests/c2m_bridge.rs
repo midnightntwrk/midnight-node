@@ -1081,7 +1081,7 @@ async fn wait_for_bridge_transfer(
     mc_tx_hash: [u8; 32],
 ) -> C2MBridgePalletCalls {
     midnight_client
-        .subscribe_to_c2m_bridge_transfers(BRIDGE_OBSERVATION_TIMEOUT, min_block_number, |calls| {
+        .wait_for_c2m_bridge_transfers(BRIDGE_OBSERVATION_TIMEOUT, min_block_number, |calls| {
             calls.transfers.iter().any(|t| t.mc_tx_hash.0 == mc_tx_hash)
         })
         .await
@@ -1122,7 +1122,7 @@ async fn await_bridge_calls_resolving(
     mc_tx_hash: [u8; 32],
 ) -> Option<C2MBridgePalletCalls> {
     midnight_client
-        .subscribe_to_c2m_bridge_transfers(BRIDGE_OBSERVATION_TIMEOUT, min_block_number, |calls| {
+        .wait_for_c2m_bridge_transfers(BRIDGE_OBSERVATION_TIMEOUT, min_block_number, |calls| {
             calls
                 .c2m_bridge_events
                 .iter()
