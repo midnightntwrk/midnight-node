@@ -2909,7 +2909,7 @@ async fn update_registration_to_new_dust_address_while_rotating_cnight_issue_212
     // datum when the transaction withdraws from its own credential, and a
     // credential must be registered before it can be withdrawn from.
     match cardano_client
-        .register_mapping_validator_stake_credential(&stake_reg_utxo)
+        .register_mapping_validator_stake_credential(&stake_reg_utxo, &collateral_utxo)
         .await
     {
         Ok(res) => {

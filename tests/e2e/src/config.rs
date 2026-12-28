@@ -295,6 +295,13 @@ pub struct Payments {
     pub funded_address_skey_cbor: String,
     pub funded_address_vkey_cbor: String,
 }
+
+pub fn mapping_validator_credential() -> Credential {
+    let script_hash = ScriptHash::from_hex(&mapping_validator_policy_id())
+        .expect("Failed to decode mapping_validator script hash");
+    Credential::from_scripthash(&script_hash)
+}
+
 pub fn mapping_validator_address() -> String {
     // Derive the bech32 enterprise address from the compiled validator script.
     // The qanet contract-info snapshot does not carry a `cNIGHT Generates Dust`
@@ -302,11 +309,8 @@ pub fn mapping_validator_address() -> String {
     // address for any given Cardano network. Both supported features target
     // Preview testnet, so the network id matches local-env's `bun cli info`
     // output and the historical contracts-info.json `address` field.
-    let script_hash = ScriptHash::from_hex(&mapping_validator_policy_id())
-        .expect("Failed to decode mapping_validator script hash");
-    let cred = Credential::from_scripthash(&script_hash);
     let network_id = CardanoNetworkInfo::testnet_preview().network_id();
-    EnterpriseAddress::new(network_id, &cred)
+    EnterpriseAddress::new(network_id, &mapping_validator_credential())
         .to_address()
         .to_bech32(None)
         .expect("Failed to encode mapping_validator address")
@@ -314,11 +318,8 @@ pub fn mapping_validator_address() -> String {
 
 /// Reward (stake) address of the mapping validator's own script credential.
 pub fn mapping_validator_reward_address() -> String {
-    let script_hash = ScriptHash::from_hex(&mapping_validator_policy_id())
-        .expect("Failed to decode mapping_validator script hash");
-    let cred = Credential::from_scripthash(&script_hash);
     let network_id = CardanoNetworkInfo::testnet_preview().network_id();
-    RewardAddress::new(network_id, &cred)
+    RewardAddress::new(network_id, &mapping_validator_credential())
         .to_address()
         .to_bech32(None)
         .expect("Failed to encode mapping_validator reward address")

@@ -30,7 +30,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 use whisky::csl::{
-    Address, Bip32PrivateKey, Credential, EnterpriseAddress, NetworkInfo, PrivateKey, RewardAddress,
+    Address, Bip32PrivateKey, Certificate, Credential, EnterpriseAddress, ExUnits, NetworkInfo,
+    PlutusData, PlutusScript, PlutusWitness, PrivateKey, Redeemer, RedeemerTag, RewardAddress,
+    StakeRegistration,
 };
 use whisky::data::{constr0, constr1};
 use whisky::{
@@ -90,6 +92,7 @@ pub fn is_already_registered_error(e: &OgmiosClientError) -> bool {
         || s.contains("already known credential")
         || s.contains("re-register")
         || s.contains("already registered")
+        || s.contains("accountalreadyregistered")
 }
 
 /// Compute a tx id locally, for when a submission was accepted but its
@@ -876,14 +879,38 @@ impl CardanoClient {
         }
     }
 
+    /// Dijkstra only accepts registrations that state their deposit, which
+    /// whisky's `register_stake_certificate` leaves out.
+    fn mapping_validator_registration_cert(deposit: u64) -> Certificate {
+        let registration = StakeRegistration::new_with_explicit_deposit(
+            &config::mapping_validator_credential(),
+            &deposit.into(),
+        );
+        Certificate::new_reg_cert(&registration).expect("registration has a deposit")
+    }
+
+    fn mapping_validator_registration_witness() -> PlutusWitness {
+        let script = PlutusScript::from_hex_with_version(
+            &config::mapping_validator_cbor_double_encoding(),
+            &whisky::csl::Language::new_plutus_v3(),
+        )
+        .expect("Failed to decode mapping validator script");
+        let unused_data = PlutusData::new_empty_constr_plutus_data(&0u64.into());
+        let redeemer = Redeemer::new(
+            &RedeemerTag::new_cert(),
+            &0u64.into(),
+            &unused_data,
+            &ExUnits::new(&500_000u64.into(), &200_000_000u64.into()),
+        );
+        PlutusWitness::new_without_datum(&script, &redeemer)
+    }
+
     /// Registers the mapping validator script's own stake credential.
     ///
     /// A credential must be registered before a transaction can withdraw from
     /// it, and the validator only allows the zero-mint spend that updates a
     /// registration in place when a withdrawal from its own credential is
-    /// present. Registration itself needs no script witness — the validator's
-    /// `Publishing { RegisterCredential }` branch exists precisely to permit
-    /// it — so only the payment key signs here.
+    /// present. Registering runs the validator too, so it needs collateral.
     ///
     /// The credential is network-wide state, so this succeeds once per Cardano
     /// network and is rejected afterwards with "already registered" — see
@@ -897,12 +924,22 @@ impl CardanoClient {
     pub async fn register_mapping_validator_stake_credential(
         &self,
         tx_in: &OgmiosUtxo,
+        collateral_utxo: &OgmiosUtxo,
     ) -> Result<SubmitTransactionResponse, OgmiosClientError> {
         let payment_addr = self.address_as_bech32();
         let reward_address = config::mapping_validator_reward_address();
         tracing::info!("Registering mapping validator stake credential: {reward_address}");
 
         let mut tx_builder = self.new_tx_builder();
+        tx_builder
+            .serializer
+            .core
+            .certificates_builder
+            .add_with_plutus_witness(
+                &Self::mapping_validator_registration_cert(self.protocol.key_deposit),
+                &Self::mapping_validator_registration_witness(),
+            )
+            .expect("Failed to add stake registration certificate");
         tx_builder
             .network(self.network.clone())
             .set_evaluator(Box::new(OfflineTxEvaluator::new()))
@@ -912,7 +949,12 @@ impl CardanoClient {
                 &Self::build_asset_vector(tx_in),
                 &payment_addr,
             )
-            .register_stake_certificate(&reward_address)
+            .tx_in_collateral(
+                &hex::encode(collateral_utxo.transaction.id),
+                collateral_utxo.index.into(),
+                &Self::build_asset_vector(collateral_utxo),
+                &payment_addr,
+            )
             .change_address(&payment_addr)
             .complete_sync(None)
             .unwrap();
