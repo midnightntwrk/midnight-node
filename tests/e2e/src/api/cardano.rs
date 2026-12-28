@@ -11,6 +11,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::api::db_sync::DbSyncClient;
+use crate::api::koios::KoiosClient;
+use crate::api::nested_tx::nest;
 use crate::config::{self, Constants, OgmiosClientSettings};
 use aiken_contracts_lib::{
     FederatedOpsCandidate, GovernanceMember, build_federated_ops_datum,
@@ -24,20 +27,22 @@ use ogmios_client::query_network::{QueryNetwork, ShelleyGenesisConfigurationResp
 use ogmios_client::transactions::{SubmitTransactionResponse, Transactions};
 use ogmios_client::types::{OgmiosTx, OgmiosUtxo};
 use ogmios_client::{OgmiosClient, OgmiosClientError, OgmiosParams};
+use serde::de::DeserializeOwned;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
 use whisky::csl::{
-    Address, Bip32PrivateKey, Certificate, Credential, EnterpriseAddress, ExUnits, NetworkInfo,
-    PlutusData, PlutusScript, PlutusWitness, PrivateKey, Redeemer, RedeemerTag, RewardAddress,
-    StakeRegistration,
+    self, Address, Bip32PrivateKey, Certificate, Credential, EnterpriseAddress, ExUnits,
+    NetworkInfo, PlutusData, PlutusScript, PlutusWitness, PrivateKey, Redeemer, RedeemerTag,
+    RewardAddress, StakeRegistration,
 };
 use whisky::data::{constr0, constr1};
 use whisky::{
     Asset, Budget, LanguageVersion, Network, OfflineTxEvaluator, Protocol, TxBuilder,
     TxBuilderParam, UTxO, UtxoInput, UtxoOutput, WData, WError, WRedeemer, Wallet, WalletType,
+    to_value,
 };
 
 const OGMIOS_MAX_ATTEMPTS: u32 = 5;
@@ -60,6 +65,8 @@ fn retry_delay_for(e: &OgmiosClientError) -> Option<(Duration, &'static str, boo
         Some((Duration::from_secs(5), "connect failed", false, false))
     } else if s.contains("MempoolTxTooSlow") {
         Some((Duration::from_secs(5), "node mempool busy", false, false))
+    } else if s.starts_with("429") {
+        Some((Duration::from_secs(10), "rate limited", false, false))
     } else {
         None
     }
@@ -78,6 +85,7 @@ pub fn is_inputs_spent_error(e: &OgmiosClientError) -> bool {
     s.contains("unknown utxo reference")
         || s.contains("unknownoutputreferences")
         || s.contains("all inputs are spent")
+        || s.contains("allinputsarespent")
 }
 
 /// Detects the ledger rejecting a stake-credential registration because the
@@ -139,7 +147,7 @@ thread_local! {
     /// dies ("background task closed") is evicted by
     /// [`CardanoClient::invalidate_ogmios_client`] so the next request
     /// transparently rebuilds it.
-    static OGMIOS_CLIENTS: RefCell<HashMap<String, Arc<OgmiosClients>>> =
+    static OGMIOS_CLIENTS: RefCell<HashMap<String, Arc<CardanoApi>>> =
         RefCell::new(HashMap::new());
 }
 
@@ -171,6 +179,44 @@ pub enum OgmiosResponse {
     QueryUtxo(Vec<OgmiosUtxo>),
     SubmitTx(SubmitTransactionResponse),
     QueryShelleyGenesisConfig(ShelleyGenesisConfigurationResponse),
+}
+
+/// CIP-1852 derivation roles.
+const PAYMENT_ROLE: u32 = 0;
+const STAKE_ROLE: u32 = 2;
+
+enum CardanoApi {
+    Ogmios(OgmiosClients),
+    Koios(KoiosClient),
+    DbSync(DbSyncClient),
+}
+
+impl CardanoApi {
+    /// `koios+https://…` selects Koios, `postgres://…` a db-sync database, and
+    /// anything else is Ogmios.
+    async fn connect(url: &str, timeout: Duration) -> Result<Self, String> {
+        if let Some(koios_url) = url.strip_prefix("koios+") {
+            Ok(Self::Koios(KoiosClient::new(koios_url)))
+        } else if url.starts_with("postgres://") {
+            DbSyncClient::new(url).map(Self::DbSync)
+        } else {
+            client_for_url(url, timeout).await.map(Self::Ogmios)
+        }
+    }
+}
+
+impl OgmiosClient for CardanoApi {
+    async fn request<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: OgmiosParams,
+    ) -> Result<T, OgmiosClientError> {
+        match self {
+            Self::Ogmios(client) => client.request(method, params).await,
+            Self::Koios(client) => client.request(method, params).await,
+            Self::DbSync(client) => client.request(method, params).await,
+        }
+    }
 }
 
 pub struct CardanoClient {
@@ -223,13 +269,13 @@ impl CardanoClient {
     async fn shared_ogmios_client(
         base_url: &str,
         timeout: Duration,
-    ) -> Result<Arc<OgmiosClients>, String> {
+    ) -> Result<Arc<CardanoApi>, String> {
         // Never hold the `RefCell` borrow across the `.await` below — clone
         // the cached `Arc` out and drop the borrow before building.
         if let Some(client) = OGMIOS_CLIENTS.with(|c| c.borrow().get(base_url).cloned()) {
             return Ok(client);
         }
-        let client = Arc::new(client_for_url(base_url, timeout).await?);
+        let client = Arc::new(CardanoApi::connect(base_url, timeout).await?);
         OGMIOS_CLIENTS.with(|c| {
             c.borrow_mut()
                 .insert(base_url.to_string(), Arc::clone(&client))
@@ -401,12 +447,12 @@ impl CardanoClient {
         Wallet::new_cli(cli_hex.as_str()).expect("Failed to create a funded wallet")
     }
 
-    fn derive_stake_signing_key_from_mnemonic(wallet: &Wallet) -> Result<PrivateKey, WError> {
+    fn derive_signing_key_from_mnemonic(wallet: &Wallet, role: u32) -> Result<PrivateKey, WError> {
         let phrase = match &wallet.wallet_type {
             WalletType::MnemonicWallet(mw) => &mw.mnemonic_phrase,
             _ => {
                 return Err(WError::new(
-                    "derive_stake_signing_key_from_mnemonic",
+                    "derive_signing_key_from_mnemonic",
                     "wallet does not contain mnemonic",
                 ));
             }
@@ -422,10 +468,9 @@ impl CardanoClient {
             .derive(1815 | 0x8000_0000)
             .derive(0x8000_0000);
 
-        // stake: /2/0
-        let stake_xprv = root.derive(2).derive(0);
+        let xprv = root.derive(role).derive(0);
 
-        Ok(PrivateKey::from_extended_bytes(&stake_xprv.to_raw_key().as_bytes()).unwrap())
+        Ok(PrivateKey::from_extended_bytes(&xprv.to_raw_key().as_bytes()).unwrap())
     }
 
     pub async fn fund_wallet(
@@ -671,12 +716,13 @@ impl CardanoClient {
         utxos.iter().max_by_key(|u| u.value.lovelace).cloned()
     }
 
-    pub async fn register(
+    fn registration_tx(
         &self,
         midnight_address_hex: &str,
         tx_in: &OgmiosUtxo,
         collateral_utxo: &OgmiosUtxo,
-    ) -> Result<SubmitTransactionResponse, OgmiosClientError> {
+        fee: Option<u64>,
+    ) -> String {
         let validator_address = config::mapping_validator_address();
         let datum = serde_json::to_string(&serde_json::json!(
             {
@@ -705,6 +751,9 @@ impl CardanoClient {
         ];
         let minting_script = config::mapping_validator_cbor_double_encoding();
         let mut tx_builder = self.new_tx_builder();
+        if let Some(fee) = fee {
+            tx_builder.set_fee(&fee.to_string());
+        }
         tx_builder
             .network(self.network.clone())
             .set_evaluator(Box::new(OfflineTxEvaluator::new()))
@@ -747,11 +796,21 @@ impl CardanoClient {
             )
             .complete_sync(None)
             .unwrap();
+        tx_builder.tx_hex()
+    }
 
-        let signed_tx = self.wallet.sign_tx(&tx_builder.tx_hex());
+    pub async fn register(
+        &self,
+        midnight_address_hex: &str,
+        tx_in: &OgmiosUtxo,
+        collateral_utxo: &OgmiosUtxo,
+    ) -> Result<SubmitTransactionResponse, OgmiosClientError> {
+        let unsigned_tx = self.registration_tx(midnight_address_hex, tx_in, collateral_utxo, None);
+        let signed_tx = self.wallet.sign_tx(&unsigned_tx);
 
         // sign with stake key
-        let stake_signing_key = Self::derive_stake_signing_key_from_mnemonic(&self.wallet).unwrap();
+        let stake_signing_key =
+            Self::derive_signing_key_from_mnemonic(&self.wallet, STAKE_ROLE).unwrap();
         let stake_wallet = Wallet::new_cli(&stake_signing_key.to_hex()).unwrap();
         let signed_by_stake_tx = stake_wallet.sign_tx(&signed_tx.unwrap());
 
@@ -863,7 +922,8 @@ impl CardanoClient {
             .expect("Failed to sign tx");
 
         // sign with stake key
-        let stake_signing_key = Self::derive_stake_signing_key_from_mnemonic(&self.wallet).unwrap();
+        let stake_signing_key =
+            Self::derive_signing_key_from_mnemonic(&self.wallet, STAKE_ROLE).unwrap();
         let stake_wallet = Wallet::new_cli(&stake_signing_key.to_hex()).unwrap();
         let signed_by_stake_tx = stake_wallet.sign_tx(&signed_tx);
 
@@ -1098,7 +1158,8 @@ impl CardanoClient {
             .expect("Failed to sign registration update tx");
 
         // The datum's credential must authorise, so the stake key signs too.
-        let stake_signing_key = Self::derive_stake_signing_key_from_mnemonic(&self.wallet).unwrap();
+        let stake_signing_key =
+            Self::derive_signing_key_from_mnemonic(&self.wallet, STAKE_ROLE).unwrap();
         let stake_wallet = Wallet::new_cli(&stake_signing_key.to_hex()).unwrap();
         let signed_by_stake_tx = stake_wallet.sign_tx(&signed_tx);
 
@@ -1346,6 +1407,53 @@ impl CardanoClient {
                 "Unexpected response type".into(),
             )),
         }
+    }
+
+    /// Built without whisky, which insists on the fee a nested transaction must not pay.
+    fn move_to_self(&self, utxo: &OgmiosUtxo) -> Vec<u8> {
+        let tx_hash = csl::TransactionHash::from_bytes(utxo.transaction.id.to_vec()).unwrap();
+        let mut inputs = csl::TransactionInputs::new();
+        inputs.add(&csl::TransactionInput::new(&tx_hash, utxo.index.into()));
+
+        let address = csl::Address::from_bech32(&self.address_as_bech32()).unwrap();
+        let value = to_value(&Self::build_asset_vector(utxo)).unwrap();
+        let mut outputs = csl::TransactionOutputs::new();
+        outputs.add(&csl::TransactionOutput::new(&address, &value));
+
+        let no_fee = csl::BigNum::zero();
+        let body = csl::TransactionBody::new_tx_body(&inputs, &outputs, &no_fee);
+        csl::Transaction::new(&body, &csl::TransactionWitnessSet::new(), None).to_bytes()
+    }
+
+    /// Registers at the top level and rotates cNIGHT in a nested transaction,
+    /// whose id is returned. The registration cannot be the nested one, because
+    /// the ledger only runs Plutus V4 scripts there.
+    pub async fn register_with_nested_cnight_rotation(
+        &self,
+        midnight_address_hex: &str,
+        tx_in: &OgmiosUtxo,
+        collateral_utxo: &OgmiosUtxo,
+        cnight_utxo: &OgmiosUtxo,
+    ) -> Result<(SubmitTransactionResponse, [u8; 32]), OgmiosClientError> {
+        const FEE_FOR_BOTH: u64 = 3_000_000;
+        let registration = self.registration_tx(
+            midnight_address_hex,
+            tx_in,
+            collateral_utxo,
+            Some(FEE_FOR_BOTH),
+        );
+        let keys = [
+            Self::derive_signing_key_from_mnemonic(&self.wallet, PAYMENT_ROLE).unwrap(),
+            Self::derive_signing_key_from_mnemonic(&self.wallet, STAKE_ROLE).unwrap(),
+        ];
+        let nested = nest(
+            &hex::decode(registration).unwrap(),
+            &self.move_to_self(cnight_utxo),
+            &keys,
+        )
+        .expect("whisky should build well-formed transactions");
+        let response = self.submit_tx(nested.signed_tx_bytes).await?;
+        Ok((response, nested.nested_tx_id))
     }
 
     pub async fn send(
@@ -2257,8 +2365,6 @@ fn replace_with_bytes_metadatum(
     label: u64,
     bytes: &[u8],
 ) -> Result<String, whisky::csl::JsError> {
-    use whisky::csl;
-
     let bytes_metadatum = csl::TransactionMetadatum::new_bytes(bytes.to_vec())?;
     let mut list = csl::MetadataList::new();
     list.add(&bytes_metadatum);

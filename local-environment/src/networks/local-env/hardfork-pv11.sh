@@ -13,10 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# hardfork-pv11.sh — Perform a PV10 → PV11 (Dijkstra) hard fork on local-env
+# hardfork-pv11.sh — Perform a PV10 → PV11 hard fork, within Conway, on local-env
 #
 # Prerequisites:
-#   - cardano-node 10.7.0+ (supports PV11/Dijkstra era)
+#   - cardano-node 10.7.0+ (supports PV11)
 #   - ExperimentalHardForksEnabled: true in cardano node config
 #   - DijkstraGenesisFile configured in cardano node config
 #   - Key-based CC member in Conway genesis (already configured)

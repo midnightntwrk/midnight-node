@@ -2788,7 +2788,9 @@ async fn spend_cnight_producing_dust() {
 #[e2e_test]
 async fn two_utxo_with_only_one_dust_producing() {
     let settings = Settings::default();
+    let ogmios_settings = settings.ogmios_client.clone();
     let cardano_client = CardanoClient::new(settings.ogmios_client, settings.constants).await;
+    let midnight_client = MidnightClient::new(settings.node_client).await;
     let address_bech32 = cardano_client.address_as_bech32();
     tracing::info!("New Cardano wallet created: {:?}", address_bech32);
 
@@ -2859,10 +2861,93 @@ async fn two_utxo_with_only_one_dust_producing() {
         None => panic!("No cNIGHT UTXO found after rotation"),
     };
 
-    let prefix2 = b"asset_create";
     let nonce_new =
-        MidnightClient::calculate_nonce(prefix2, cnight_new.transaction.id, cnight_new.index);
+        MidnightClient::calculate_nonce(prefix, cnight_new.transaction.id, cnight_new.index);
     tracing::info!("Calculated nonce for cNIGHT UTXO: {}", nonce_new);
+
+    midnight_client
+        .await_cnight_observations(
+            &[register_tx_id, cnight_utxo_new.transaction.id],
+            &ogmios_settings,
+            OBSERVATION_AWAIT_TIMEOUT,
+        )
+        .await
+        .expect("the registration and rotation should be observed within timeout");
+
+    assert!(
+        midnight_client
+            .query_night_utxo_owners(nonce)
+            .await
+            .expect("Failed to query UTXO owners")
+            .is_none(),
+        "The cNIGHT UTXO minted before the registration should not produce DUST"
+    );
+
+    let new_owner = midnight_client
+        .query_night_utxo_owners(nonce_new)
+        .await
+        .expect("Failed to query UTXO owners")
+        .expect("The rotated cNIGHT UTXO should produce DUST");
+    assert_eq!(hex::encode(new_owner.0.0), dust_hex);
+}
+
+/// A registration and the cNIGHT it covers share a Cardano transaction, with the
+/// cNIGHT moved by a nested transaction. db-sync gives both the same block index.
+#[e2e_test]
+async fn register_with_cnight_in_a_nested_transaction() {
+    let settings = Settings::default();
+    let ogmios_settings = settings.ogmios_client.clone();
+    let cardano_client = CardanoClient::new(settings.ogmios_client, settings.constants).await;
+    let midnight_client = MidnightClient::new(settings.node_client).await;
+    let address_bech32 = cardano_client.address_as_bech32();
+    let dust_hex = MidnightClient::new_dust_hex(MidnightClient::new_seed());
+
+    let faucet = global_faucet_manager().await;
+    let collateral_utxo = faucet.request_tokens(&address_bech32, 5_000_000).await;
+    let tx_in = faucet.request_tokens(&address_bech32, 10_000_000).await;
+    // Minting spends the wallet's largest UTXO.
+    faucet.request_tokens(&address_bech32, 12_000_000).await;
+
+    let mint_tx_id = cardano_client
+        .mint_tokens(100, &collateral_utxo)
+        .await
+        .expect("Failed to mint tokens")
+        .transaction
+        .id;
+    let cnight_utxo = cardano_client
+        .find_utxo_by_tx_id(&address_bech32, hex::encode(mint_tx_id))
+        .await
+        .expect("No cNIGHT UTXO found after minting");
+
+    let (response, nested_tx_id) = cardano_client
+        .register_with_nested_cnight_rotation(&dust_hex, &tx_in, &collateral_utxo, &cnight_utxo)
+        .await
+        .expect("Failed to submit the nested transaction");
+    let nested_cnight_utxo = cardano_client
+        .find_utxo_by_tx_id(&address_bech32, hex::encode(nested_tx_id))
+        .await
+        .expect("No cNIGHT UTXO found from the nested transaction");
+
+    midnight_client
+        .await_cnight_observations(
+            &[response.transaction.id, nested_tx_id],
+            &ogmios_settings,
+            OBSERVATION_AWAIT_TIMEOUT,
+        )
+        .await
+        .expect("both transactions should be observed within timeout");
+
+    let nonce = MidnightClient::calculate_nonce(
+        b"asset_create",
+        nested_cnight_utxo.transaction.id,
+        nested_cnight_utxo.index,
+    );
+    let owner = midnight_client
+        .query_night_utxo_owners(nonce)
+        .await
+        .expect("Failed to query UTXO owners")
+        .expect("The cNIGHT moved by the nested transaction should produce DUST");
+    assert_eq!(hex::encode(owner.0.0), dust_hex);
 }
 
 /// Rotates a registration to a different Midnight DUST address and rotates the

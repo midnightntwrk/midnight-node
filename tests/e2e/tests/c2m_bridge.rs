@@ -57,7 +57,12 @@ const UNAPPROVED_AMOUNT_STARS: u64 = 46_000_000;
 
 /// Upper bound on how long the test waits for the bridge transfer to be observed
 /// by midnight and produce the user-transfer system tx.
+#[cfg(not(any(feature = "qanet", feature = "devnet")))]
 const BRIDGE_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Cardano Preview takes hours to make a transfer stable enough to observe.
+#[cfg(any(feature = "qanet", feature = "devnet"))]
+const BRIDGE_OBSERVATION_TIMEOUT: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Upper bound on how long the indexer-side assertions wait for the indexer to
 /// catch up to a finalized Midnight block. The indexer is typically a few
@@ -1127,11 +1132,20 @@ async fn await_bridge_calls_resolving(
         .ok()
 }
 
-const LOCAL_ENV_COUNCIL_KEYS: [&str; 3] = ["//Four", "//Five", "//Six"];
+const LOCAL_ENV_COUNCIL_KEYS: &str = "//Four,//Five,//Six";
 
-const LOCAL_ENV_TC_KEYS: [&str; 3] = ["//One", "//Two", "//Three"];
+const LOCAL_ENV_TC_KEYS: &str = "//One,//Two,//Three";
 
-/// Run an arbitrary `RuntimeCall` through the local-env governance flow
+/// Governance keys from a comma-separated environment variable.
+fn governance_keys(variable: &str, local_env_keys: &str) -> Vec<String> {
+    std::env::var(variable)
+        .unwrap_or_else(|_| local_env_keys.to_string())
+        .split(',')
+        .map(str::to_string)
+        .collect()
+}
+
+/// Run an arbitrary `RuntimeCall` through the federated governance flow
 /// (Council propose+vote+close → Technical Committee propose+vote+close →
 /// FederatedAuthority motion close → Root call) so it executes with Root
 /// origin. The call is built dynamically against the live metadata so callers
@@ -1147,11 +1161,8 @@ async fn submit_via_governance(
     midnight_node_toolkit::commands::root_call::execute(
         midnight_node_toolkit::commands::root_call::RootCallArgs {
             rpc_url: midnight.base_url().to_string(),
-            council_keys: LOCAL_ENV_COUNCIL_KEYS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            tc_keys: LOCAL_ENV_TC_KEYS.iter().map(|s| s.to_string()).collect(),
+            council_keys: governance_keys("E2E_COUNCIL_KEYS", LOCAL_ENV_COUNCIL_KEYS),
+            tc_keys: governance_keys("E2E_TC_KEYS", LOCAL_ENV_TC_KEYS),
             encoded_call: Some(encoded_call),
             encoded_call_file: None,
         },

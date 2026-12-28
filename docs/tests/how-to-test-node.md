@@ -272,7 +272,24 @@ suite talks to. **Always** pair `--features X` with `--no-default-features`.
 | Feature   | Target node                         | When to use it                                                  |
 |-----------|-------------------------------------|-----------------------------------------------------------------|
 | `local`   | `ws://127.0.0.1:9933`               | `npm run run:local-env` stack (default local-env port mapping)  |
-| `qanet`   | `wss://rpc.qanet.midnight.network`  | qanet (Cardano Preview-backed)                                  |
+| `qanet`   | `wss://rpc.qanet.shielded.tools`    | qanet (Cardano Preview-backed, needs the VPN)                   |
+| `devnet`  | `wss://rpc.devnet.shielded.tools`   | devnet (Cardano Preview-backed, needs the VPN)                  |
+
+`E2E_NODE_URL` overrides the node. `E2E_OGMIOS_URL` overrides the Cardano API, and its
+scheme selects the backend:
+
+| URL                                        | Backend                          | Default for                      |
+|--------------------------------------------|----------------------------------|----------------------------------|
+| `ws://…`, `wss://…`                        | Ogmios                           | none                             |
+| `koios+https://preview.koios.rest/api/v1`  | Koios                            | `qanet`, `devnet`                |
+| `postgres://…`                             | db-sync and `cardano-submit-api` | `local`, `local-dev`, `local-ci` |
+
+No Ogmios release can follow Cardano into Dijkstra yet, which is why nothing defaults to it.
+`KOIOS_TOKEN` raises the rate limits of Koios's anonymous tier. `E2E_SUBMIT_API_URL` sends
+transactions to another `cardano-submit-api`, for example when Koios submissions time out.
+
+The `c2m_bridge` tests need governance keys. Outside local-env, pass them as comma-separated
+secret URIs in `E2E_COUNCIL_KEYS` and `E2E_TC_KEYS`.
 
 > Two more features exist (`local-dev`, `local-ci`) for hand-run nodes and
 > Earthly-nested Docker respectively — you almost never need them; ignore unless
@@ -339,29 +356,18 @@ Networks other than `dev` require AWS access to rebuild genesis — ping the nod
 
 ### 3.6 Rehearsing a Cardano hard fork against local-env
 
-When Cardano announces a new era (PV10 → PV11 / Dijkstra, and any future ones) we
-exercise the era transition end-to-end against the local-env stack — what we're
-really verifying is that the Midnight Cardano follower keeps observing cleanly
-across the fork.
+Every local-env start crosses the Conway → Dijkstra fork (protocol 12), so any test that
+runs past it verifies that the Midnight Cardano follower keeps observing across the fork.
 
-- Script: `local-environment/src/networks/local-env/hardfork-pv11.sh`
-- What it does, in order:
-  1. Registers a governance stake address, **Constitutional Committee (CC) hot
-     credentials** — the hot signing key a CC member uses to cast votes, paired
-     with an offline cold key that authorises it — and a DRep.
-  2. Delegates stake to the DRep and an SPO.
-  3. Submits the hard-fork governance action.
-  4. Votes yes from CC + SPO + DRep.
-  5. Waits ~5 epochs for ratification + enactment.
-- Prerequisite: a `cardano-node` image that supports the target era, with
-  `ExperimentalHardForksEnabled: true` in its config.
-- Verify after enactment:
+- `TestDijkstraHardForkAtEpoch` in `configurations/cardano/config-pool1.json` sets the
+  epoch. It has to leave enough time for the contracts to deploy, because Ogmios and Kupo
+  stop at the fork.
+- Verify the fork, about five minutes after the start:
   ```bash
-  docker exec cardano-node-1 cardano-cli latest query protocol-parameters \
-    --testnet-magic 42 | jq '.protocolVersion'
+  docker exec cardano-node-1 cardano-cli latest query tip --testnet-magic 42 | jq .era
   ```
-- **Reusable pattern for future hard forks** — clone `hardfork-pv11.sh`, update
-  the era name and target protocol version, and re-run.
+- `hardfork-pv11.sh` enacts protocol 11, an upgrade within Conway, through governance votes.
+  It needs a chain that starts at protocol 10 (`protocolVersion` in the Shelley genesis).
 
 ### 3.7 The script-based smoke / toolkit e2e family
 
@@ -568,7 +574,7 @@ Reference reads:
 | `scripts/genesis_wallets_test.sh`               | Validate genesis wallets behaviour                                  |
 | `scripts/generate-utxo-ordering-overrides.sh`   | Generate the `utxo-ordering.sql` override snippets                  |
 | `sync-with-qanet.sh`, `sync-with-testnet-02.sh` | Bring up a local node attached to qanet / testnet-02 boot nodes     |
-| `local-environment/src/networks/local-env/hardfork-pv11.sh` | Drive a Cardano PV10 → PV11 (Dijkstra) hard fork on local-env (CC + SPO + DRep votes, ~5 epochs); reusable template for future hard forks |
+| `local-environment/src/networks/local-env/hardfork-pv11.sh` | Enact Cardano protocol 11 through governance (CC + SPO + DRep votes, ~5 epochs) on a chain that starts at protocol 10 |
 
 ### 5.4 PR bots (saves a local rebuild)
 
@@ -654,8 +660,10 @@ Comment on the PR to trigger:
 - gh CLI — https://cli.github.com
 
 **Networks / endpoints**
-- qanet RPC: `wss://rpc.qanet.midnight.network`
-- Ogmios devnet: `wss://ogmios.devnet.midnight.network`
+- qanet RPC: `wss://rpc.qanet.shielded.tools`
+- devnet RPC: `wss://rpc.devnet.shielded.tools`
+- Ogmios devnet: `wss://ogmios.devnet.shielded.tools`
+- Koios Preview: `https://preview.koios.rest/api/v1`
 - Slack channel: `SLACK_WEBHOOK_E2E_NODE` (nightly results land here)
 - Linear / Jira tickets: `PM-*` (see e.g. test plan in `docs/tests/test-plan-d-parameter-pallet-integration.md`)
 

@@ -52,6 +52,7 @@ services:
       - ./configurations/genesis/shelley/genesis-utxo.skey:/shared/shelley/genesis-utxo.skey
       - ./configurations/genesis/shelley/genesis-utxo.vkey:/shared/shelley/genesis-utxo.vkey
       - ./configurations/genesis/conway/genesis.conway.json:/shared/conway/genesis.conway.json.base
+      - ./configurations/genesis/dijkstra/genesis.dijkstra.json:/shared/dijkstra/genesis.dijkstra.json.base
       - ./runtime-values:/runtime-values
     environment:
       - CARDANO_NODE_SOCKET_PATH=/data/node.socket
@@ -142,6 +143,27 @@ services:
         limits:
           cpus: ${CPU_OGMIOS:-}
           memory: ${MEM_OGMIOS:-}
+
+  cardano-submit-api:
+    container_name: cardano-submit-api
+    image: ${CARDANO_SUBMIT_API_IMAGE}
+    platform: ${ARCHITECTURE}
+    depends_on:
+      cardano-node-1:
+        condition: service_healthy
+    command:
+      - "--config=/shared/node-1-config.json"
+      - "--socket-path=/node-ipc/node.socket"
+      - "--testnet-magic=42"
+      - "--listen-address=0.0.0.0"
+      - "--port=${CARDANO_SUBMIT_API_PORT}"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - shared-volume:/shared
+      - cardano-node-1-data:/node-ipc
+    ports:
+      - "${CARDANO_SUBMIT_API_PORT}:${CARDANO_SUBMIT_API_PORT}"
 
   db-sync:
     container_name: db-sync
