@@ -18,6 +18,7 @@ import * as path from "path";
 
 export const requiredImageVars = [
   "CARDANO_IMAGE",
+  "CARDANO_SUBMIT_API_IMAGE",
   "DBSYNC_IMAGE",
   "OGMIOS_IMAGE",
   "INDEXER_IMAGE",

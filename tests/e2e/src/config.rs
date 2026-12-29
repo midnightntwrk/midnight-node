@@ -36,8 +36,7 @@ fn contracts_info_path() -> String {
     );
     #[cfg(not(any(feature = "local", feature = "local-dev", feature = "local-ci")))]
     let p = format!(
-        "{manifest_dir}/../../midnight-reserve-contracts/deployments/{}/contract-info.json",
-        submodule_network()
+        "{manifest_dir}/../../midnight-reserve-contracts/deployments/{NETWORK}/contract-info.json"
     );
     p
 }
@@ -53,8 +52,7 @@ fn plutus_path() -> String {
     );
     #[cfg(not(any(feature = "local", feature = "local-dev", feature = "local-ci")))]
     let p = format!(
-        "{manifest_dir}/../../midnight-reserve-contracts/deployed-scripts/{}/plutus.json",
-        submodule_network()
+        "{manifest_dir}/../../midnight-reserve-contracts/deployed-scripts/{NETWORK}/plutus.json"
     );
     p
 }
@@ -72,35 +70,21 @@ pub fn system_parameters_config_path() -> String {
 /// Path of `file` under `res/<network>/` for the network under test.
 fn res_path(file: &str) -> String {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    #[cfg(any(feature = "local", feature = "local-dev", feature = "local-ci"))]
-    let network = "local";
-    #[cfg(all(
-        feature = "qanet",
-        not(any(feature = "local", feature = "local-dev", feature = "local-ci"))
-    ))]
-    let network = "qanet";
-    #[cfg(all(
-        feature = "devnet",
-        not(any(feature = "local", feature = "local-dev", feature = "local-ci"))
-    ))]
-    let network = "devnet";
-    format!("{manifest_dir}/../../res/{network}/{file}")
+    format!("{manifest_dir}/../../res/{NETWORK}/{file}")
 }
 
-#[cfg(not(any(feature = "local", feature = "local-dev", feature = "local-ci")))]
-fn submodule_network() -> &'static str {
-    #[cfg(feature = "qanet")]
-    {
-        "qanet"
-    }
-    // devnet observes the same Preview-deployed contracts as qanet (the
-    // two networks' cnight configs match), and the pinned contracts
-    // submodule has no devnet dir — read the identical qanet snapshot.
-    #[cfg(feature = "devnet")]
-    {
-        "qanet"
-    }
-}
+#[cfg(any(feature = "local", feature = "local-dev", feature = "local-ci"))]
+const NETWORK: &str = "local";
+#[cfg(all(
+    feature = "qanet",
+    not(any(feature = "local", feature = "local-dev", feature = "local-ci"))
+))]
+const NETWORK: &str = "qanet";
+#[cfg(all(
+    feature = "devnet",
+    not(any(feature = "local", feature = "local-dev", feature = "local-ci"))
+))]
+const NETWORK: &str = "devnet";
 
 fn read_contracts_info_entry(name: &str) -> serde_json::Value {
     let path = contracts_info_path();
@@ -142,6 +126,21 @@ pub struct Settings {
     pub finality_timeout: Duration,
 }
 
+#[cfg(any(feature = "local", feature = "local-dev", feature = "local-ci"))]
+fn local_db_sync_url(host: &str) -> String {
+    let password_file = format!(
+        "{}/../../local-environment/localenv_postgres.password",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let password = std::env::var("LOCALENV_POSTGRES_PASSWORD")
+        .or_else(|_| std::fs::read_to_string(password_file))
+        .unwrap_or_default();
+    format!(
+        "postgres://postgres:{}@{host}:5432/cexplorer",
+        password.trim()
+    )
+}
+
 impl Settings {
     pub fn new() -> Self {
         {
@@ -158,20 +157,20 @@ impl Settings {
                     base_url: "ws://172.17.0.1:9933".into(),
 
                     #[cfg(feature = "qanet")]
-                    base_url: "wss://rpc.qanet.midnight.network".into(),
+                    base_url: "wss://rpc.qanet.shielded.tools".into(),
 
                     #[cfg(feature = "devnet")]
-                    base_url: "wss://rpc.devnet.midnight.network".into(),
+                    base_url: "wss://rpc.devnet.shielded.tools".into(),
                 },
                 ogmios_client: OgmiosClientSettings {
                     #[cfg(any(feature = "local", feature = "local-dev"))]
-                    base_url: "ws://127.0.0.1:1337".into(),
+                    base_url: local_db_sync_url("127.0.0.1"),
                     #[cfg(feature = "local-ci")]
-                    base_url: "ws://172.17.0.1:1337".into(),
+                    base_url: local_db_sync_url("172.17.0.1"),
                     // qanet and devnet both follow Cardano Preview and share
                     // the same ogmios deployment.
                     #[cfg(any(feature = "qanet", feature = "devnet"))]
-                    base_url: "wss://ogmios.devnet.midnight.network".into(),
+                    base_url: "wss://ogmios.devnet.shielded.tools".into(),
                     timeout_seconds: 180,
                     network: CardanoNetwork::Preview,
                     network_info,
@@ -295,6 +294,13 @@ pub struct Payments {
     pub funded_address_skey_cbor: String,
     pub funded_address_vkey_cbor: String,
 }
+
+pub fn mapping_validator_credential() -> Credential {
+    let script_hash = ScriptHash::from_hex(&mapping_validator_policy_id())
+        .expect("Failed to decode mapping_validator script hash");
+    Credential::from_scripthash(&script_hash)
+}
+
 pub fn mapping_validator_address() -> String {
     // Derive the bech32 enterprise address from the compiled validator script.
     // The qanet contract-info snapshot does not carry a `cNIGHT Generates Dust`
@@ -302,11 +308,8 @@ pub fn mapping_validator_address() -> String {
     // address for any given Cardano network. Both supported features target
     // Preview testnet, so the network id matches local-env's `bun cli info`
     // output and the historical contracts-info.json `address` field.
-    let script_hash = ScriptHash::from_hex(&mapping_validator_policy_id())
-        .expect("Failed to decode mapping_validator script hash");
-    let cred = Credential::from_scripthash(&script_hash);
     let network_id = CardanoNetworkInfo::testnet_preview().network_id();
-    EnterpriseAddress::new(network_id, &cred)
+    EnterpriseAddress::new(network_id, &mapping_validator_credential())
         .to_address()
         .to_bech32(None)
         .expect("Failed to encode mapping_validator address")
@@ -314,11 +317,8 @@ pub fn mapping_validator_address() -> String {
 
 /// Reward (stake) address of the mapping validator's own script credential.
 pub fn mapping_validator_reward_address() -> String {
-    let script_hash = ScriptHash::from_hex(&mapping_validator_policy_id())
-        .expect("Failed to decode mapping_validator script hash");
-    let cred = Credential::from_scripthash(&script_hash);
     let network_id = CardanoNetworkInfo::testnet_preview().network_id();
-    RewardAddress::new(network_id, &cred)
+    RewardAddress::new(network_id, &mapping_validator_credential())
         .to_address()
         .to_bech32(None)
         .expect("Failed to encode mapping_validator reward address")

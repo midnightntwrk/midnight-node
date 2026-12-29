@@ -19,10 +19,10 @@ use std::sync::{
 use backoff::{ExponentialBackoff, future::retry};
 use futures::stream::{FuturesOrdered, StreamExt};
 use hex::ToHex as _;
-use subxt::{rpcs, rpcs::rpc_params, utils::H256};
+use subxt::{client::OnlineClientAtBlock, rpcs, rpcs::rpc_params, utils::H256};
 
 use crate::{
-	client::{ClientError, MidnightNodeClient},
+	client::{ClientError, MidnightNodeClient, MidnightNodeClientConfig},
 	fetcher::{
 		BLOCK_FETCH_TIMEOUT,
 		compute_task::ComputeTask,
@@ -97,6 +97,12 @@ impl FetchTask {
 
 				let hashes = Self::fetch_block_hashes(client, &uncached).await?;
 
+				// Concurrent requests that miss the metadata cache each download their own copy,
+				// so first cache the runtimes on both sides of a possible upgrade.
+				for hash in [hashes.first(), hashes.last()].into_iter().flatten() {
+					Self::at_block(client, *hash).await?;
+				}
+
 				let mut futs: FuturesOrdered<_> =
 					hashes.into_iter().map(|hash| Self::fetch_block(client, hash)).collect();
 				let mut blocks = Vec::new();
@@ -147,12 +153,10 @@ impl FetchTask {
 		Ok(hashes)
 	}
 
-	pub(crate) async fn fetch_block(
+	async fn at_block(
 		client: &MidnightNodeClient,
 		block_hash: H256,
-	) -> Result<FetchedBlock, FetchTaskError> {
-		log::debug!("fetching block for hash {}...", block_hash.0.encode_hex::<String>());
-
+	) -> Result<OnlineClientAtBlock<MidnightNodeClientConfig>, FetchTaskError> {
 		let backoff = ExponentialBackoff {
 			max_elapsed_time: Some(BLOCK_FETCH_TIMEOUT),
 			..ExponentialBackoff::default()
@@ -165,7 +169,16 @@ impl FetchTask {
 			})
 		})
 		.await?;
+		Ok(block)
+	}
 
+	pub(crate) async fn fetch_block(
+		client: &MidnightNodeClient,
+		block_hash: H256,
+	) -> Result<FetchedBlock, FetchTaskError> {
+		log::debug!("fetching block for hash {}...", block_hash.0.encode_hex::<String>());
+
+		let block = Self::at_block(client, block_hash).await?;
 		let header = block.block_header().await?;
 		let state_root = Some(MidnightNodeClient::state_key_from(&block).await?);
 		let raw_body: Vec<Vec<u8>> = block

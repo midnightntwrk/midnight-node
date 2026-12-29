@@ -8,8 +8,10 @@
   "ConwayGenesisFile": "/shared/conway/genesis.conway.json",
   "ConwayGenesisHash": "9cc5084f02e27210eacba47af0872e3dba8946ad9460b6072d793e1d2f3987ef",
   "ConsensusMode": "PraosMode",
+  "DijkstraGenesisFile": "/shared/dijkstra/genesis.dijkstra.json",
+  "DijkstraGenesisHash": "",
   "EnableP2P": true,
-  "ExperimentalHardForksEnabled": false,
+  "ExperimentalHardForksEnabled": true,
   "ExperimentalProtocolsEnabled": true,
   "LastKnownBlockVersion-Alt": 0,
   "LastKnownBlockVersion-Major": 3,
@@ -21,7 +23,7 @@
     "SnapshotInterval": 216
   },
   "MaxConcurrencyDeadline": 4,
-  "MaxKnownMajorProtocolVersion": 11,
+  "MaxKnownMajorProtocolVersion": 12,
   "PBftSignatureThreshold": 1.1,
   "Protocol": "Cardano",
   "RequiresNetworkMagic": "RequiresMagic",
@@ -31,6 +33,7 @@
   "TestAlonzoHardForkAtEpoch": 0,
   "TestBabbageHardForkAtEpoch": 0,
   "TestConwayHardForkAtEpoch": 0,
+  "TestDijkstraHardForkAtEpoch": 5,
   "TestMaryHardForkAtEpoch": 0,
   "TestShelleyHardForkAtEpoch": 0,
   "TraceOptionForwarder": {
