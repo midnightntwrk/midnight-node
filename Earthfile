@@ -394,22 +394,6 @@ rebuild-genesis-state:
             && cp out/contract*.mn /res/test-contract \
         ; fi
 
-    # Disabling zswap test data regeneration for now.
-    # We need smart contracts to produce the test tokens it needs.
-    RUN mkdir -p /res/test-zswap
-    RUN mkdir -p out /res/test-zswap \
-        && if [ "$GENERATE_TEST_TXS" = "true" ]; then \
-            /midnight-node-toolkit generate-txs \
-                --src-file out/genesis_block_${NETWORK}.mn \
-                --dust-warp \
-                --dest-file out/zswap_undeployed.mn \
-                batches \
-                -n 1 \
-                -b 1 \
-                --rng-seed "$RNG_SEED" \
-            && cp out/zswap_*.mn /res/test-zswap \
-        ; fi
-
     RUN mkdir -p /res/test-tx-deserialize
     RUN mkdir -p out /res/test-tx-deserialize \
         && if [ "$GENERATE_TEST_TXS" = "true" ]; then \
@@ -497,7 +481,6 @@ rebuild-genesis-state:
 
     SAVE ARTIFACT /res/genesis/* AS LOCAL res/genesis/
     SAVE ARTIFACT --if-exists /res/test-contract/* AS LOCAL res/test-contract/
-    SAVE ARTIFACT --if-exists /res/test-zswap/* AS LOCAL res/test-zswap/
     SAVE ARTIFACT --if-exists /res/test-tx-deserialize/* AS LOCAL res/test-tx-deserialize/
     SAVE ARTIFACT --if-exists /res/genesis/genesis_block_undeployed.mn AS LOCAL util/toolkit/test-data/genesis/
     SAVE ARTIFACT --if-exists /res/genesis/genesis_state_undeployed.mn AS LOCAL util/toolkit/test-data/genesis/

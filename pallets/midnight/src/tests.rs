@@ -29,9 +29,7 @@ use midnight_node_ledger::types::active_version::{
 };
 use midnight_node_res::{
 	networks::{MidnightNetwork, UndeployedNetwork},
-	undeployed::transactions::{
-		CHECK_TX, CONTRACT_ADDR, DEPLOY_TX, MAINTENANCE_TX, STORE_TX, ZSWAP_TX,
-	},
+	undeployed::transactions::{CHECK_TX, CONTRACT_ADDR, DEPLOY_TX, MAINTENANCE_TX, STORE_TX},
 };
 use parity_scale_codec::Encode as _;
 use sp_runtime::{
@@ -582,40 +580,6 @@ fn test_get_ledger_parameters() {
 		let parameters = mock::Midnight::get_ledger_parameters();
 
 		assert_ok!(parameters);
-	});
-}
-
-#[test]
-#[ignore = "Cannot update ZSWAP_TX because we have no test tokens in genesis"]
-fn test_send_zswap_tx() {
-	mock::new_test_ext().execute_with(|| {
-		let (tx, block_context) =
-			midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(ZSWAP_TX);
-
-		init_ledger_state(block_context.into());
-
-		assert_matches!(apply_midnight_tx(tx), Ok(Ok(_)));
-	});
-}
-
-#[test]
-#[ignore = "Cannot update ZSWAP_TX because we have no test tokens in genesis"]
-fn test_get_zswap_state_root() {
-	mock::new_test_ext().execute_with(|| {
-		let (tx, block_context) =
-			midnight_ledger_unsafe_helpers::ledger_10::extract_tx_with_context(ZSWAP_TX);
-
-		init_ledger_state(block_context.into());
-
-		let root = mock::Midnight::get_zswap_state_root().unwrap();
-
-		assert_matches!(apply_midnight_tx(tx), Ok(Ok(_)));
-
-		mock::System::set_block_number(2);
-
-		let new_root = mock::Midnight::get_zswap_state_root().unwrap();
-
-		assert_ne!(new_root, root);
 	});
 }
 

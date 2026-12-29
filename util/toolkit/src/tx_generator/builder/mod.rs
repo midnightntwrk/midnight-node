@@ -12,7 +12,7 @@
 // limitations under the License.
 
 use async_trait::async_trait;
-use builders::{DoNothingBuilder, compute_batches_seeds};
+use builders::DoNothingBuilder;
 use clap::{Args, Subcommand, ValueEnum};
 pub use midnight_ledger_unsafe_helpers::CoinSelectionStrategy;
 use midnight_ledger_unsafe_helpers::fork::fork_aware_context::{
@@ -191,55 +191,6 @@ pub struct ContractMaintenanceArgs {
         value_parser = cli::hex_str_decode::<[u8; 32]>,
     )]
 	pub rng_seed: Option<[u8; 32]>,
-}
-
-#[derive(Args, Clone, Debug)]
-pub struct BatchesArgs {
-	/// Fee-payer seed. Bare seed selects Schnorr; prefix with `ecdsa:` for an ECDSA identity
-	/// (ledger 9+), e.g. `--funding-seed ecdsa:<seed>`.
-	#[arg(long, default_value = FUNDING_SEED, value_parser = cli::scheme_seed_decode)]
-	pub funding_seed: cli::SchemeSeed,
-	/// Number of txs that can be sent concurrently
-	#[arg(long, short = 'n', default_value = "1")]
-	pub num_txs_per_batch: usize,
-	/// Number of batches to generate
-	#[arg(long, short = 'b', default_value = "1")]
-	pub num_batches: usize,
-	/// Number of transactions to generate in parallel. Default: # Available CPUs
-	#[arg(long)]
-	pub concurrency: Option<usize>,
-	#[arg(
-        long,
-        value_parser = cli::hex_str_decode::<[u8; 32]>,
-    )]
-	pub rng_seed: Option<[u8; 32]>,
-	/// Coin amount per transaction
-	#[arg(short, long, default_value_t = 100)]
-	pub coin_amount: u128,
-	/// Type of shielded token to send
-	#[arg(
-		long,
-		value_parser = cli::token_decode::<ShieldedTokenType>,
-		default_value = "0000000000000000000000000000000000000000000000000000000000000000"
-	)]
-	pub shielded_token_type: ShieldedTokenType,
-	/// Initial unshielded offer amount
-	#[arg(short, long, default_value_t = 10_000)]
-	pub initial_unshielded_intent_value: u128,
-	/// Type of unshielded token to send
-	#[arg(
-		long,
-		value_parser = cli::token_decode::<UnshieldedTokenType>,
-		default_value = "0000000000000000000000000000000000000000000000000000000000000000"
-	)]
-	pub unshielded_token_type: UnshieldedTokenType,
-	/// Enable Shielded transfers in batches
-	#[arg(long)]
-	pub enable_shielded: bool,
-	/// Strategy for ordering candidate coins/UTXOs during input selection.
-	/// `largest-first` minimizes the number of inputs; `smallest-first` consolidates dust.
-	#[arg(long, value_parser = cli::coin_selection_strategy, default_value = "largest-first")]
-	pub coin_selection: CoinSelectionStrategy,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -431,8 +382,6 @@ pub enum ContractCall {
 
 #[derive(Subcommand, Clone, Debug)]
 pub enum Builder {
-	/// Construct batches of transactions
-	Batches(BatchesArgs),
 	/// Simple built-in contract
 	#[clap(subcommand)]
 	ContractSimple(ContractCall),
@@ -598,10 +547,6 @@ impl Builder {
 	/// line up by key).
 	pub fn relevant_wallet_seeds(&self) -> Result<Vec<WalletSeed>, &'static str> {
 		match self {
-			Builder::Batches(args) => {
-				let (funding, _) = args.funding_seed.resolve();
-				compute_batches_seeds(&funding, args.num_txs_per_batch, args.num_batches)
-			},
 			Builder::ContractSimple(call) => {
 				let funding = match call {
 					ContractCall::Deploy(args) => &args.funding_seed,
@@ -687,7 +632,7 @@ impl Builder {
 	///
 	/// Contract-committee seeds (`ContractSimple` deploy/maintenance authority members) carry a
 	/// per-seed scheme and are included here so ECDSA committees are guarded on pre-ledger-9 chains.
-	/// The contract *funding* seed, `ContractCustom` seeds and the batch *output* seeds stay Schnorr.
+	/// The contract *funding* seed and `ContractCustom` seeds stay Schnorr.
 	pub fn relevant_wallet_schemes(&self) -> Result<WalletSchemes, &'static str> {
 		let mut schemes = WalletSchemes::new();
 		let mut seen: HashMap<WalletSeed, UnshieldedSignatureScheme> = HashMap::new();
@@ -708,10 +653,6 @@ impl Builder {
 			Ok(())
 		};
 		match self {
-			Builder::Batches(args) => {
-				let (funding, scheme) = args.funding_seed.resolve();
-				mark(funding, scheme)?;
-			},
 			Builder::ClaimRewards(args) => {
 				let (funding, scheme) = args.funding_seed.resolve();
 				mark(funding, scheme)?;
@@ -879,7 +820,6 @@ impl Builder {
 		use builders::ledger_10 as v10;
 
 		Ok(match self {
-			Builder::Batches(args) => constr(v10::BatchesBuilder::new(args, context, prover)),
 			Builder::ContractSimple(call) => match call {
 				ContractCall::Deploy(args) => {
 					constr(v10::ContractDeployBuilder::new(args, context, prover))
@@ -935,7 +875,6 @@ impl Builder {
 		use builders::ledger_8 as v8;
 
 		Ok(match self {
-			Builder::Batches(args) => constr(v8::BatchesBuilder::new(args, context, prover)),
 			Builder::ContractSimple(call) => match call {
 				ContractCall::Deploy(args) => {
 					constr(v8::ContractDeployBuilder::new(args, context, prover))
@@ -991,7 +930,6 @@ impl Builder {
 		use builders::ledger_9 as v9;
 
 		Ok(match self {
-			Builder::Batches(args) => constr(v9::BatchesBuilder::new(args, context, prover)),
 			Builder::ContractSimple(call) => match call {
 				ContractCall::Deploy(args) => {
 					constr(v9::ContractDeployBuilder::new(args, context, prover))

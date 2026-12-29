@@ -158,7 +158,7 @@ Covers two overlapping concerns:
   upgrade (see Section 9.1).
 
 *Centre of gravity:* `generate-intent` (Compact); `generate-txs single-tx`,
-`generate-txs batches`, `show-block`, `show-wallet`, `show-transaction`
+`generate-txs batch-single-tx`, `show-block`, `show-wallet`, `show-transaction`
 (Ledger).
 
 ### SRE — node operations & governance
@@ -184,9 +184,8 @@ representative transactions and chain history that the indexer can be
 exercised against, without depending on a wallet or DApp to source the
 traffic.
 
-*Centre of gravity:* `generate-txs` (single-tx, `batches`,
-`batch-single-tx`), with file-based destinations for replay-style
-fixtures.
+*Centre of gravity:* `generate-txs` (`single-tx`, `batch-single-tx`),
+with file-based destinations for replay-style fixtures.
 
 ### Explicit non-users
 
@@ -426,7 +425,6 @@ independently of the builder.
 |---|---|
 | Single transfer (shielded + unshielded) | `generate-txs single-tx` |
 | Pre-defined batch of single transfers | `generate-txs batch-single-tx --transfers-file …` |
-| Generated batches (zswap / unshielded UTxO) | `generate-txs batches -n <N> -b <B>` |
 | Send pre-built transactions | `generate-txs send` |
 | DUST address registration / deregistration | `generate-txs register-dust-address`, `generate-txs deregister-dust-address` |
 | Sources | chain (`--src-url`), file (`--src-file`, repeatable) |

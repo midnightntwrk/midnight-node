@@ -165,30 +165,10 @@ fn ledger_test_artifacts_ready() -> bool {
 }
 
 #[tokio::test]
-async fn generate_batches() {
+async fn generate_shielded_single_tx() {
 	let url = node_ws_url().await;
 	let seed: &str = &funded_seed();
 
-	// generate-txs batches
-	run_cli(&[
-		"generate-txs",
-		"--fetch-cache",
-		"inmemory",
-		"batches",
-		"--funding-seed",
-		seed,
-		"-n",
-		"1",
-		"-b",
-		"1",
-		"-s",
-		url,
-		"-d",
-		url,
-	])
-	.await;
-
-	// 8. Single-tx shielded
 	run_cli(&[
 		"generate-txs",
 		"--fetch-cache",
