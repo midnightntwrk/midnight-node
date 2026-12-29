@@ -6,5 +6,5 @@ runtime metadata, every request downloaded its own copy, which could stall the c
 on a fresh start or after a runtime upgrade. Workers now cache the metadata for both ends of
 a batch before fetching the rest.
 
-PR: https://github.com/midnightntwrk/midnight-node/pull/2662
+PR: https://github.com/midnightntwrk/midnight-node/pull/2666
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2467
