@@ -299,13 +299,41 @@ pub async fn run_command(cmd: Commands) -> Result<(), Box<dyn std::error::Error 
 
 #[cfg(test)]
 mod tests {
-	use super::Cli;
-	use clap::CommandFactory;
+	use super::{Cli, Commands, GenerateTxsArgs};
+	use crate::tx_generator::builder::Builder;
+	use clap::{CommandFactory, Parser};
 
 	/// `Source` args are flattened (many `global`) into most commands, so a flag it adds can clash
 	/// with a command's own; clap only reports that at runtime.
 	#[test]
 	fn cli_definition_is_consistent() {
 		Cli::command().debug_assert();
+	}
+
+	/// clap only checks that an argument's parser matches its field type when the value is read.
+	#[test]
+	fn batch_single_tx_accepts_inline_transfers() {
+		let transfer = serde_json::json!({
+			"source_seed": "01".repeat(32),
+			"destination_address": "addr",
+			"unshielded_amount": 1,
+		});
+		let transfers = serde_json::json!([transfer, transfer]).to_string();
+		let cli = Cli::try_parse_from([
+			"toolkit",
+			"generate-txs",
+			"batch-single-tx",
+			"--transfers",
+			&transfers,
+		])
+		.expect("inline transfers must parse");
+
+		let Commands::GenerateTxs(GenerateTxsArgs {
+			builder: Builder::BatchSingleTx(args), ..
+		}) = cli.command
+		else {
+			panic!("expected generate-txs batch-single-tx");
+		};
+		assert_eq!(args.get_transfer_specs().len(), 2);
 	}
 }

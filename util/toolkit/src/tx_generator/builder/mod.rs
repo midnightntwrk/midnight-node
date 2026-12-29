@@ -342,7 +342,8 @@ pub struct TransferArgs {
 	pub transfers_file: Option<String>,
 	/// Transfer specifications, provided as in-line JSON
 	#[arg(long, value_parser = cli::serde_json_decode::<Vec<TransferSpec>>)]
-	pub transfers: Option<Vec<TransferSpec>>,
+	// clap reads a bare `Vec` as one value per element, but the parser returns the whole list.
+	pub transfers: Option<std::vec::Vec<TransferSpec>>,
 }
 
 #[derive(Args, Clone, Debug)]
