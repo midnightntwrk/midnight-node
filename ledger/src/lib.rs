@@ -165,16 +165,19 @@ pub fn ledger_stats(unified: bool, state_key: &[u8]) -> Result<types::LedgerStat
 /// and fail loudly rather than silently skipping).
 #[cfg(feature = "std")]
 pub fn has_ledger_state(unified: bool, state_key: &[u8]) -> bool {
-	match ledger_state_tag_version(state_key) {
-		Some(19) => {
-			bridge_arena_call!(ledger_10, unified, get_ledger_state_root(state_key)).is_ok()
-		},
-		Some(16..=18) => {
-			bridge_arena_call!(ledger_9, unified, get_ledger_state_root(state_key)).is_ok()
-		},
-		Some(13) => bridge_arena_call!(ledger_8, unified, get_ledger_state_root(state_key)).is_ok(),
-		_ => false,
-	}
+	ledger_state_stored(unified, state_key).unwrap_or(false)
+}
+
+/// Like [`has_ledger_state`], but `None` when this binary does not support the `StateKey`'s
+/// ledger version, so callers can tell an unknown version from missing state.
+#[cfg(feature = "std")]
+pub fn ledger_state_stored(unified: bool, state_key: &[u8]) -> Option<bool> {
+	Some(match ledger_state_tag_version(state_key)? {
+		19 => bridge_arena_call!(ledger_10, unified, get_ledger_state_root(state_key)).is_ok(),
+		16..=18 => bridge_arena_call!(ledger_9, unified, get_ledger_state_root(state_key)).is_ok(),
+		13 => bridge_arena_call!(ledger_8, unified, get_ledger_state_root(state_key)).is_ok(),
+		_ => return None,
+	})
 }
 
 /// Whether the `Ledger` at `state_key` has zero `block_fullness`. `unified` and the version
@@ -400,6 +403,14 @@ mod tests {
 		// Drop default storage
 		unsafe_drop_default_storage::<ParityDb>();
 		assert!(try_get_default_storage::<ParityDb>().is_none());
+	}
+
+	/// A `StateKey` whose ledger version this binary does not dispatch is unknown, not missing.
+	#[test]
+	fn ledger_state_stored_is_none_for_an_unsupported_version() {
+		assert_eq!(super::ledger_state_stored(false, b"midnight:ledger-state[v99]:"), None);
+		assert_eq!(super::ledger_state_stored(false, b"not a state key"), None);
+		assert!(!super::has_ledger_state(false, b"midnight:ledger-state[v99]:"));
 	}
 
 	/// Ledger-state versions whose `StateKey` contract is pinned by tests: zero end-of-block

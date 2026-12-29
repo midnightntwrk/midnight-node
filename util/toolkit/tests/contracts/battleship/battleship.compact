@@ -23,7 +23,7 @@
  *
  * States: no_game -> red_started -> blue_started -> red_turn <-> blue_turn -> *_wins
  *
- * Test intent: `QualifiedShieldedCoinInfo` cells the contract funds, merges and pays out;
+ * Test intent: `ShieldedCoinInfo` cells the contract funds, merges and pays out;
  * struct-typed circuit arguments; a witness the circuit writes back (`local_set_board`).
  */
 
@@ -96,10 +96,10 @@ export ledger blue_board: Commitment<Board>;
 // Dynamic State of the Game
 export ledger last_guess: Maybe<Field>;
 export ledger state: State;
-export ledger pot: QualifiedShieldedCoinInfo;
+export ledger pot: ShieldedCoinInfo;
 // No time-lock yet, so these are only a game-theoretic incentive to concede.
-export ledger red_deposit: QualifiedShieldedCoinInfo;
-export ledger blue_deposit: QualifiedShieldedCoinInfo;
+export ledger red_deposit: ShieldedCoinInfo;
+export ledger blue_deposit: ShieldedCoinInfo;
 
 constructor () {
   state = State.no_game;
@@ -182,16 +182,16 @@ export circuit start(pos: Field, wager: ShieldedCoinInfo, deposit: ShieldedCoinI
   const cb = Committable<Board>{n, b};
 
   if (state == State.no_game) {
-    pot.writeCoin(disclose(wager), right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
-    red_deposit.writeCoin(disclose(deposit), right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
+    pot.write(disclose(wager));
+    red_deposit.write(disclose(deposit));
     red = red_pk(sk);
     red_board = disclose(commit<Board>(cb));
     state = State.red_started;
     local_set_board(cb);
     return Player.red;
   } else {
-    pot.writeCoin(mergeCoinImmediate(pot, disclose(wager)), right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
-    blue_deposit.writeCoin(disclose(deposit), right<ZswapCoinPublicKey, ContractAddress>(kernel.self()));
+    pot.write(mergeCoin(pot, disclose(wager)));
+    blue_deposit.write(disclose(deposit));
     blue = blue_pk(sk);
     blue_board = disclose(commit<Board>(cb));
     state = State.blue_started;

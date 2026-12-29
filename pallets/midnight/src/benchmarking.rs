@@ -16,15 +16,16 @@
 use super::*;
 use alloc::vec::Vec;
 use frame_benchmarking::v2::*;
-use frame_system::RawOrigin;
 
 // TODO
 #[benchmarks]
 mod benchmarks {
 	use super::*;
 	#[benchmark]
-	fn todo() {
+	fn todo() -> Result<(), BenchmarkError> {
 		#[extrinsic_call]
-		send_mn_transaction(RawOrigin::None, Vec::default());
+		send_mn_transaction(frame_system::RawOrigin::Authorized, Vec::default());
+
+		Ok(())
 	}
 }

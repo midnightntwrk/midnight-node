@@ -27,7 +27,7 @@ use sidechain_domain::{
 };
 use sp_api::ProvideRuntimeApi;
 use sp_blockchain::HeaderBackend;
-use sp_core::{crypto::key_types::BABE, sr25519};
+use sp_core::{Pair, crypto::key_types::BABE, sr25519};
 use sp_keystore::{Keystore, KeystorePtr};
 use sp_session_validator_management::SessionValidatorManagementApi;
 use std::sync::Arc;
@@ -107,6 +107,8 @@ where
 	}
 }
 
+const TRIAL_MESSAGE: &[u8] = b"midnight BABE key readiness probe";
+
 /// Reports which of this node's BABE keys are registered on Cardano.
 pub struct BabeKeyProbe {
 	candidates: Arc<dyn PermissionedCandidatesDataSource>,
@@ -122,7 +124,8 @@ impl BabeKeyProbe {
 		Self { candidates, keystore }
 	}
 
-	/// The node's local BABE keys that are also registered as the `babe` key of a permissioned candidate on Cardano.
+	/// The node's local BABE keys that are registered as the `babe` key of a permissioned candidate
+	/// on Cardano and can sign.
 	pub async fn matching_babe_keys(&self) -> Result<Vec<sr25519::Public>, ProbeError> {
 		let local_keys = self.keystore.sr25519_public_keys(BABE);
 		let candidates = self.candidates.permissioned_candidates().await?;
@@ -136,7 +139,29 @@ impl BabeKeyProbe {
 			candidates.len(),
 		);
 
-		Ok(local_keys.into_iter().filter(|key| babe_key_on_cardano.contains(key)).collect())
+		Ok(local_keys
+			.into_iter()
+			.filter(|key| babe_key_on_cardano.contains(key))
+			.filter(|key| self.can_sign(key))
+			.collect())
+	}
+
+	/// The keystore lists a key by its file name; only signing derives the pair from the stored
+	/// phrase, which fails for a wrong phrase or one stored without the keystore password.
+	fn can_sign(&self, key: &sr25519::Public) -> bool {
+		let problem = match self.keystore.sr25519_sign(BABE, key, TRIAL_MESSAGE) {
+			Ok(Some(signature)) if sr25519::Pair::verify(&signature, TRIAL_MESSAGE, key) => {
+				return true;
+			},
+			Ok(Some(_)) => "the signature does not verify".to_string(),
+			Ok(None) => "the keystore has no secret for it".to_string(),
+			Err(err) => err.to_string(),
+		};
+		log::warn!(
+			target: LOG_TARGET,
+			"BABE key {key} is registered on Cardano, but this node cannot sign with it: {problem}",
+		);
+		false
 	}
 }
 
@@ -274,6 +299,55 @@ mod tests {
 		let probe = probe(Ok(vec![candidate(vec![babe_key(&second)])]), keystore);
 
 		assert_eq!(probe.matching_babe_keys().await.unwrap(), vec![second]);
+	}
+
+	fn local_keystore(password: Option<&str>) -> (tempfile::TempDir, KeystorePtr) {
+		let dir = tempfile::tempdir().unwrap();
+		let keystore =
+			sc_keystore::LocalKeystore::open(dir.path(), password.map(|p| p.to_string().into()))
+				.unwrap();
+		(dir, Arc::new(keystore))
+	}
+
+	const PHRASE: &str = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+
+	#[tokio::test]
+	async fn reports_on_disk_babe_key_that_signs() {
+		let (_dir, keystore) = local_keystore(None);
+		let public = keystore.sr25519_generate_new(BABE, Some(PHRASE)).unwrap();
+		let probe = BabeKeyProbe::new(
+			Arc::new(MockCandidates(Ok(vec![candidate(vec![babe_key(&public)])]))),
+			keystore,
+		);
+
+		assert_eq!(probe.matching_babe_keys().await.unwrap(), vec![public]);
+	}
+
+	#[tokio::test]
+	async fn reports_nothing_when_babe_key_file_holds_another_phrase() {
+		let (_dir, keystore) = local_keystore(None);
+		let public = sr25519::Pair::from_string(PHRASE, None).unwrap().public();
+		keystore.insert(BABE, "//Bob", &public.0).unwrap();
+		assert_eq!(keystore.sr25519_public_keys(BABE), vec![public]);
+		let probe = BabeKeyProbe::new(
+			Arc::new(MockCandidates(Ok(vec![candidate(vec![babe_key(&public)])]))),
+			keystore,
+		);
+
+		assert!(probe.matching_babe_keys().await.unwrap().is_empty());
+	}
+
+	#[tokio::test]
+	async fn reports_nothing_when_babe_key_was_derived_without_the_keystore_password() {
+		let (_dir, keystore) = local_keystore(Some("secret"));
+		let public = sr25519::Pair::from_string(PHRASE, None).unwrap().public();
+		keystore.insert(BABE, PHRASE, &public.0).unwrap();
+		let probe = BabeKeyProbe::new(
+			Arc::new(MockCandidates(Ok(vec![candidate(vec![babe_key(&public)])]))),
+			keystore,
+		);
+
+		assert!(probe.matching_babe_keys().await.unwrap().is_empty());
 	}
 
 	#[tokio::test]

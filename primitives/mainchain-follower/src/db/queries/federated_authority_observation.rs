@@ -26,6 +26,9 @@ use sqlx::{Pool, Postgres, error::Error as SqlxError};
 /// - A provided policy ID (for the native asset)
 ///
 /// It is assumed that spending governance UTXO is always replacement and never removal, so the query does not check if the UTXO is spent.
+///
+/// The ORDER BY must be total so every validator picks the same row: Dijkstra sub-transactions
+/// share their parent's `block_index`, and one transaction can have several matching outputs.
 pub async fn get_governance_body_utxo(
 	pool: &Pool<Postgres>,
 	script_address: &str,
@@ -50,7 +53,7 @@ FROM tx_out
 WHERE tx_out.address = $1
     AND ma.policy = $2
     AND block.block_no <= $3
-ORDER BY block.block_no DESC, tx.block_index DESC
+ORDER BY block.block_no DESC, tx.block_index DESC, tx.hash DESC, tx_out.index DESC
 LIMIT 1
         "#,
 	)

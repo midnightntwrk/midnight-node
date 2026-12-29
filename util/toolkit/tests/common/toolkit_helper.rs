@@ -283,12 +283,9 @@ impl ToolkitTestHelper {
 
 			// COMPACT_HOME wins in run-compactc, so its compiler must match the version
 			// the tests select the toolkit package and cache key for — otherwise we would
-			// silently compile with the wrong compiler. `compactc --version` leads with the
-			// bare semver (0.35.0+ appends a commit and date), so compare its first word.
-			let expected = format!(
-				"{}.{}.{}",
-				compactc_version.major, compactc_version.minor, compactc_version.patch
-			);
+			// silently compile with the wrong compiler. A source build reports only the bare
+			// semver of a hash-suffixed COMPACTC_VERSION.
+			let expected = compactc_version.to_string();
 			match std::process::Command::new(&compactc).arg("--version").output() {
 				Ok(out) if out.status.success() => {
 					let got = String::from_utf8_lossy(&out.stdout)
@@ -296,7 +293,7 @@ impl ToolkitTestHelper {
 						.next()
 						.unwrap_or_default()
 						.to_string();
-					if got != expected {
+					if got != expected && !expected.starts_with(&format!("{got}-")) {
 						eprintln!(
 							"Skipping contract integration tests: COMPACT_HOME compactc is {got}, \
                              but COMPACTC_VERSION selects {expected}.\n\
@@ -420,6 +417,7 @@ impl ToolkitTestHelper {
 
 		let output = tokio::process::Command::new("npx")
 			.arg("run-compactc")
+			.arg("--feature-ledger-10")
 			.arg(&source_file)
 			.arg(&cached_out)
 			.env("COMPACTC_VERSION", compactc_version.to_string())

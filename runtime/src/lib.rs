@@ -422,6 +422,8 @@ impl frame_system::Config for Runtime {
 			pallet_session::migrations::v1::InitOffenceSeverity<Runtime>,
 		>,
 		migrations::bridge_reserve_validator::MigrateMainChainScripts,
+		// Caps a stored D-Parameter that requests more than `MaxCommitteeSize` seats.
+		migrations::cap_d_parameter::CapDParameterToMaxCommitteeSize,
 		// polkadot-stable2611 keys collective proposals by `hash((call, threshold))`; re-keys the
 		// active motions of both governance bodies (storage v4 -> v5).
 		pallet_collective::migrations::v5::MigrateToV5<Runtime, CouncilCollectiveInstance>,
@@ -630,7 +632,12 @@ impl pallet_scheduler::Config for Runtime {
 
 parameter_types! {
 	pub const MaxAuthorities: u32 = 10_000;
+	/// Largest committee the D-Parameter may request. Committee data for roughly 7,000 members
+	/// already exceeds 1 MiB.
+	pub const MaxCommitteeSize: u32 = 500;
 }
+
+const _: () = assert!(MaxCommitteeSize::get() <= MaxAuthorities::get());
 
 /// Select the next authorities using the D-parameter from the system-parameters pallet
 fn select_authorities_optionally_overriding(
@@ -968,7 +975,7 @@ impl pallet_federated_authority_observation::Config for Runtime {
 
 impl pallet_system_parameters::Config for Runtime {
 	type SystemOrigin = EnsureRoot<AccountId>;
-	type MaxCommitteeSize = MaxAuthorities;
+	type MaxCommitteeSize = MaxCommitteeSize;
 	type WeightInfo = weights::pallet_system_parameters::WeightInfo<Runtime>;
 }
 
@@ -1215,16 +1222,17 @@ pub type Header = generic::Header<BlockNumber, BlakeTwo256>;
 pub type Block = generic::Block<Header, UncheckedExtrinsic>;
 /// The TransactionExtension to the basic transaction logic.
 pub type TxExtension = (
-	frame_system::AuthorizeCall<Runtime>,
 	frame_system::CheckNonZeroSender<Runtime>,
 	frame_system::CheckSpecVersion<Runtime>,
 	frame_system::CheckTxVersion<Runtime>,
 	frame_system::CheckGenesis<Runtime>,
+	CheckCallFilter,
 	frame_system::CheckEra<Runtime>,
 	frame_system::CheckNonce<Runtime>,
 	frame_system::CheckWeight<Runtime>,
-	CheckCallFilter,
 	pallet_throttle::CheckThrottle<Runtime>,
+	// After the filter, era/nonce and weight checks, so ledger validation runs last.
+	frame_system::AuthorizeCall<Runtime>,
 	frame_system::WeightReclaim<Runtime>,
 );
 
@@ -1285,16 +1293,16 @@ where
 {
 	fn create_extension() -> Self::Extension {
 		(
-			frame_system::AuthorizeCall::<Runtime>::new(),
 			frame_system::CheckNonZeroSender::<Runtime>::new(),
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
+			CheckCallFilter,
 			frame_system::CheckEra::<Runtime>::from(generic::Era::Immortal),
 			frame_system::CheckNonce::<Runtime>::from(0),
 			frame_system::CheckWeight::<Runtime>::new(),
-			CheckCallFilter,
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
+			frame_system::AuthorizeCall::<Runtime>::new(),
 			frame_system::WeightReclaim::<Runtime>::new(),
 		)
 	}
@@ -1322,16 +1330,16 @@ where
 			.saturating_sub(1);
 		let era = generic::Era::mortal(period, current_block);
 		let tx_ext: TxExtension = (
-			frame_system::AuthorizeCall::<Runtime>::new(),
 			frame_system::CheckNonZeroSender::<Runtime>::new(),
 			frame_system::CheckSpecVersion::<Runtime>::new(),
 			frame_system::CheckTxVersion::<Runtime>::new(),
 			frame_system::CheckGenesis::<Runtime>::new(),
+			CheckCallFilter,
 			frame_system::CheckEra::<Runtime>::from(era),
 			frame_system::CheckNonce::<Runtime>::from(nonce),
 			frame_system::CheckWeight::<Runtime>::new(),
-			CheckCallFilter,
 			pallet_throttle::CheckThrottle::<Runtime>::new(),
+			frame_system::AuthorizeCall::<Runtime>::new(),
 			frame_system::WeightReclaim::<Runtime>::new(),
 		);
 
@@ -1975,6 +1983,10 @@ impl_runtime_apis! {
 		}
 		fn get_next_unset_epoch_number() -> sidechain_domain::ScEpochNumber {
 			SessionCommitteeManagement::get_next_unset_epoch_number()
+		}
+		fn get_selection_target_epoch(slot: ScSlotNumber) -> sidechain_domain::ScEpochNumber {
+			let epoch = Sidechain::slots_per_epoch().epoch_number_from_sc_slot(slot);
+			SessionCommitteeManagement::selection_target_epoch_at(epoch)
 		}
 		fn calculate_committee(authority_selection_inputs: AuthoritySelectionInputs, sidechain_epoch: sidechain_domain::ScEpochNumber) -> Option<Vec<authority_selection_inherents::CommitteeMember<CrossChainPublic, opaque::SessionKeys>>> {
 			SessionCommitteeManagement::calculate_committee(authority_selection_inputs, sidechain_epoch)

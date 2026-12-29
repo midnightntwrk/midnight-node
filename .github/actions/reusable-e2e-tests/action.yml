@@ -21,16 +21,7 @@ inputs:
 runs:
   using: "composite"
   steps:
-    - name: Use mirror.gcr.io for Docker Hub pulls (best effort)
-      if: runner.environment == 'github-hosted'
-      continue-on-error: true
-      shell: bash
-      run: |
-        f=/etc/docker/daemon.json
-        sudo test -f "$f" || echo '{}' | sudo tee "$f" >/dev/null
-        sudo jq '."registry-mirrors" = ["https://mirror.gcr.io"]' "$f" | sudo tee "$f.new" >/dev/null
-        sudo mv "$f.new" "$f"
-        sudo systemctl reload docker
+    - uses: ./.github/actions/configure-hosted-docker-mirror
 
     - name: Install just
       uses: taiki-e/install-action@c0dee14250395ae6b1754a99f67c1d693138b102  #v2.58.30
@@ -50,6 +41,15 @@ runs:
       uses: ./.github/actions/load-fork-images # zizmor: ignore[self-repository] actionlint does not yet accept $/
       with:
         artifact-pattern: ${{ inputs.images-artifact }}
+
+    - name: Pull test images
+      if: inputs.images-artifact == ''
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        NODE_IMAGE: ${{ inputs.node-image }}
+        TOOLKIT_IMAGE: ${{ inputs.toolkit-image }}
+      run: bash "$ACTION_PATH/pull-images.sh" "$NODE_IMAGE" "$TOOLKIT_IMAGE"
+      shell: bash
 
     - name: Run JUST command
       env:

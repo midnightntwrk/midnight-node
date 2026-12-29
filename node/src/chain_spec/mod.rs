@@ -15,12 +15,13 @@ use midnight_node_ledger_helpers::fork::raw_block_data::{RawTransaction, Seriali
 use midnight_node_res::networks::MidnightNetwork;
 use serde_valid::Validate as _;
 
+use frame_system::offchain::CreateAuthorizedTransaction;
 use midnight_node_ledger_helpers::BlockContext;
 
 use midnight_node_runtime::{
 	AccountId, Block, BridgeConfig, C2MBridgeConfig, CNightObservationCall,
 	CNightObservationConfig, CouncilConfig, CouncilMembershipConfig, CrossChainPublic,
-	FederatedAuthorityObservationConfig, MidnightCall, MidnightConfig, MidnightSystemCall,
+	FederatedAuthorityObservationConfig, MidnightCall, MidnightConfig, MidnightSystemCall, Runtime,
 	RuntimeCall, RuntimeGenesisConfig, SessionCommitteeManagementConfig, SidechainConfig,
 	Signature, SystemCall, SystemParametersConfig, TechnicalCommitteeConfig,
 	TechnicalCommitteeMembershipConfig, TimestampCall, UncheckedExtrinsic, WASM_BINARY,
@@ -141,9 +142,9 @@ pub fn get_chainspec_extrinsics(
 	for tx in txs {
 		match tx.tx {
 			RawTransaction::Midnight(midnight_tx) => {
-				let extrinsic = UncheckedExtrinsic::new_bare(RuntimeCall::Midnight(
-					MidnightCall::send_mn_transaction { midnight_tx },
-				));
+				let extrinsic = <Runtime as CreateAuthorizedTransaction<RuntimeCall>>::create_authorized_transaction(
+					RuntimeCall::Midnight(MidnightCall::send_mn_transaction { midnight_tx }),
+				);
 				extrinsics.push(hex::encode(extrinsic.encode()));
 			},
 			RawTransaction::System(midnight_system_tx) => {

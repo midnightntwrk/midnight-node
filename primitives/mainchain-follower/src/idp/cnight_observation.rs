@@ -17,8 +17,9 @@ use crate::{
 	MidnightCNightObservationDataSource, MidnightObservationTokenMovement, ObservationBound,
 };
 use midnight_primitives_cnight_observation::{
-	CNightAddresses, CNightObservationApi, CardanoCursor, CardanoPosition, INHERENT_IDENTIFIER,
-	InherentError, ObservationBatch, TimestampUnixMillis,
+	CNightAddresses, CNightObservationApi, CardanoCursor, CardanoPosition,
+	FRONTIER_HOLDS_API_VERSION, INHERENT_IDENTIFIER, InherentError, ObservationBatch,
+	TimestampUnixMillis,
 };
 use parity_scale_codec::Decode;
 use sidechain_domain::McBlockHash;
@@ -129,12 +130,13 @@ impl MidnightCNightObservationInherentDataProvider {
 			.map_err(|_| IDPCreationError::AuthTokenAssetNameNotString)?;
 		let spec_version = api.version(parent_hash)?.spec_version;
 
+		let api_version =
+			api.api_version::<dyn CNightObservationApi<Block>>(parent_hash)?.unwrap_or(0);
+		let hold_frontier = api_version >= FRONTIER_HOLDS_API_VERSION;
+
 		// On version 1 runtimes the count bound keeps the batch byte-identical to what
 		// nodes without the cost model build and check our inherent against.
-		let version_2 = api
-			.api_version::<dyn CNightObservationApi<Block>>(parent_hash)?
-			.is_some_and(|version| version >= 2);
-		let (bound, start) = if version_2 {
+		let (bound, start) = if api_version >= 2 {
 			let start = api.get_next_cardano_cursor(parent_hash)?;
 			match api.get_observation_cost_model(parent_hash)? {
 				Some(model) if model.utxo_gas > 0 => (ObservationBound::Cost(model), start),
@@ -177,6 +179,7 @@ impl MidnightCNightObservationInherentDataProvider {
 				mc_hash,
 				&bound,
 				spec_version,
+				hold_frontier,
 			)
 			.await
 			.map_err(IDPCreationError::DataSourceError)?;

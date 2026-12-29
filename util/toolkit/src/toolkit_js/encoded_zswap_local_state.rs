@@ -23,8 +23,14 @@ pub struct EncodedQualifiedShieldedCoinInfo {
 	pub(crate) color: [u8; PERSISTENT_HASH_BYTES],
 	#[serde(with = "string")]
 	pub(crate) value: u128,
-	#[serde(with = "string")]
-	pub(crate) mt_index: u64,
+	/// Absent from ledger 10 state, which locates a coin by its commitment.
+	#[serde(
+		default,
+		skip_serializing_if = "Option::is_none",
+		serialize_with = "string::serialize_some",
+		deserialize_with = "string::deserialize_some"
+	)]
+	pub(crate) mt_index: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -132,7 +138,8 @@ impl TryFrom<Vec<u8>> for EncodedCoinPublic {
 pub struct EncodedZswapLocalState {
 	#[serde(with = "bytes")]
 	pub coin_public_key: EncodedCoinPublic,
-	#[serde(with = "string")]
+	/// Absent from ledger 10 state.
+	#[serde(default, with = "string")]
 	pub current_index: u64,
 	pub inputs: Vec<EncodedQualifiedShieldedCoinInfo>,
 	pub outputs: Vec<EncodedOutput>,
@@ -185,6 +192,24 @@ mod string {
 		D: Deserializer<'de>,
 	{
 		String::deserialize(deserializer)?.parse().map_err(de::Error::custom)
+	}
+
+	// `skip_serializing_if` and `default` handle `None`, so these only ever see `Some`.
+	pub fn serialize_some<T, S>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		T: Display,
+		S: Serializer,
+	{
+		serialize(value.as_ref().expect("None is skipped"), serializer)
+	}
+
+	pub fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+	where
+		T: FromStr,
+		T::Err: Display,
+		D: Deserializer<'de>,
+	{
+		deserialize(deserializer).map(Some)
 	}
 }
 
@@ -284,5 +309,36 @@ mod tests {
 		assert!(encoded.outputs.is_empty());
 		assert!(encoded.inputs.is_empty());
 		assert_eq!(encoded.current_index, 0);
+	}
+
+	#[test]
+	fn parses_ledger_10_state_file() {
+		let state: EncodedZswapLocalState = serde_json::from_str(include_str!(
+			"../../test-data/contract/counter/initial_zswap_state.json"
+		))
+		.expect("ledger 10 state has no currentIndex");
+		assert_eq!(state.current_index, 0);
+	}
+
+	fn input_json(mt_index: Option<&str>) -> serde_json::Value {
+		let bytes = [1u8; PERSISTENT_HASH_BYTES];
+		let mut input = serde_json::json!({ "nonce": bytes, "color": bytes, "value": "7" });
+		if let Some(i) = mt_index {
+			input["mt_index"] = i.into();
+		}
+		input
+	}
+
+	#[test]
+	fn input_tree_index_is_optional() {
+		let with: EncodedQualifiedShieldedCoinInfo =
+			serde_json::from_value(input_json(Some("12"))).unwrap();
+		assert_eq!(with.mt_index, Some(12));
+		assert_eq!(serde_json::to_value(&with).unwrap(), input_json(Some("12")));
+
+		let without: EncodedQualifiedShieldedCoinInfo =
+			serde_json::from_value(input_json(None)).unwrap();
+		assert_eq!(without.mt_index, None);
+		assert_eq!(serde_json::to_value(&without).unwrap(), input_json(None));
 	}
 }

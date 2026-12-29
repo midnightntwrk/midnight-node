@@ -2,4 +2,4 @@ require:
   members: true
 allowRemediationCommits:
   individual: true
-  thirdParty: false
+  thirdParty: true

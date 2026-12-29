@@ -87,17 +87,17 @@ impl TokenUtxoCache {
 			{
 				Box::new(move |utxo| *number >= utxo.block_number)
 			},
-			ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix }
+			ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix, tx_hash }
 				if self.start_block <= *block_number =>
 			{
-				Box::new(move |utxo| utxo.ordering_key() <= (*block_number, *tx_ix))
+				Box::new(move |utxo| utxo.ordering_key() <= (*block_number, *tx_ix, *tx_hash))
 			},
 			// The transaction may still have its ICS transfer left to process, so it is served
 			// again. Its reserve transfer is filtered out by the caller.
-			ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix }
+			ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix, tx_hash }
 				if self.start_block <= *block_number =>
 			{
-				Box::new(move |utxo| utxo.ordering_key() < (*block_number, *tx_ix))
+				Box::new(move |utxo| utxo.ordering_key() < (*block_number, *tx_ix, *tx_hash))
 			},
 			_ => return None,
 		};
@@ -117,9 +117,7 @@ impl TokenUtxoCache {
 		&self,
 		tx_id: &McTxHash,
 	) -> Option<TxOrderingKey> {
-		let BridgeTx { block_number, tx_ix, .. } = self.tx_cache.get(tx_id).cloned()?;
-
-		Some((block_number, tx_ix))
+		Some(self.tx_cache.get(tx_id)?.ordering_key())
 	}
 }
 
@@ -144,12 +142,6 @@ observed_async_trait!(
 			let to_block = self.get_block_by_hash(&current_mc_block_hash).await?.number.into();
 
 			let resolved_checkpoint = self.resolve_data_checkpoint(&data_checkpoint).await?;
-
-			// Moving a checkpoint ahead of `to_block` back to it would return transfers it has
-			// already passed.
-			if resolved_checkpoint.get_block_number() > to_block {
-				return Ok((vec![], data_checkpoint));
-			}
 
 			let max_txs = max_txs_to_read(max_transfers);
 
@@ -277,11 +269,11 @@ impl CachedTokenBridgeDataSourceImpl {
 		{
 			return Ok(position);
 		}
-		let TxBlockInfo { block_number, tx_ix } =
-			get_block_info_for_tx_hash(&self.pool, (*tx_hash).into())
-				.await?
-				.ok_or(format!("Could not find block info for tx: {tx_hash:?}"))?;
-		Ok((block_number, tx_ix))
+		let tx_hash = (*tx_hash).into();
+		let TxBlockInfo { block_number, tx_ix } = get_block_info_for_tx_hash(&self.pool, tx_hash)
+			.await?
+			.ok_or(format!("Could not find block info for tx: {tx_hash:?}"))?;
+		Ok((block_number, tx_ix, tx_hash))
 	}
 
 	async fn resolve_data_checkpoint(
@@ -293,12 +285,12 @@ impl CachedTokenBridgeDataSourceImpl {
 				Ok(ResolvedBridgeDataCheckpoint::Block { number: (*number).into() })
 			},
 			BridgeDataCheckpoint::Tx(tx_hash) => {
-				let (block_number, tx_ix) = self.resolve_tx_position(tx_hash).await?;
-				Ok(ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix })
+				let (block_number, tx_ix, tx_hash) = self.resolve_tx_position(tx_hash).await?;
+				Ok(ResolvedBridgeDataCheckpoint::Tx { block_number, tx_ix, tx_hash })
 			},
 			BridgeDataCheckpoint::TxReserveTransfer(tx) => {
-				let (block_number, tx_ix) = self.resolve_tx_position(tx).await?;
-				Ok(ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix })
+				let (block_number, tx_ix, tx_hash) = self.resolve_tx_position(tx).await?;
+				Ok(ResolvedBridgeDataCheckpoint::TxReserveTransfer { block_number, tx_ix, tx_hash })
 			},
 		}
 	}

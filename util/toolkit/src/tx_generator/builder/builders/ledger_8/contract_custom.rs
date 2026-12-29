@@ -287,8 +287,13 @@ impl<C: BuilderContext<DefaultDB>> CustomContractBuilder<C> {
 			}
 			let bytes = std::fs::read(file_path)
 				.map_err(CustomContractBuilderError::FailedReadingZswapStateFile)?;
-			let zswap_state = serde_json::from_slice(&bytes)
+			let zswap_state: EncodedZswapLocalState = serde_json::from_slice(&bytes)
 				.map_err(CustomContractBuilderError::FailedParsingZswapState)?;
+			if zswap_state.inputs.iter().any(|input| input.mt_index.is_none()) {
+				return Err(CustomContractBuilderError::FailedDeserializingZswapState(
+					"an input has no mt_index, which this ledger needs to spend it".to_string(),
+				));
+			}
 			Ok(Some(zswap_state))
 		} else {
 			Ok(None)

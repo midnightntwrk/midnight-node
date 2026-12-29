@@ -275,6 +275,19 @@ mod validation_tests {
 		assert_eq!(err.to_string(), AwaitingCardanoData(mc_block_hash).to_string());
 	}
 
+	#[test]
+	fn only_a_wrong_reference_is_an_invalid_reference() {
+		let hash = McBlockHash([7; 32]);
+		assert!(
+			McStateReferenceInvalid(hash.clone(), Slot::from(1), Timestamp::new(0))
+				.is_invalid_reference()
+		);
+		assert!(SlotTooBig.is_invalid_reference());
+		assert!(!AwaitingCardanoData(hash.clone()).is_invalid_reference());
+		assert!(!StableBlockNotFoundByHash(hash).is_invalid_reference());
+		assert!(!DataSourceError("db-sync down".into()).is_invalid_reference());
+	}
+
 	#[tokio::test]
 	async fn unknown_block_when_cardano_is_ok_is_rejected() {
 		let err = McHashInherentDataProvider::new_verification(

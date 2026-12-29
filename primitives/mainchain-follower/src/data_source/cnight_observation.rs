@@ -101,6 +101,7 @@ impl MidnightCNightObservationDataSource for MidnightCNightObservationDataSource
 		current_tip: McBlockHash,
 		bound: &ObservationBound,
 		spec_version: u32,
+		hold_frontier: bool,
 	) -> Result<ObservedUtxos, Box<dyn std::error::Error + Send + Sync>> {
 		let cnight_asset_name = config.cnight_asset_name.as_bytes();
 
@@ -260,7 +261,7 @@ impl MidnightCNightObservationDataSource for MidnightCNightObservationDataSource
 		);
 		skip_observed(&mut utxos, start_position, start_offset as usize);
 
-		let (utxos, cut) = admit_prefix(utxos, bound, frontier.as_ref());
+		let (utxos, cut) = admit_prefix(utxos, bound, frontier.as_ref(), hold_frontier);
 		match &cut {
 			Cut::Cost(resume_at) if utxos.last().is_some_and(|u| u.header.tx_position == *resume_at) => log::info!(
 				"cNIGHT observation batch ends inside the Cardano transaction at {resume_at}; resuming there"
@@ -385,10 +386,15 @@ fn page_limit(
 /// ledger event, fits `budget_gas` and their encoding fits `budget_bytes`. It may
 /// stop inside a Cardano transaction, so a transaction of any size drains over as
 /// many blocks as it needs. The first UTXO is always admitted.
+///
+/// With `hold_frontier`, a cost-bounded batch that admits everything still ends at the
+/// frontier: rows past a full page were never fetched, whether or not any decoded UTXO
+/// lies at or after it.
 fn admit_prefix(
 	mut utxos: ObservationBatch,
 	bound: &ObservationBound,
 	frontier: Option<&CardanoPosition>,
+	hold_frontier: bool,
 ) -> (ObservationBatch, Cut) {
 	let mut admitted = 0;
 	let cut = match bound {
@@ -430,7 +436,12 @@ fn admit_prefix(
 				bytes = size;
 				admitted += 1;
 			}
-			cut
+			match (cut, frontier) {
+				(Cut::NotSaturated, Some(frontier)) if hold_frontier => {
+					Cut::Frontier(frontier.clone())
+				},
+				(cut, _) => cut,
+			}
 		},
 	};
 	utxos.truncate(admitted);
@@ -742,6 +753,10 @@ mod tests {
 	};
 	use parity_scale_codec::Encode;
 
+	/// Whether the runtime these tests build batches for holds the frontier, unless a
+	/// test says otherwise.
+	const HOLD: bool = true;
+
 	#[derive(Clone, Copy)]
 	enum Kind {
 		Registration,
@@ -916,8 +931,12 @@ mod tests {
 					ObservationBatch::new(utxos.clone(), DATA_ORDERED_UTXOS_SPEC_VERSION - 1);
 				let n = txs as usize;
 				for tx_capacity in [0, 1, 2, 3, n / 2, n, n + 1, 200] {
-					let (admitted, cut) =
-						admit_prefix(legacy.clone(), &ObservationBound::Count(tx_capacity), None);
+					let (admitted, cut) = admit_prefix(
+						legacy.clone(),
+						&ObservationBound::Count(tx_capacity),
+						None,
+						HOLD,
+					);
 					let end = cut.end(&admitted, &start, tip.clone());
 					let (expected, expected_end) =
 						shipped_truncation(utxos.clone(), tx_capacity, &start, tip.clone());
@@ -993,7 +1012,7 @@ mod tests {
 		let utxos =
 			[tx(1, 0, 4, Kind::Create), tx(1, 1, 5, Kind::Create), tx(2, 0, 2, Kind::Create)]
 				.concat();
-		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), None);
+		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), None, HOLD);
 		assert_eq!(admitted.len(), 9);
 		assert_eq!(cut, Cut::Cost(position(2, 0)));
 		assert_eq!(cut.end(&admitted, &position(1, 0), position(9, 0)), position(2, 0));
@@ -1008,7 +1027,7 @@ mod tests {
 			budget_bytes: 10 * one + one / 2,
 			..model()
 		});
-		let (admitted, cut) = admit_prefix(sorted(utxos), &bound, None);
+		let (admitted, cut) = admit_prefix(sorted(utxos), &bound, None, HOLD);
 		assert_eq!(admitted.len(), 10);
 		assert_eq!(cut, Cut::Cost(position(1, 0)));
 	}
@@ -1024,7 +1043,7 @@ mod tests {
 			tx(1, 3, 1, Kind::Spend),
 		]
 		.concat();
-		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), None);
+		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), None, HOLD);
 		assert_eq!(admitted.len(), 25);
 		assert_eq!(cut, Cut::Cost(position(1, 3)));
 	}
@@ -1038,7 +1057,7 @@ mod tests {
 			tx(1, 2, 11, Kind::Registration),
 		]
 		.concat();
-		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), None);
+		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), None, HOLD);
 		assert_eq!(admitted.len(), 100);
 		assert_eq!(admitted.last().unwrap().header.tx_position, position(1, 2));
 		assert_eq!(cut, Cut::Cost(position(1, 2)));
@@ -1049,7 +1068,8 @@ mod tests {
 	fn the_first_utxo_is_admitted_even_over_the_budget() {
 		let expensive = ObservationCostModel { create_gas: 1_000, ..model() };
 		let utxos = tx(1, 0, 3, Kind::Create);
-		let (admitted, cut) = admit_prefix(sorted(utxos), &ObservationBound::Cost(expensive), None);
+		let (admitted, cut) =
+			admit_prefix(sorted(utxos), &ObservationBound::Cost(expensive), None, HOLD);
 		assert_eq!(admitted.len(), 1);
 		assert_eq!(cut, Cut::Cost(position(1, 0)));
 	}
@@ -1057,7 +1077,7 @@ mod tests {
 	#[test]
 	fn the_frontier_stops_the_batch_before_a_possibly_incomplete_transaction() {
 		let utxos = [tx(1, 0, 3, Kind::Registration), tx(1, 1, 3, Kind::Registration)].concat();
-		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), Some(&position(1, 1)));
+		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), Some(&position(1, 1)), HOLD);
 		assert_eq!(admitted.len(), 3);
 		assert_eq!(cut, Cut::Frontier(position(1, 1)));
 		assert_eq!(cut.end(&admitted, &position(1, 0), position(9, 0)), position(1, 1));
@@ -1092,7 +1112,7 @@ mod tests {
 		let utxos =
 			[tx(1, 0, 1, Kind::Create), tx(1, 1, 1, Kind::Create), tx(1, 2, 1, Kind::Create)]
 				.concat();
-		let (admitted, cut) = admit_prefix(sorted(utxos), &ObservationBound::Count(2), None);
+		let (admitted, cut) = admit_prefix(sorted(utxos), &ObservationBound::Count(2), None, HOLD);
 		assert_eq!(admitted.len(), 1);
 		assert_eq!(cut, Cut::TxCapacity);
 		assert_eq!(cut.end(&admitted, &position(1, 0), position(9, 0)), position(1, 0).increment());
@@ -1101,7 +1121,7 @@ mod tests {
 	#[test]
 	fn everything_fits_reaches_the_tip() {
 		let utxos = [tx(1, 0, 3, Kind::Create), tx(2, 0, 3, Kind::Spend)].concat();
-		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), None);
+		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), None, HOLD);
 		assert_eq!(admitted.len(), 6);
 		assert_eq!(cut, Cut::NotSaturated);
 		assert_eq!(cut.end(&admitted, &position(1, 0), position(9, 0)), position(9, 0));
@@ -1120,7 +1140,7 @@ mod tests {
 		// inside what was fetched.
 		let rows =
 			tx(1, 0, page_limit(&cheap, 0, 455, |model| model.create_gas) as u16, Kind::Create);
-		let (admitted, cut) = admit_prefix(sorted(rows), &cheap, None);
+		let (admitted, cut) = admit_prefix(sorted(rows), &cheap, None, HOLD);
 		assert_eq!(admitted.len(), 9_090);
 		assert_eq!(cut, Cut::Cost(position(1, 0)));
 	}
@@ -1146,6 +1166,7 @@ mod tests {
 		cursor: &CardanoPosition,
 		offset: u32,
 		bound: &ObservationBound,
+		hold_frontier: bool,
 	) -> (ObservationBatch, Cut) {
 		let ledger_gas: [fn(&ObservationCostModel) -> u64; 4] =
 			[|_| 0, |_| 0, |model| model.destroy_gas, |model| model.create_gas];
@@ -1168,7 +1189,7 @@ mod tests {
 		let frontier = earliest_cut_short(&pages);
 		let mut utxos = sorted(pages.into_iter().flat_map(|page| page.utxos).collect());
 		skip_observed(&mut utxos, cursor, offset as usize);
-		admit_prefix(utxos, bound, frontier.as_ref())
+		admit_prefix(utxos, bound, frontier.as_ref(), hold_frontier)
 	}
 
 	#[test]
@@ -1203,7 +1224,7 @@ mod tests {
 			blocks += 1;
 			assert!(blocks < 10, "observation must keep advancing");
 			// A 16 KiB `maxTxSize`.
-			let (admitted, cut) = observe(&rows, 455, dropped, &cursor, offset, &bound);
+			let (admitted, cut) = observe(&rows, 455, dropped, &cursor, offset, &bound, HOLD);
 			let price: u64 = admitted
 				.iter()
 				.map(|u| {
@@ -1228,5 +1249,78 @@ mod tests {
 		assert_eq!(observed, decodable);
 		// One block passes the undecodable creates, three drain the spends.
 		assert_eq!(blocks, 4);
+	}
+
+	#[test]
+	fn the_frontier_holds_when_no_decoded_utxo_lies_at_or_after_it() {
+		let utxos = tx(1, 0, 3, Kind::Registration);
+		let frontier = position(1, 1);
+		let tip = position(9, 0);
+
+		let (admitted, cut) = admit_prefix(sorted(utxos.clone()), &cost(), Some(&frontier), HOLD);
+		assert_eq!(admitted.len(), 3);
+		assert_eq!(cut, Cut::Frontier(frontier.clone()));
+		assert_eq!(cut.end(&admitted, &position(1, 0), tip.clone()), frontier);
+
+		// Earlier runtimes reach the tip, as validators running them still compute.
+		let (admitted, cut) = admit_prefix(sorted(utxos), &cost(), Some(&frontier), !HOLD);
+		assert_eq!(admitted.len(), 3);
+		assert_eq!(cut, Cut::NotSaturated);
+		assert_eq!(cut.end(&admitted, &position(1, 0), tip.clone()), tip);
+	}
+
+	/// Observes `rows` block by block from `cursor` until a batch reaches the tip,
+	/// returning every admitted UTXO.
+	fn drain(
+		rows: &[ObservedUtxo],
+		dropped: impl Fn(&ObservedUtxo) -> bool + Copy,
+		mut cursor: CardanoPosition,
+		tip: &CardanoPosition,
+		bound: &ObservationBound,
+		hold_frontier: bool,
+	) -> Vec<ObservedUtxo> {
+		let mut offset = 0u32;
+		let mut observed = Vec::new();
+		for _ in 0..10 {
+			// A 16 KiB `maxTxSize`.
+			let (admitted, cut) =
+				observe(rows, 455, dropped, &cursor, offset, bound, hold_frontier);
+			let end = cut.end(&admitted, &cursor, tip.clone());
+			assert!(end >= cursor, "the cursor never moves back");
+			offset = next_offset(&admitted, &cursor, offset, &end);
+			cursor = end;
+			observed.extend(admitted);
+			if cut == Cut::NotSaturated {
+				return observed;
+			}
+		}
+		panic!("observation must keep advancing");
+	}
+
+	#[test]
+	fn a_spend_behind_a_full_page_of_undecodable_rows_is_observed() {
+		// Runtime prices with a 16 KiB `maxTxSize` page 456 spend rows. Two Cardano
+		// transactions spend 456 cNIGHT UTXOs held at enterprise addresses, which do
+		// not decode, then a registered holder's spend follows as row 457.
+		let bound = ObservationBound::Cost(ObservationCostModel {
+			utxo_gas: 86_584_190,
+			create_gas: 8_960_000_002,
+			destroy_gas: 6_166_908_417,
+			budget_gas: 1_000_000_000_000,
+			full_gas: 2_000_000_000_000,
+			budget_bytes: 1024 * 1024 / 2,
+		});
+		assert_eq!(page_limit(&bound, 0, 455, |model| model.destroy_gas), 456);
+		let holder = utxo(5, 2, 500, Kind::Spend);
+		let rows =
+			[tx(5, 1, 230, Kind::Spend), tx(5, 2, 226, Kind::Spend), vec![holder.clone()]].concat();
+		let dropped = |u: &ObservedUtxo| *u != holder;
+		let start = position(5, 0);
+		let tip = position(6, 0).increment();
+
+		assert_eq!(drain(&rows, dropped, start.clone(), &tip, &bound, HOLD), vec![holder.clone()]);
+
+		// Earlier runtimes move the cursor past the spend without fetching it.
+		assert!(drain(&rows, dropped, start, &tip, &bound, !HOLD).is_empty());
 	}
 }

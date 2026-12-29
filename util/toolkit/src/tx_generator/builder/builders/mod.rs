@@ -79,7 +79,8 @@ macro_rules! impl_encoded_zswap_conversions {
 
 		impl From<&EncodedQualifiedShieldedCoinInfo> for $QualifiedInfo {
 			fn from(value: &EncodedQualifiedShieldedCoinInfo) -> Self {
-				$CoinInfo::from(value).qualify(value.mt_index)
+				$CoinInfo::from(value)
+					.qualify(value.mt_index.expect("checked when the zswap state file is read"))
 			}
 		}
 	};

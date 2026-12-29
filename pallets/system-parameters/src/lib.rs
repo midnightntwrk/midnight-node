@@ -266,14 +266,7 @@ pub mod pallet {
 		) -> DispatchResult {
 			T::SystemOrigin::ensure_origin(origin)?;
 			Self::ensure_valid_d_parameter(num_permissioned_candidates, num_registered_candidates)?;
-
-			DParameterStorage::<T>::put((num_permissioned_candidates, num_registered_candidates));
-
-			Self::deposit_event(Event::DParameterUpdated {
-				num_permissioned_candidates,
-				num_registered_candidates,
-			});
-
+			Self::put_d_parameter(num_permissioned_candidates, num_registered_candidates);
 			Ok(())
 		}
 	}
@@ -289,6 +282,15 @@ pub mod pallet {
 		pub fn get_d_parameter() -> DParameter {
 			let (num_permissioned, num_registered) = DParameterStorage::<T>::get();
 			DParameter::new(num_permissioned, num_registered)
+		}
+
+		/// Stores the D-Parameter and emits `DParameterUpdated`, without validating it.
+		pub fn put_d_parameter(num_permissioned_candidates: u16, num_registered_candidates: u16) {
+			DParameterStorage::<T>::put((num_permissioned_candidates, num_registered_candidates));
+			Self::deposit_event(Event::DParameterUpdated {
+				num_permissioned_candidates,
+				num_registered_candidates,
+			});
 		}
 
 		/// Checks that the D-Parameter requests a committee of 1 to `MaxCommitteeSize` seats.

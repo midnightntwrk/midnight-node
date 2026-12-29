@@ -155,19 +155,16 @@ where
 		// whether a rotation is due for the current epoch. A late rotation stamps it with the
 		// current epoch (see `rotate_committee_to_next_epoch`), so at most one rotation happens
 		// per epoch however many epochs were skipped — BABE accepts one epoch change per epoch.
-		let queued_committee_epoch = crate::Pallet::<T>::queued_committee_storage().epoch;
-		let next_committee_is_defined = crate::Pallet::<T>::next_committee().is_some();
-		if current_epoch_number > queued_committee_epoch {
-			if next_committee_is_defined {
-				info!("Session manager: should_end_session({n:?}) = true");
-				true
-			} else {
+		// `selection_target_epoch_at` predicts the rotation with the same rule.
+		if crate::Pallet::<T>::rotation_due_at(current_epoch_number.clone()) {
+			info!("Session manager: should_end_session({n:?}) = true");
+			true
+		} else {
+			if current_epoch_number > crate::Pallet::<T>::queued_committee_storage().epoch {
 				warn!(
 					"Session manager: should_end_session({n:?}) 'current epoch' > 'committee epoch' but the next committee is not defined"
 				);
-				false
 			}
-		} else {
 			false
 		}
 	}
@@ -610,5 +607,120 @@ mod tests {
 	#[should_panic(expected = "genesis committee session key registration failed")]
 	fn genesis_panics_if_session_key_registration_fails() {
 		let _ = new_test_ext_with_genesis_initial_authorities(&[ALICE, bob_with_alice_keys()]);
+	}
+
+	/// Initializes the next block in `epoch`, running the hooks in runtime pallet order, and
+	/// returns the epoch its committee-selection inherent selects for, or `None` if the block
+	/// creates no such inherent.
+	fn selection_target_of_next_block_in(epoch: u64) -> Option<u64> {
+		use frame_support::traits::Hooks;
+
+		CurrentEpoch::<Test>::put(epoch);
+		let block_number = System::block_number();
+		System::on_finalize(block_number);
+		Session::on_finalize(block_number);
+		let parent_hash =
+			if block_number > 1 { System::finalize().hash() } else { System::parent_hash() };
+		System::reset_events();
+		let next_block_number = block_number + 1;
+		System::initialize(&next_block_number, &parent_hash, &Default::default());
+		System::on_initialize(next_block_number);
+		Manager::on_initialize(next_block_number);
+		Session::on_initialize(next_block_number);
+
+		match create_inherent_set_validators_call(&[EVE])? {
+			crate::Call::set { for_epoch_number, .. } => Some(for_epoch_number),
+			_ => unreachable!("the pallet only creates `set` inherents"),
+		}
+	}
+
+	/// Produces block 1 in epoch 0 and stores CHARLIE and DAVE as the committee for epoch 1.
+	fn start_chain() {
+		assert_eq!(selection_target_of_next_block_in(0), Some(1));
+		set_validators_directly(&[CHARLIE, DAVE], 1).unwrap();
+	}
+
+	/// The prediction made on the parent state matches the epoch the next block's inherent
+	/// selects for, with and without skipped epochs.
+	#[test]
+	fn selection_target_epoch_matches_the_next_blocks_inherent() {
+		// (epoch of the next block, expected selection target)
+		for (block_epoch, expected_target) in [(1, 2), (2, 3), (3, 4), (6, 7)] {
+			new_test_ext().execute_with(|| {
+				start_chain();
+				assert_eq!(Manager::get_next_unset_epoch_number(), 2);
+
+				let predicted = Manager::selection_target_epoch_at(block_epoch);
+				assert_eq!(predicted, expected_target, "block in epoch {block_epoch}");
+				assert_eq!(
+					selection_target_of_next_block_in(block_epoch),
+					Some(predicted),
+					"block in epoch {block_epoch}"
+				);
+			});
+		}
+	}
+
+	#[test]
+	fn selection_target_epoch_equals_next_unset_epoch_on_a_timely_rotation() {
+		new_test_ext().execute_with(|| {
+			start_chain();
+			assert_eq!(
+				Manager::selection_target_epoch_at(1),
+				Manager::get_next_unset_epoch_number()
+			);
+		});
+	}
+
+	/// With the next committee already set and no rotation due, the next block selects
+	/// nothing and the target stays the next unset epoch.
+	#[test]
+	fn selection_target_epoch_without_a_due_rotation() {
+		new_test_ext().execute_with(|| {
+			start_chain();
+			assert_eq!(Manager::selection_target_epoch_at(0), 2);
+			assert_eq!(selection_target_of_next_block_in(0), None);
+		});
+	}
+
+	/// Block 1 stamps the genesis committees with its own epoch, so it selects for the epoch
+	/// after that, not for the next unset epoch of the genesis state.
+	#[test]
+	fn first_block_selects_for_the_epoch_after_its_own() {
+		for block_epoch in [0, 1, 7, 189374234] {
+			new_test_ext().execute_with(|| {
+				assert_eq!(System::block_number(), 0);
+				assert_eq!(Manager::get_next_unset_epoch_number(), 1);
+
+				let predicted = Manager::selection_target_epoch_at(block_epoch);
+				assert_eq!(predicted, block_epoch + 1, "block in epoch {block_epoch}");
+				assert_eq!(
+					selection_target_of_next_block_in(block_epoch),
+					Some(predicted),
+					"block in epoch {block_epoch}"
+				);
+				set_validators_through_inherents(&[EVE]);
+				assert_eq!(
+					Manager::next_committee_storage().unwrap().epoch,
+					block_epoch + 1,
+					"block in epoch {block_epoch}"
+				);
+			});
+		}
+	}
+
+	/// A catch-up rotation that skips the next committee because a member's session keys are
+	/// rejected moves the target forward the same way.
+	#[test]
+	fn selection_target_epoch_follows_a_skipped_catch_up_rotation() {
+		new_test_ext().execute_with(|| {
+			assert_eq!(selection_target_of_next_block_in(0), Some(1));
+			set_validators_directly(&[CHARLIE, dave_with_charlie_keys()], 1).unwrap();
+
+			let predicted = Manager::selection_target_epoch_at(3);
+			assert_eq!(predicted, 4);
+			assert_eq!(selection_target_of_next_block_in(3), Some(predicted));
+			assert_eq!(Session::validators(), vec![ALICE.authority_id, BOB.authority_id]);
+		});
 	}
 }

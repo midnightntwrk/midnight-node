@@ -23,6 +23,7 @@ use frame_support::{
 use sp_core::H256;
 use sp_runtime::{
 	BuildStorage, Perbill,
+	testing::TestXt,
 	traits::{BlakeTwo256, Get, IdentityLookup},
 };
 
@@ -37,6 +38,28 @@ frame_support::construct_runtime!(
 		Midnight: pallet_midnight = 5,
 	}
 );
+
+type TxExtension = frame_system::AuthorizeCall<Test>;
+pub type Extrinsic = TestXt<RuntimeCall, TxExtension>;
+
+impl<LocalCall> frame_system::offchain::CreateTransactionBase<LocalCall> for Test
+where
+	RuntimeCall: From<LocalCall>,
+{
+	type RuntimeCall = RuntimeCall;
+	type Extrinsic = Extrinsic;
+}
+
+impl<LocalCall> frame_system::offchain::CreateTransaction<LocalCall> for Test
+where
+	RuntimeCall: From<LocalCall>,
+{
+	type Extension = TxExtension;
+
+	fn create_transaction(call: RuntimeCall, extension: Self::Extension) -> Self::Extrinsic {
+		Extrinsic::new_transaction(call, extension)
+	}
+}
 
 impl frame_system::Config for Test {
 	type BaseCallFilter = frame_support::traits::Everything;

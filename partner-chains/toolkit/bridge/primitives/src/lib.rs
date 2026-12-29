@@ -272,13 +272,16 @@ impl<RecipientAddress> BridgeTransferV1<RecipientAddress> {
 )]
 pub enum TransferRecipient<RecipientAddress> {
 	/// Transfer to the specified recipient address
+	#[codec(index = 0)]
 	Address {
 		/// Address of the transfer recipient
 		recipient: RecipientAddress,
 	},
 	/// Transfer to the reserve
+	#[codec(index = 1)]
 	Reserve,
 	/// Invalid transfer. Amount was deposited but kind designation / recipient was not encoded properly
+	#[codec(index = 2)]
 	Invalid,
 }
 
@@ -340,8 +343,10 @@ pub enum TokenBridgeInherentDataProvider<RecipientAddress> {
 )]
 pub enum BridgeDataCheckpoint {
 	/// The last transaction that has been processed
+	#[codec(index = 0)]
 	Tx(McTxHash),
 	/// Cardano block up to which data has been processed
+	#[codec(index = 1)]
 	Block(McBlockNumber),
 	/// A transaction of which only the reserve transfer has been processed
 	///
@@ -349,6 +354,7 @@ pub enum BridgeDataCheckpoint {
 	/// presents the transaction again, with its reserve transfer left out. A transaction that has
 	/// no ICS transfer is then presented with no transfers at all, which is why this checkpoint is
 	/// also a valid, if not the tightest, way to point at a fully processed transaction.
+	#[codec(index = 2)]
 	TxReserveTransfer(McTxHash),
 }
 
@@ -443,7 +449,9 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 	/// Creates new [TokenBridgeInherentDataProvider]
 	///
 	/// This function is version-aware and will create [TokenBridgeInherentDataProvider] based on
-	/// the version reported by the pallet through [TokenBridgeIDPRuntimeApi].
+	/// the version reported by the pallet through [TokenBridgeIDPRuntimeApi::get_pallet_version].
+	/// The runtime API version is only used to detect whether the pallet is present: it can stay
+	/// unchanged while the inherent data format changes, so it must not select the format.
 	pub async fn new<Block, T>(
 		client: &T,
 		parent_hash: Block::Hash,
@@ -457,16 +465,14 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 	{
 		let api = client.runtime_api();
 
-		let Some(pallet_version) =
-			api.api_version::<dyn TokenBridgeIDPRuntimeApi<Block>>(parent_hash)?
-		else {
+		if !api.has_api::<dyn TokenBridgeIDPRuntimeApi<Block>>(parent_hash)? {
 			log::debug!(
 				"💤 Skipping token bridge transfer observation. Pallet not detected in the runtime."
 			);
 			return Ok(Self::Inert);
-		};
+		}
 
-		match pallet_version {
+		match api.get_pallet_version(parent_hash)? {
 			1 => Self::new_v1(api, parent_hash, current_mc_hash, data_source).await,
 			unsupported_version => {
 				Err(InherentDataCreationError::UnsupportedPalletVersion(unsupported_version, 1))
@@ -507,5 +513,95 @@ impl<RecipientAddress: Encode + Send + Sync> TokenBridgeInherentDataProvider<Rec
 		Ok(Self::ActiveV1 {
 			data: TokenBridgeTransfersV1 { transfers, data_checkpoint: new_checkpoint },
 		})
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use sidechain_domain::{AssetName, MainchainAddress, McBlockNumber, PolicyId};
+
+	type Block = sp_runtime::generic::Block<
+		sp_runtime::generic::Header<u32, sp_runtime::traits::BlakeTwo256>,
+		sp_runtime::OpaqueExtrinsic,
+	>;
+
+	#[derive(Clone)]
+	struct TestApi {
+		pallet_version: u32,
+	}
+
+	impl sp_api::ProvideRuntimeApi<Block> for TestApi {
+		type Api = TestApi;
+
+		fn runtime_api(&self) -> sp_api::ApiRef<'_, Self::Api> {
+			self.clone().into()
+		}
+	}
+
+	sp_api::mock_impl_runtime_apis! {
+		impl TokenBridgeIDPRuntimeApi<Block> for TestApi {
+			fn get_pallet_version() -> u32 {
+				self.pallet_version
+			}
+			fn get_main_chain_scripts() -> Option<MainChainScripts> {
+				Some(MainChainScripts {
+					token_policy_id: PolicyId::default(),
+					token_asset_name: AssetName::empty(),
+					illiquid_circulation_supply_validator_address: MainchainAddress::default(),
+					reserve_validator_address: MainchainAddress::default(),
+				})
+			}
+			fn get_max_transfers_per_block() -> u32 {
+				32
+			}
+			fn get_last_data_checkpoint() -> Option<BridgeDataCheckpoint> {
+				Some(BridgeDataCheckpoint::Block(McBlockNumber(0)))
+			}
+		}
+	}
+
+	struct NoTransfers;
+
+	#[async_trait::async_trait]
+	impl TokenBridgeDataSource<u32> for NoTransfers {
+		async fn get_transfers(
+			&self,
+			_main_chain_scripts: MainChainScripts,
+			data_checkpoint: BridgeDataCheckpoint,
+			_max_transfers: u32,
+			_current_mc_block: McBlockHash,
+		) -> Result<
+			(Vec<BridgeTransferV1<u32>>, BridgeDataCheckpoint),
+			Box<dyn std::error::Error + Send + Sync>,
+		> {
+			Ok((vec![], data_checkpoint))
+		}
+	}
+
+	async fn create(
+		pallet_version: u32,
+	) -> Result<TokenBridgeInherentDataProvider<u32>, InherentDataCreationError> {
+		TokenBridgeInherentDataProvider::new::<Block, _>(
+			&TestApi { pallet_version },
+			Default::default(),
+			McBlockHash::default(),
+			&NoTransfers,
+		)
+		.await
+	}
+
+	#[tokio::test]
+	async fn creates_v1_provider_for_pallet_version_1() {
+		assert!(matches!(create(1).await, Ok(TokenBridgeInherentDataProvider::ActiveV1 { .. })));
+	}
+
+	/// The runtime API version stays 1 here, so only the pallet version can reject the data.
+	#[tokio::test]
+	async fn rejects_pallet_version_unknown_to_the_node() {
+		assert!(matches!(
+			create(2).await,
+			Err(InherentDataCreationError::UnsupportedPalletVersion(2, 1))
+		));
 	}
 }

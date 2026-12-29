@@ -36,7 +36,7 @@ unset COMPACT_HOME
 
 # Concrete patch versions to fetch for each supported <major>.<minor>.<patch> variant (see
 # SUPPORTED_COMPACTC_VERSIONS in src/compactc-resolver.ts). Override by passing versions as arguments.
-DEFAULT_VERSIONS=("0.29.0" "0.30.0" "0.31.0" "0.33.0-rc.0" "0.34.0" "0.35.0" "0.36.0" "0.37.0")
+DEFAULT_VERSIONS=("0.29.0" "0.30.0" "0.31.0" "0.33.0-rc.0" "0.34.0" "0.35.0" "0.36.0" "0.38.0-rc.1")
 if [ "$#" -gt 0 ]; then
   VERSIONS=("$@")
 else
@@ -53,6 +53,11 @@ for version in "${VERSIONS[@]}"; do
   echo "  Testing against compactc ${version}"
   echo "==================================================================="
   export COMPACTC_VERSION="${version}"
+  # Compilers before 0.38 reject the npm scripts' default --feature-ledger-10.
+  case "${version}" in
+    0.29.*|0.3[0-7].*) export COMPACTC_FLAGS= ;;
+    *) unset COMPACTC_FLAGS ;;
+  esac
 
   # Recompile the test contract(s) with this compactc version so the managed output matches the runtime
   # the variant provides. Removing the existing output forces `build-compact` to recompile.

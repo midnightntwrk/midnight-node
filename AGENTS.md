@@ -97,7 +97,7 @@ CFG_PRESET=dev ./target/release/midnight-node
 Ports: P2P 30333, RPC 9944
 
 **Compiling contracts locally (compactc):** The Compact compiler source is vendored
-as the `compact/` git submodule (pinned to the 0.31.0 release commit). Build it once
+as the `compact/` git submodule (pinned to the 0.38.0-rc.1 release commit). Build it once
 with nix and expose it to toolkit-js:
 ```bash
 git submodule update --init compact

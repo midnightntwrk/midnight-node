@@ -50,7 +50,7 @@ use std::{
 };
 use tokio::sync::OnceCell;
 
-use crate::warp_ledger_sync::read_state_key;
+use crate::util::read_state_key;
 
 /// Collection sizes held at the ledger-state root.
 ///

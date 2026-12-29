@@ -407,6 +407,39 @@ pub mod pallet {
 				.unwrap_or(QueuedCommittee::<T>::get().epoch + One::one())
 		}
 
+		/// Returns the epoch that the next block selects a committee for, if that block is in
+		/// `current_epoch`. Call it on the parent block's state.
+		///
+		/// [Self::get_next_unset_epoch_number] does not know the next block's epoch. If epochs
+		/// were skipped, the session rotation at the start of that block moves the target
+		/// forward (see [Self::rotate_committee_to_next_epoch]). This function applies the same
+		/// rule, so the node can fetch selection inputs for the epoch the inherent uses.
+		///
+		/// For block 1 the target is `current_epoch + 1`: its `on_initialize` stamps the genesis
+		/// committees with `current_epoch`.
+		pub fn selection_target_epoch_at(current_epoch: T::ScEpochNumber) -> T::ScEpochNumber {
+			if frame_system::Pallet::<T>::block_number().is_zero() {
+				return current_epoch + One::one();
+			}
+			match NextCommittee::<T>::get() {
+				// `rotate_committee_to_next_epoch` and `skip_unregistered_next_committee` both
+				// stamp the queued committee with this epoch, and the inherent then selects for
+				// the epoch after it.
+				Some(next) if Self::rotation_due_at(current_epoch) => {
+					Self::caught_up_epoch_at(next.epoch, current_epoch) + One::one()
+				},
+				// No rotation in the next block, and NextCommittee is set, so no selection either.
+				Some(next) => next.epoch + One::one(),
+				None => QueuedCommittee::<T>::get().epoch + One::one(),
+			}
+		}
+
+		/// Whether a block in `current_epoch` rotates the session. See
+		/// [`pallet_session::ShouldEndSession`].
+		pub(crate) fn rotation_due_at(current_epoch: T::ScEpochNumber) -> bool {
+			current_epoch > QueuedCommittee::<T>::get().epoch && NextCommittee::<T>::exists()
+		}
+
 		/// Returns current committee from storage. See [`CurrentCommittee`].
 		pub fn current_committee_storage()
 		-> CommitteeInfo<T::ScEpochNumber, T::CommitteeMember, T::MaxValidators> {
@@ -556,10 +589,15 @@ pub mod pallet {
 					"Late committee rotation: committee stamped for epoch {epoch} is applied in \
 					 epoch {current_epoch}; skipped epochs are caught up in this single rotation"
 				);
-				current_epoch
-			} else {
-				epoch
 			}
+			Self::caught_up_epoch_at(epoch, current_epoch)
+		}
+
+		fn caught_up_epoch_at(
+			epoch: T::ScEpochNumber,
+			current_epoch: T::ScEpochNumber,
+		) -> T::ScEpochNumber {
+			epoch.max(current_epoch)
 		}
 
 		/// Returns main chain scripts.

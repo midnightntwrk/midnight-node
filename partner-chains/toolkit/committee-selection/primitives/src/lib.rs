@@ -128,7 +128,7 @@ impl MainChainScripts {
 }
 
 sp_api::decl_runtime_apis! {
-	#[api_version(2)]
+	#[api_version(3)]
 	/// Runtime API declaration for Session Validator Management
 	pub trait SessionValidatorManagementApi<
 		CommitteeMember: parity_scale_codec::Decode + parity_scale_codec::Encode + crate::CommitteeMember,
@@ -142,6 +142,12 @@ sp_api::decl_runtime_apis! {
 		fn get_main_chain_scripts() -> MainChainScripts;
 		/// Returns next unset [sidechain_domain::ScEpochNumber]
 		fn get_next_unset_epoch_number() -> ScEpochNumber;
+		/// Returns the epoch that a block at `slot`, built on this block, selects a committee for.
+		///
+		/// Unlike [Self::get_next_unset_epoch_number], this accounts for the session rotation that
+		/// runs during that block's initialization, which moves the target forward if epochs
+		/// were skipped. Committee selection inputs must be fetched for this epoch.
+		fn get_selection_target_epoch(slot: sidechain_domain::ScSlotNumber) -> ScEpochNumber;
 
 		#[changed_in(2)]
 		/// Returns current committee

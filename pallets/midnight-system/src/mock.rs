@@ -26,7 +26,11 @@ use sp_runtime::{
 };
 
 // A signature type so extrinsics are `Checkable`, for tests that run blocks through `Executive`.
-type Block = frame_system::mocking::MockBlock<Test, sp_runtime::testing::TestSignature>;
+type Block = frame_system::mocking::MockBlock<
+	Test,
+	sp_runtime::testing::TestSignature,
+	frame_system::AuthorizeCall<Test>,
+>;
 
 // Configure a mock runtime to test the pallet.
 frame_support::construct_runtime!(

@@ -233,6 +233,16 @@ impl<T> Clone for VerifierCIDP<T> {
 	}
 }
 
+impl<T> VerifierCIDP<T> {
+	/// A copy that rejects a block at once when the Cardano data it references is not available,
+	/// instead of waiting for our Cardano observation to catch up.
+	pub fn without_cardano_retries(&self) -> Self {
+		let mut cidp = self.clone();
+		cidp.config.cardano_check_max_retries = 0;
+		cidp
+	}
+}
+
 #[async_trait]
 impl<T> CreateInherentDataProviders<Block, (Slot, McBlockHash)> for VerifierCIDP<T>
 where

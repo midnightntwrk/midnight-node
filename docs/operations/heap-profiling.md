@@ -34,13 +34,11 @@ How to read them when memory grows:
 ### Build
 
 ```bash
-CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
-  cargo build --release -p midnight-node --features jemalloc-profiling
+cargo build --release -p midnight-node --features jemalloc-profiling
 ```
 
-The feature builds jemalloc with `--enable-prof`. Without debug line tables the profile shows
-bare addresses. They don't slow the node down, but they make the binary much larger (about
-1.2 GB).
+The feature builds jemalloc with `--enable-prof`. The release profile keeps debug line tables,
+so the profile shows symbols and lines rather than bare addresses.
 
 Profiling is compiled in but off. A binary built with the feature and run without
 `MALLOC_CONF` behaves like a normal build, apart from a little sampling bookkeeping.

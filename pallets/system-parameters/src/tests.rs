@@ -148,7 +148,7 @@ fn update_d_parameter_rejects_total_above_max_committee_size() {
 			Error::<Test>::DParameterTooLarge
 		);
 		assert_noop!(
-			SystemParameters::update_d_parameter(RuntimeOrigin::root(), 5_000, 5_001),
+			SystemParameters::update_d_parameter(RuntimeOrigin::root(), 250, 251),
 			Error::<Test>::DParameterTooLarge
 		);
 	});
@@ -157,7 +157,7 @@ fn update_d_parameter_rejects_total_above_max_committee_size() {
 #[test]
 fn update_d_parameter_accepts_total_equal_to_max_committee_size() {
 	new_test_ext().execute_with(|| {
-		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 5_000, 5_000));
+		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 250, 250));
 		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 1, 0));
 		assert_ok!(SystemParameters::update_d_parameter(RuntimeOrigin::root(), 0, 1));
 	});

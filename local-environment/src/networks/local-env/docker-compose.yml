@@ -215,125 +215,38 @@ services:
           cpus: ${CPU_POSTGRES:-}
           memory: ${MEM_POSTGRES:-}
 
-  chain-indexer:
+  # Indexes from the archive node: the indexer sources blocks over the archive
+  # JSON-RPC methods, which pruned validators don't serve.
+  midnight-indexer:
     profiles: ["withindexer", "withfaucet"]
-    container_name: chain-indexer
+    container_name: midnight-indexer
     platform: ${ARCHITECTURE}
     depends_on:
-      postgres-indexer:
-        condition: "service_healthy"
-      nats:
+      midnight-node-6:
         condition: "service_started"
-    image: ${INDEXER_CHAIN_IMAGE}
+    image: ${INDEXER_IMAGE}
     restart: "no"
-    environment:
-      RUST_LOG: "chain_indexer=debug,indexer_common=debug,fastrace_opentelemetry=off,info"
-      APP__INFRA__NODE__URL: "ws://midnight-node-1:9933"
-      APP__INFRA__STORAGE__HOST: "postgres-indexer"
-      APP__INFRA__STORAGE__PASSWORD: "${APP__INFRA__STORAGE__PASSWORD}"
-      APP__INFRA__PUB_SUB__URL: "nats:4222"
-      APP__INFRA__PUB_SUB__PASSWORD: "${APP__INFRA__PUB_SUB__PASSWORD}"
-      APP__INFRA__LEDGER_STATE_STORAGE__PASSWORD: "${APP__INFRA__PUB_SUB__PASSWORD}"
-      APP__INFRA__LEDGER_STATE_STORAGE__URL: "nats:4222"
-      APP__APPLICATION__NETWORK_ID: "local"
-    healthcheck:
-      test: ["CMD-SHELL", "cat /var/run/chain-indexer/running"]
-      start_interval: "5s"
-      start_period: "10s"
-      interval: "5s"
-      timeout: "2s"
-      retries: 2
-
-  wallet-indexer:
-    profiles: ["withindexer", "withfaucet"]
-    container_name: wallet-indexer
-    platform: ${ARCHITECTURE}
-    depends_on:
-      postgres-indexer:
-        condition: "service_healthy"
-      nats:
-        condition: "service_started"
-    image: ${INDEXER_WALLET_IMAGE}
-    restart: "no"
-    environment:
-      RUST_LOG: "wallet_indexer=debug,indexer_common=debug,fastrace_opentelemetry=off,info"
-      APP__INFRA__SECRET: "${APP__INFRA__SECRET}"
-      APP__INFRA__STORAGE__HOST: "postgres-indexer"
-      APP__INFRA__STORAGE__PASSWORD: "${APP__INFRA__STORAGE__PASSWORD}"
-      APP__INFRA__PUB_SUB__URL: "nats:4222"
-      APP__INFRA__PUB_SUB__PASSWORD: "${APP__INFRA__PUB_SUB__PASSWORD}"
-      APP__APPLICATION__NETWORK_ID: "local"
-    healthcheck:
-      test: ["CMD-SHELL", "cat /var/run/wallet-indexer/running"]
-      start_interval: "5s"
-      start_period: "10s"
-      interval: "5s"
-      timeout: "2s"
-      retries: 2
-
-  indexer-api:
-    profiles: ["withindexer", "withfaucet"]
-    container_name: indexer-api
-    platform: ${ARCHITECTURE}
-    depends_on:
-      postgres-indexer:
-        condition: "service_healthy"
-      nats:
-        condition: "service_started"
-    image: ${INDEXER_API_IMAGE}
-    restart: "no"
+    # The indexer's 60 s shutdown grace plus a margin.
+    stop_grace_period: "65s"
     ports:
       - "8088:8088"
+    volumes:
+      - midnight-indexer-data:/data
     environment:
-      RUST_LOG: "indexer_api=debug,indexer_common=debug,fastrace_opentelemetry=off,info"
+      RUST_LOG: "midnight_indexer=debug,chain_indexer=debug,indexer_api=debug,wallet_indexer=debug,spo_indexer=debug,indexer_common=debug,fastrace_opentelemetry=off,info"
       APP__INFRA__SECRET: "${APP__INFRA__SECRET}"
-      APP__INFRA__STORAGE__HOST: "postgres-indexer"
-      APP__INFRA__STORAGE__PASSWORD: "${APP__INFRA__STORAGE__PASSWORD}"
-      APP__INFRA__PUB_SUB__URL: "nats:4222"
-      APP__INFRA__PUB_SUB__PASSWORD: "${APP__INFRA__PUB_SUB__PASSWORD}"
-      APP__INFRA__LEDGER_STATE_STORAGE__PASSWORD: "${APP__INFRA__PUB_SUB__PASSWORD}"
-      APP__INFRA__LEDGER_STATE_STORAGE__URL: "nats:4222"
+      APP__INFRA__NODE__URL: "ws://midnight-node-6:9945"
+      APP__INFRA__SPO_NODE__URL: "ws://midnight-node-6:9945"
+      # Required non-empty; local-env doesn't query Blockfrost.
+      APP__INFRA__SPO_NODE__BLOCKFROST_ID: "local-env-unused"
       APP__APPLICATION__NETWORK_ID: "local"
-
     healthcheck:
-      test: ["CMD-SHELL", "cat /var/run/indexer-api/running"]
-      start_interval: "5s"
-      start_period: "10s"
+      test: ["CMD-SHELL", "cat /var/run/midnight-indexer/running"]
+      start_interval: "2s"
+      start_period: "30s"
       interval: "5s"
       timeout: "2s"
       retries: 2
-
-  postgres-indexer:
-    profiles: ["withindexer", "withfaucet"]
-    container_name: postgres-indexer
-    platform: ${ARCHITECTURE}
-    image: "postgres:17.1-alpine@sha256:0d9624535618a135c5453258fd629f4963390338b11aaffb92292c12df3a6c17"
-    restart: "always"
-    volumes:
-      - postgres-indexer-data:/var/lib/postgresql/data
-    environment:
-      POSTGRES_USER: "indexer"
-      POSTGRES_DB: "indexer"
-      POSTGRES_PASSWORD: "${APP__INFRA__STORAGE__PASSWORD}"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U indexer"]
-      interval: "5s"
-      timeout: "2s"
-      retries: 2
-    security_opt:
-      - no-new-privileges:true
-
-  nats:
-    profiles: ["withindexer", "withfaucet"]
-    container_name: nats
-    image: "nats:2.11.8@sha256:e7ecc3cf81f4ccada9d24f8466d157ff472c20a12a5f8dddaeb26d71e7b42ee1"
-    restart: "always"
-    command:
-      ["--user", "indexer", "--pass", "${APP__INFRA__PUB_SUB__PASSWORD}", "-js"]
-    ports:
-      - "4222:4222"
-    volumes:
-      - nats-data:/tmp/nats
     security_opt:
       - no-new-privileges:true
 
@@ -380,7 +293,7 @@ services:
     depends_on:
       init-mnight-faucet:
         condition: service_completed_successfully
-      indexer-api:
+      midnight-indexer:
         condition: service_healthy
       proof-server:
         condition: service_started
@@ -391,7 +304,7 @@ services:
       - "9696:9696"
     environment:
       NODE_URL: "ws://midnight-node-1:9933"
-      INDEXER_URL: "http://indexer-api:8088/api/v4/graphql"
+      INDEXER_URL: "http://midnight-indexer:8088/api/v4/graphql"
       PROVING_SERVER_URL: "http://proof-server:6300"
       NETWORK_ID: "local"
       WALLET_SEED: "0000000000000000000000000000000000000000000000000000000000000001"
@@ -764,8 +677,7 @@ volumes:
   midnight-node-4-data: {}
   midnight-node-5-data: {}
   midnight-node-6-data: {}
-  nats-data: {}
-  postgres-indexer-data: {}
+  midnight-indexer-data: {}
   faucet-postgres-data: {}
   ogmios-data: {}
   kupo-data: {}
