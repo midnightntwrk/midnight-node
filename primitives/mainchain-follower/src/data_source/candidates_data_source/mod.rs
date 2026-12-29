@@ -153,6 +153,36 @@ impl CandidateRegistrationsDataSource for CandidatesDataSourceImpl {
 
 });
 
+/// Cuts `rows`, read with a limit of `limit + 1`, to a page of at most `limit` rows that ends
+/// at a whole position, and says whether rows were left beyond it.
+///
+/// Dijkstra sub-transactions share their parent's `block_index`, so several transactions can
+/// sit at one `(block_no, tx_index_in_block)`, and a page cut at `limit` can end among them.
+/// The cursor advances past the position of the page's last row, so it would skip the rest:
+/// when the first row beyond the page shares that position, the page gives up the rows of it,
+/// which are read again, whole, from there. Before Dijkstra no two rows share a position and
+/// the page is the first `limit` rows. A page all of one position is left empty, and the cursor
+/// stays: a block holds far fewer transactions than a page.
+pub(crate) fn whole_positions<R>(
+	rows: &mut Vec<R>,
+	limit: u32,
+	position: impl Fn(&R) -> CardanoTxPosition,
+) -> bool {
+	let limit = limit as usize;
+	let Some(beyond) = rows.get(limit).map(&position) else { return false };
+	rows.truncate(limit);
+	while rows.last().is_some_and(|row| position(row) == beyond) {
+		rows.pop();
+	}
+	if rows.is_empty() && limit > 0 {
+		log::error!(
+			"More than {limit} transactions at Cardano position {beyond}: they do not fit one \
+			 page, and reading stays there"
+		);
+	}
+	true
+}
+
 /// The policy id of the Registration Token deposited at `validator_address`.
 ///
 /// By design the candidates validator and the Registration Token minting
@@ -191,11 +221,12 @@ pub(crate) fn registration_policy_id(
 /// understands it ships. Block production is untouched, because nothing about
 /// this batch is required for it.
 fn assemble_observation(
-	rows: Vec<db_model::RegistrationDepositRow>,
+	mut rows: Vec<db_model::RegistrationDepositRow>,
 	start_position: CardanoTxPosition,
 	tip_block_no: u32,
 	limit: u32,
 ) -> RegistrationsObservation {
+	let more = whole_positions(&mut rows, limit, db_model::RegistrationDepositRow::position);
 	let row_count = rows.len();
 	let last_row_position = rows.last().map(|row| row.position());
 	let mut registrations = Vec::with_capacity(row_count);
@@ -226,16 +257,15 @@ fn assemble_observation(
 		}
 	}
 
-	// A short batch means the query reached the tip with room to spare, so
-	// everything up to and including the tip block has been seen. A full one
-	// says nothing about what comes after the last row, so the cursor advances
-	// only past that transaction — which is a whole event, because the query
-	// returns one row per transaction.
+	// A batch with nothing beyond it reached the tip, so everything up to and
+	// including the tip block has been seen. Otherwise nothing is known about
+	// what comes after the last row, so the cursor advances only past that
+	// row's position, whose transactions are all in the batch (`whole_positions`).
 	let next_position = if let Some(position) = stalled_at {
 		position
 	} else if limit == 0 {
 		start_position
-	} else if row_count as u32 >= limit {
+	} else if more {
 		last_row_position.map_or(start_position, CardanoTxPosition::next)
 	} else {
 		CardanoTxPosition::new(tip_block_no.saturating_add(1), 0)
@@ -366,7 +396,8 @@ impl CandidatesDataSourceImpl {
 			&registration_policy_id.0,
 			start_position,
 			BlockNumber(end_block_no),
-			limit,
+			// One past the page, for `whole_positions`.
+			limit.saturating_add(1),
 		)
 		.await?)
 	}

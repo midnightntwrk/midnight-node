@@ -274,13 +274,45 @@ mod assembling {
 
 	#[test]
 	fn a_full_batch_moves_the_cursor_only_past_its_last_row() {
+		// The query reads one row past the limit: row 3 says the batch is full.
 		let observation = assemble_lock_observation(
-			vec![row(1, StakingAction::Lock), row(2, StakingAction::Lock)],
+			vec![
+				row(1, StakingAction::Lock),
+				row(2, StakingAction::Lock),
+				row(3, StakingAction::Lock),
+			],
 			Default::default(),
 			5,
 			2,
 		);
+		assert_eq!(observation.events.len(), 2);
 		assert_eq!(observation.next_position, CardanoTxPosition::new(2, 1));
+	}
+
+	/// Dijkstra sub-transactions share their parent's position. A batch that would end among
+	/// them leaves all of them to the next one, which starts at their position.
+	#[test]
+	fn a_full_batch_does_not_end_among_transactions_sharing_a_position() {
+		let sub_tx = |n: u8| LockTxRow { tx_hash: [n; 32], ..row(2, StakingAction::Lock) };
+		let observation = assemble_lock_observation(
+			vec![row(1, StakingAction::Lock), sub_tx(0x20), sub_tx(0x21)],
+			Default::default(),
+			5,
+			2,
+		);
+		assert_eq!(observation.events.len(), 1);
+		assert_eq!(observation.next_position, CardanoTxPosition::new(1, 1));
+
+		// From there, both are in one batch.
+		let observation = assemble_lock_observation(
+			vec![sub_tx(0x20), sub_tx(0x21)],
+			CardanoTxPosition::new(1, 1),
+			5,
+			2,
+		);
+		assert_eq!(observation.events.len(), 2);
+		assert!(observation.events.iter().all(|e| e.position == CardanoTxPosition::new(2, 0)));
+		assert_eq!(observation.next_position, CardanoTxPosition::new(6, 0));
 	}
 }
 

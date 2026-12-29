@@ -230,16 +230,17 @@ impl RegistrationDepositRow {
 	}
 }
 
-/// Returns registration deposits in `(block_no, tx_index_in_block)` order,
-/// starting at `start` and ending at the last transaction of `end_block`, at
-/// most `limit` of them.
+/// Returns registration deposits in `(block_no, tx_index_in_block, tx hash)`
+/// order, starting at `start` and ending at the last transaction of
+/// `end_block`, at most `limit` of them. Dijkstra sub-transactions share their
+/// parent's `block_index`, so the hash makes the order total, as the bridge's is.
 ///
 /// Only outputs carrying a token of `registration_policy_id` are returned. The
 /// validator address is permissionless, so the token is what separates a node
 /// of the registration set from anything anyone chose to leave there.
 ///
-/// `DISTINCT ON` holds one transaction to one row, which the cursor's
-/// granularity assumes: a transaction at the set may leave several nodes there
+/// `DISTINCT ON` holds one transaction to one row: a transaction at the set may
+/// leave several nodes there
 /// (the anchors of a `Create` or `Deactivate`, the nodes of `Init`). Ordering by
 /// `tx_out.index` picks its first output there, which the validator fixes as
 /// the node the transaction is about (MIP rule 10).
@@ -254,7 +255,7 @@ pub(crate) async fn get_registration_deposits(
 	end_block: BlockNumber,
 	limit: u32,
 ) -> Result<Vec<RegistrationDepositRow>, SqlxError> {
-	let sql = "SELECT DISTINCT ON (block.block_no, tx.block_index)
+	let sql = "SELECT DISTINCT ON (block.block_no, tx.block_index, tx.hash)
 			block.block_no     AS block_no,
 			block.epoch_no     AS epoch_no,
 			tx.block_index     AS tx_index_in_block,
@@ -273,7 +274,7 @@ pub(crate) async fn get_registration_deposits(
 			AND tx.valid_contract
 			AND block.block_no >= $3 AND block.block_no <= $5
 			AND (block.block_no > $3 OR tx.block_index >= $4)
-		ORDER BY block.block_no, tx.block_index, tx_out.index
+		ORDER BY block.block_no, tx.block_index, tx.hash, tx_out.index
 		LIMIT $6";
 	Ok(sqlx::query_as::<_, RegistrationDepositRow>(sql)
 		.bind(&address.0)

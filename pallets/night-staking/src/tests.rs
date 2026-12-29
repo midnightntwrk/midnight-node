@@ -285,6 +285,27 @@ mod inherent {
 		});
 	}
 
+	/// Dijkstra sub-transactions share their parent's position, so events may repeat one; the
+	/// cursor still has to pass it, and positions still only ascend.
+	#[test]
+	fn events_may_share_a_position_that_the_cursor_then_passes() {
+		new_test_ext().execute_with(|| {
+			let sub_tx = |tx: u8| ObservedLockEvent {
+				created: Some((lock_ref(tx), terms(1))),
+				..lock(2, 10)
+			};
+			let shared = || vec![lock(1, 10), sub_tx(0x20), sub_tx(0x21)];
+			assert!(NightStaking::create_inherent(&data(&observation(shared()))).is_some());
+
+			let mut stays = observation(shared());
+			stays.next_position = CardanoTxPosition::new(2, 0);
+			assert!(NightStaking::create_inherent(&data(&stays)).is_none());
+
+			let descending = vec![sub_tx(0x20), lock(1, 10)];
+			assert!(NightStaking::create_inherent(&data(&observation(descending))).is_none());
+		});
+	}
+
 	#[test]
 	fn an_oversized_batch_is_not_proposed() {
 		new_test_ext().execute_with(|| {

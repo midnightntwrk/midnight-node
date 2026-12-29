@@ -1285,6 +1285,13 @@ fn a_batch_must_start_at_the_cursor_and_ascend_from_there() {
 		assert!(!is_proposable(&observation(vec![at(21, 0), at(20, 0)])));
 		// The same transaction twice.
 		assert!(!is_proposable(&observation(vec![at(20, 0), at(20, 0)])));
+		// Dijkstra sub-transactions share a position: fine in hash order, not out of it.
+		let sub_tx = |n: u8| ObservedRegistration {
+			utxo: UtxoId::new([n; 32], 0),
+			..observed(unverified_datum(0), CardanoTxPosition::new(20, 0))
+		};
+		assert!(is_proposable(&observation(vec![sub_tx(1), sub_tx(2), at(21, 0)])));
+		assert!(!is_proposable(&observation(vec![sub_tx(2), sub_tx(1)])));
 		// Ascending, but one deposit sits before the cursor.
 		assert!(!is_proposable(&observation(vec![at(19, 0), at(21, 0)])));
 	});

@@ -163,6 +163,53 @@ async fn starts_at_the_cursor() {
 	assert_eq!(observed.registrations, vec![pool_b_inactivates(), pool_c_activates()]);
 }
 
+/// Db-sync stores a Dijkstra sub-transaction as its own `tx` row with its
+/// parent's `block_index`: a second deposit at pool C's position, hashing
+/// below it, with pool F's node. Real db-sync has no unique index on
+/// `(block_id, block_index)`; the fixture schema does.
+async fn add_sub_tx_at_pool_c_position(pool: &PgPool) {
+	sqlx::raw_sql(
+		"
+ALTER TABLE tx DROP CONSTRAINT unique_tx_block_index;
+INSERT INTO tx ( id , hash , block_id , block_index , out_sum , fee , deposit , size , valid_contract , script_size )
+	VALUES ( 1010 , decode('dcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc','hex') , 4 , 2 , 0 , 0 , 0 , 0 , TRUE , 0 );
+INSERT INTO tx_out ( id , tx_id , index , address , address_raw , address_has_script , payment_cred , stake_address_id , value , data_hash )
+	VALUES ( 2020 , 1010 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef','hex') );
+INSERT INTO ma_tx_out ( id , quantity , tx_out_id , ident ) VALUES ( 3020 , 1 , 2020 , 1 );
+",
+	)
+	.execute(pool)
+	.await
+	.unwrap();
+}
+
+#[tokio::test]
+async fn reads_every_deposit_at_a_position_shared_by_sub_transactions() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	add_sub_tx_at_pool_c_position(&pool).await;
+	let sub_tx = ObservedRegistration {
+		position: position(103, 2),
+		mc_epoch: McEpochNumber(20),
+		utxo: utxo(0xdc, 0),
+		event: RegistrationEvent::Registered(RegistrationNode::Readable(datum(
+			0x0f,
+			0x3f,
+			vec![key(*b"gran", 0x74)],
+		))),
+	};
+
+	// Both, in hash order: one transaction is one deposit, whatever its position.
+	let observed = registrations(pool.clone(), position(103, 0), 103, NO_LIMIT).await;
+	assert_eq!(observed.registrations, vec![sub_tx.clone(), pool_c_activates()]);
+
+	// A batch that would end between them leaves both to the next one.
+	let observed = registrations(pool.clone(), position(101, 4), 103, 1).await;
+	assert_eq!(observed.registrations, vec![]);
+	assert_eq!(observed.next_position, position(101, 4));
+	let observed = registrations(pool, position(101, 4), 103, 2).await;
+	assert_eq!(observed.registrations, vec![sub_tx, pool_c_activates()]);
+}
+
 #[tokio::test]
 async fn skips_what_the_cursor_has_passed() {
 	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
@@ -546,11 +593,39 @@ mod interpretation {
 	#[test]
 	fn a_full_batch_ending_in_init_advances_past_it() {
 		// The limit counts transactions, and the cursor follows the last one
-		// read, even when it produced no event.
-		let observed = assemble(vec![row(0, encode::active(&pool(1))), row(1, encode::tail())], 2);
+		// read, even when it produced no event. The query reads one row past the
+		// limit: the third says the batch is full.
+		let observed = assemble(
+			vec![
+				row(0, encode::active(&pool(1))),
+				row(1, encode::tail()),
+				row(2, encode::active(&pool(2))),
+			],
+			2,
+		);
 
 		assert_eq!(observed.registrations.len(), 1);
 		assert_eq!(observed.next_position, position(100, 2));
+	}
+
+	/// Dijkstra sub-transactions share their parent's position. A batch that
+	/// would end among them leaves all of them to the next one.
+	#[test]
+	fn a_full_batch_does_not_end_among_transactions_sharing_a_position() {
+		let sub_tx = |n: u8, byte| RegistrationDepositRow {
+			utxo_tx_hash: [n; 32],
+			..row(1, encode::active(&pool(byte)))
+		};
+		let observed =
+			assemble(vec![row(0, encode::active(&pool(1))), sub_tx(0x20, 2), sub_tx(0x21, 3)], 2);
+		assert_eq!(observed.registrations.len(), 1);
+		assert_eq!(observed.next_position, position(100, 1));
+
+		let observed =
+			assemble_observation(vec![sub_tx(0x20, 2), sub_tx(0x21, 3)], position(100, 1), 100, 2);
+		assert_eq!(observed.registrations.len(), 2);
+		assert!(observed.registrations.iter().all(|r| r.position == position(100, 1)));
+		assert_eq!(observed.next_position, position(101, 0));
 	}
 
 	#[test]

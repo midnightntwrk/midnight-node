@@ -109,8 +109,8 @@ impl DepositBuffer {
 	/// Answers `request` from the buffer, or `None` if the buffer cannot.
 	///
 	/// It can when the buffer reaches past the caller's tip, or holds a full
-	/// batch before its edge so the limit truncates the answer first. Otherwise
-	/// deposits beyond the edge might change the answer.
+	/// batch and one row more before its edge, so the limit truncates the answer
+	/// first. Otherwise deposits beyond the edge might change the answer.
 	fn serve(&self, request: &DepositRequest<'_>) -> Option<RegistrationsObservation> {
 		if !self.answers_for(request) || request.start_position < self.from {
 			return None;
@@ -121,11 +121,12 @@ impl DepositBuffer {
 			.rows
 			.iter()
 			.filter(|row| (request.start_position..known_through).contains(&row.position()))
-			.take(request.limit as usize)
+			// One past the page, for `whole_positions`.
+			.take(request.limit as usize + 1)
 			.cloned()
 			.collect();
 
-		if self.below >= request.end() || rows.len() == request.limit as usize {
+		if self.below >= request.end() || rows.len() > request.limit as usize {
 			Some(assemble_observation(
 				rows,
 				request.start_position,
@@ -209,7 +210,7 @@ impl CandidateRegistrationsDataSource for CandidateDataSourceCached {
 		up_to_block: &McBlockHash,
 		limit: u32,
 	) -> Result<RegistrationsObservation, Box<dyn std::error::Error + Send + Sync>> {
-		if limit as usize > MAX_BUFFERED_DEPOSITS {
+		if limit as usize >= MAX_BUFFERED_DEPOSITS {
 			// The buffer could not answer a batch this size even when full, so
 			// there is nothing to gain by filling it.
 			return self
@@ -355,7 +356,7 @@ impl CandidateDataSourceCached {
 			self.inner.latest_stable_block_no(self.security_parameter).await?.unwrap_or(0);
 		let end_block_no = stable_block_no.max(request.tip_block_no);
 
-		let rows = self
+		let mut rows = self
 			.inner
 			.registration_deposits(
 				request.validator_address,
@@ -365,10 +366,15 @@ impl CandidateDataSourceCached {
 				MAX_BUFFERED_DEPOSITS as u32,
 			)
 			.await?;
+		let filled = super::whole_positions(
+			&mut rows,
+			MAX_BUFFERED_DEPOSITS as u32,
+			db_model::RegistrationDepositRow::position,
+		);
 
-		let below = if rows.len() == MAX_BUFFERED_DEPOSITS {
+		let below = if filled {
 			// Filled up before the end of the range: nothing is known about
-			// what comes after the last row.
+			// what comes after the last whole position.
 			rows.last().map_or(request.start_position, |row| row.position().next())
 		} else {
 			CardanoTxPosition::new(end_block_no.saturating_add(1), 0)

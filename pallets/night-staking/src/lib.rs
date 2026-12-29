@@ -420,8 +420,11 @@ pub mod pallet {
 				return None;
 			};
 
+			// Positions only ascend, and repeat for Dijkstra sub-transactions, which share their
+			// parent's `block_index`.
 			let cursor = NextCardanoPosition::<T>::get();
 			let mut expected_from = cursor;
+			let mut last_position = None;
 			for event in events.iter() {
 				if event.position < expected_from {
 					log::error!(
@@ -442,14 +445,17 @@ pub mod pallet {
 					);
 					return None;
 				}
-				expected_from = event.position.next();
+				expected_from = event.position;
+				last_position = Some(event.position);
 			}
 
-			if next_position < expected_from {
+			// Past its own last event, or, for an empty batch, not behind the cursor.
+			let cleared = last_position.map_or(cursor, CardanoTxPosition::next);
+			if next_position < cleared {
 				log::error!(
 					target: "night-staking",
 					"Observation moves the cursor to {next_position} without clearing its own \
-					 last event ({expected_from} or later). Refusing the observation.",
+					 last event ({cleared} or later). Refusing the observation.",
 				);
 				return None;
 			}

@@ -599,10 +599,25 @@ pub mod pallet {
 				return None;
 			};
 
-			// Keep ordering, prevent double observations.
+			// Keep ordering, prevent double observations. Positions repeat for Dijkstra
+			// sub-transactions, which share their parent's `block_index`; the node reads those
+			// by transaction hash, so one transaction cannot come twice.
 			let cursor = NextCardanoPosition::<T>::get();
 			let mut expected_from = cursor;
+			let mut last_position = None;
+			let mut last_tx = None;
 			for registration in registrations.iter() {
+				let repeats = last_position == Some(registration.position)
+					&& last_tx.is_some_and(|tx: [u8; 32]| registration.utxo.tx_hash.0 <= tx);
+				if repeats {
+					log::error!(
+						target: "candidate-registrations",
+						"Observation carries deposits at {} out of transaction hash order, or one \
+						 transaction twice. Refusing the observation.",
+						registration.position,
+					);
+					return None;
+				}
 				if registration.position < expected_from {
 					log::error!(
 						target: "candidate-registrations",
@@ -613,14 +628,17 @@ pub mod pallet {
 					);
 					return None;
 				}
-				expected_from = registration.position.next();
+				expected_from = registration.position;
+				last_position = Some(registration.position);
+				last_tx = Some(registration.utxo.tx_hash.0);
 			}
 
-			if next_position < expected_from {
+			// Past its own last deposit, or, for an empty batch, not behind the cursor.
+			if next_position < last_position.map_or(cursor, CardanoTxPosition::next) {
 				log::error!(
 					target: "candidate-registrations",
 					"Observation moves the cursor to {next_position} without clearing its own \
-					 last deposit ({expected_from} or later). Refusing the observation.",
+					 last deposit. Refusing the observation.",
 				);
 				return None;
 			}

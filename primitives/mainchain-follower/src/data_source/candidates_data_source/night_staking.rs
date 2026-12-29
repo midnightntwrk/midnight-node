@@ -46,8 +46,15 @@ impl NightStakingDataSource for CandidatesDataSourceImpl {
 			Vec::new()
 		} else {
 			let _sq_timer = start_sub_query_timer(&self.metrics_opt, "night_staking_get_lock_txs");
-			get_lock_transactions(&self.pool, &script, start_position, BlockNumber(tip_block_no), limit)
-				.await?
+			// One past the page, for `whole_positions`.
+			get_lock_transactions(
+				&self.pool,
+				&script,
+				start_position,
+				BlockNumber(tip_block_no),
+				limit.saturating_add(1),
+			)
+			.await?
 		};
 		let mut observation = assemble_lock_observation(rows, start_position, tip_block_no, limit);
 		observation.read_through_epoch = self.read_through_epoch(observation.next_position).await?;
@@ -83,8 +90,9 @@ impl LockTxRow {
 	}
 }
 
-/// Lock transactions in `(block_no, tx_index_in_block)` order from `start` through the
-/// last transaction of `end_block`, at most `limit`.
+/// Lock transactions in `(block_no, tx_index_in_block, tx hash)` order from `start` through
+/// the last transaction of `end_block`, at most `limit`. Dijkstra sub-transactions share
+/// their parent's `block_index`, so the hash makes the order total.
 ///
 /// A lock transaction is one with a withdrawal from `Script(script)` (rule 12). The rules
 /// allow it at most one input and one output at the script (rule 7), so the lateral joins
@@ -143,7 +151,7 @@ pub(crate) async fn get_lock_transactions(
 			AND tx.valid_contract
 			AND block.block_no >= $2 AND block.block_no <= $4
 			AND (block.block_no > $2 OR tx.block_index >= $3)
-		ORDER BY block.block_no, tx.block_index
+		ORDER BY block.block_no, tx.block_index, tx.hash
 		LIMIT $5";
 	sqlx::query_as::<_, LockTxRow>(sql)
 		.bind(&script.0[..])
@@ -163,11 +171,12 @@ pub(crate) async fn get_lock_transactions(
 /// that understands it ships. A created lock whose datum fails rule 13's checks is not
 /// such a row: it is read as a lock that never counts.
 pub(crate) fn assemble_lock_observation(
-	rows: Vec<LockTxRow>,
+	mut rows: Vec<LockTxRow>,
 	start_position: CardanoTxPosition,
 	tip_block_no: u32,
 	limit: u32,
 ) -> LockObservation {
+	let more = super::whole_positions(&mut rows, limit, LockTxRow::position);
 	let row_count = rows.len();
 	let last_row_position = rows.last().map(LockTxRow::position);
 	let mut events = Vec::with_capacity(row_count);
@@ -194,7 +203,7 @@ pub(crate) fn assemble_lock_observation(
 		position
 	} else if limit == 0 {
 		start_position
-	} else if row_count as u32 >= limit {
+	} else if more {
 		last_row_position.map_or(start_position, CardanoTxPosition::next)
 	} else {
 		CardanoTxPosition::new(tip_block_no.saturating_add(1), 0)
