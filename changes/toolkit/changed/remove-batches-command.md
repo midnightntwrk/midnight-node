@@ -14,4 +14,4 @@ from the same source can pick the same coin, and only one of them will be accept
 
 Also fixes the inline `--transfers` option, which panicked on every use.
 
-PR: https://github.com/midnightntwrk/midnight-node/pull/TBD
+PR: https://github.com/midnightntwrk/midnight-node/pull/2668
