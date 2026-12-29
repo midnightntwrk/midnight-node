@@ -293,8 +293,7 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 					paid_tx
 				},
 			};
-			// An empty DustActions fails ledger validation, so the fee intent is only merged, and
-			// charged for, when there is something to spend.
+			// An empty DustActions fails ledger validation, so no fee intent ships without spends.
 			let balance_tx = match &split {
 				Some((main_tx, _)) if spends.is_empty() => main_tx.clone(),
 				Some((main_tx, _)) => main_tx.merge(&self.mock_prove_tx(&candidate)?)?,
