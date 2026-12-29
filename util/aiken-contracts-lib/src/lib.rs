@@ -11,32 +11,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Library for deploying Aiken governance contracts to Cardano.
-//!
-//! This crate provides shared functionality for deploying governance contracts
-//! (council_forever, tech_auth_forever, federated_ops_forever) to the Cardano network.
+//! Datum and redeemer builders for the Aiken governance contracts
+//! (council_forever, tech_auth_forever, federated_ops_forever).
 
 use ogmios_client::query_ledger_state::PlutusCostModels;
-use ogmios_client::types::OgmiosUtxo;
-use thiserror::Error;
-use whisky::csl::NetworkInfo;
-use whisky::{
-	apply_double_cbor_encoding, get_script_hash, script_to_address, Asset, Budget, LanguageVersion,
-	Network, OfflineTxEvaluator, TxBuilder, WData, WRedeemer,
-};
-
-/// Errors that can occur during contract deployment.
-#[derive(Error, Debug)]
-pub enum DeployError {
-	#[error("Failed to encode CBOR: {0}")]
-	CborEncoding(String),
-	#[error("Failed to get script hash: {0}")]
-	ScriptHash(String),
-	#[error("Transaction build error: {0}")]
-	TxBuild(String),
-	#[error("Transaction signing error: {0}")]
-	TxSign(String),
-}
 
 /// A member of a governance contract (council, tech_auth).
 /// Maps a Cardano key hash to an SR25519 sidechain key.
@@ -58,31 +36,6 @@ pub struct FederatedOpsCandidate {
 	pub aura_key: String,
 	/// The ED25519 GRANDPA public key (32 bytes, 64 hex chars)
 	pub grandpa_key: String,
-}
-
-/// Result of preparing a contract for deployment.
-pub struct PreparedContract {
-	/// The double-encoded CBOR of the contract
-	pub encoded_cbor: String,
-	/// The policy ID (script hash)
-	pub policy_id: String,
-	/// The script address
-	pub script_address: String,
-}
-
-/// Prepares an Aiken V3 contract for deployment.
-///
-/// Applies double CBOR encoding (required for V3 scripts) and calculates the policy ID and script address.
-pub fn prepare_contract(raw_cbor: &str, network_id: u8) -> Result<PreparedContract, DeployError> {
-	let encoded_cbor = apply_double_cbor_encoding(raw_cbor)
-		.map_err(|e| DeployError::CborEncoding(format!("{:?}", e)))?;
-
-	let policy_id = get_script_hash(&encoded_cbor, LanguageVersion::V3)
-		.map_err(|e| DeployError::ScriptHash(format!("{:?}", e)))?;
-
-	let script_address = script_to_address(network_id, &policy_id, None);
-
-	Ok(PreparedContract { encoded_cbor, policy_id, script_address })
 }
 
 /// Builds the VersionedMultisig datum for council/tech_auth contracts.
@@ -181,48 +134,6 @@ pub fn build_federated_ops_redeemer(_candidates: &[FederatedOpsCandidate]) -> se
 	serde_json::json!({"list": []})
 }
 
-/// Builds an asset vector from a UTxO for use with TxBuilder.
-pub fn build_asset_vector(utxo: &OgmiosUtxo) -> Vec<Asset> {
-	let mut assets: Vec<Asset> = utxo
-		.value
-		.native_tokens
-		.iter()
-		.flat_map(|(policy_id, tokens)| {
-			let policy_hex = hex::encode(policy_id);
-			tokens
-				.iter()
-				.map(move |token| Asset::new_from_str(&policy_hex, &token.amount.to_string()))
-		})
-		.collect();
-
-	assets.insert(0, Asset::new_from_str("lovelace", &utxo.value.lovelace.to_string()));
-	assets
-}
-
-/// Parameters for deploying a governance contract.
-pub struct DeployParams<'a> {
-	/// The prepared contract (double-encoded CBOR, policy ID, script address)
-	pub contract: &'a PreparedContract,
-	/// The one-shot UTxO to consume (ensures single minting)
-	pub one_shot_utxo: &'a OgmiosUtxo,
-	/// The funding UTxO (for fees)
-	pub funding_utxo: &'a OgmiosUtxo,
-	/// The collateral UTxO (for script execution)
-	pub collateral_utxo: &'a OgmiosUtxo,
-	/// The funded address (bech32) that owns all inputs
-	pub funded_address: &'a str,
-	/// The payment key hash of the funded address (hex)
-	pub payment_keyhash: &'a str,
-	/// The signing key CBOR (hex)
-	pub signing_key_cbor: &'a str,
-	/// The datum JSON value
-	pub datum: serde_json::Value,
-	/// The redeemer JSON value
-	pub redeemer: serde_json::Value,
-	/// The cost models from protocol parameters (for script integrity hash)
-	pub cost_models: Vec<Vec<i64>>,
-}
-
 /// Converts Ogmios PlutusCostModels to the whisky format (Vec<Vec<i64>>).
 ///
 /// The output is a vector of three cost model vectors: [V1, V2, V3].
@@ -232,83 +143,6 @@ pub fn convert_cost_models(cost_models: &PlutusCostModels) -> Vec<Vec<i64>> {
 		cost_models.plutus_v2.iter().map(|&v| v as i64).collect(),
 		cost_models.plutus_v3.iter().map(|&v| v as i64).collect(),
 	]
-}
-
-/// Builds and signs a governance contract deployment transaction.
-///
-/// Returns the signed transaction hex.
-pub fn build_deploy_transaction(params: DeployParams<'_>) -> Result<String, DeployError> {
-	// Use 5 ADA to ensure minimum UTXO requirement is met with large datums
-	let send_assets = vec![
-		Asset::new_from_str("lovelace", "5000000"),
-		Asset::new_from_str(&params.contract.policy_id, "1"),
-	];
-
-	let funding_hash = hex::encode(params.funding_utxo.transaction.id);
-	let collateral_hash = hex::encode(params.collateral_utxo.transaction.id);
-	let one_shot_hash = hex::encode(params.one_shot_utxo.transaction.id);
-
-	// Use Network::Custom with cost models from protocol parameters
-	// This ensures the script integrity hash matches what the ledger computes
-	let network = Network::Custom(params.cost_models);
-
-	let mut tx_builder = TxBuilder::new_core();
-	tx_builder
-		.network(network)
-		.set_evaluator(Box::new(OfflineTxEvaluator::new()))
-		// Funding input
-		.tx_in(
-			&funding_hash,
-			params.funding_utxo.index.into(),
-			&build_asset_vector(params.funding_utxo),
-			params.funded_address,
-		)
-		// One-shot input (consumed by minting policy)
-		.tx_in(
-			&one_shot_hash,
-			params.one_shot_utxo.index.into(),
-			&build_asset_vector(params.one_shot_utxo),
-			params.funded_address,
-		)
-		// Collateral
-		.tx_in_collateral(
-			&collateral_hash,
-			params.collateral_utxo.index.into(),
-			&build_asset_vector(params.collateral_utxo),
-			params.funded_address,
-		)
-		// Output to script address with NFT and datum
-		.tx_out(&params.contract.script_address, &send_assets)
-		.tx_out_inline_datum_value(&WData::JSON(params.datum.to_string()))
-		// Mint the NFT
-		.mint_plutus_script_v3()
-		.mint(1, &params.contract.policy_id, "")
-		.minting_script(&params.contract.encoded_cbor)
-		.mint_redeemer_value(&WRedeemer {
-			data: WData::JSON(params.redeemer.to_string()),
-			ex_units: Budget { mem: 14000000, steps: 10000000000 },
-		})
-		.change_address(params.funded_address)
-		.required_signer_hash(params.payment_keyhash)
-		.signing_key(params.signing_key_cbor)
-		.complete_sync(None)
-		.map_err(|e| DeployError::TxBuild(format!("{:?}", e)))?;
-
-	tx_builder
-		.complete_signing()
-		.map_err(|e| DeployError::TxSign(format!("{:?}", e)))?;
-
-	Ok(tx_builder.tx_hex())
-}
-
-/// Returns the network ID for testnet (preview/preprod).
-pub fn testnet_network_id() -> u8 {
-	NetworkInfo::testnet_preview().network_id()
-}
-
-/// Returns the network ID for mainnet.
-pub fn mainnet_network_id() -> u8 {
-	NetworkInfo::mainnet().network_id()
 }
 
 #[cfg(test)]

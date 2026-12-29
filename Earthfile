@@ -1446,15 +1446,13 @@ build:
     RUN mkdir -p /artifacts-$NATIVEARCH/midnight-node-runtime/ \
         && cp /target/release/midnight-node /artifacts-$NATIVEARCH \
         && cp /target/release/midnight-node-toolkit /artifacts-$NATIVEARCH \
-        && cp /target/release/aiken-deployer /artifacts-$NATIVEARCH \
         && cp /target/release/wbuild/midnight-node-runtime/*.wasm /artifacts-$NATIVEARCH/midnight-node-runtime/
 
     # Private clones strip so a patched release cannot be bindiffed to locate an embargoed fix.
     # Post-build rather than profile.release.strip, so wasm-builder cannot inherit it.
     IF [ "$STRIP_BINARIES" = "true" ]
         RUN strip --strip-all /artifacts-$NATIVEARCH/midnight-node \
-            /artifacts-$NATIVEARCH/midnight-node-toolkit \
-            /artifacts-$NATIVEARCH/aiken-deployer
+            /artifacts-$NATIVEARCH/midnight-node-toolkit
     END
 
     SAVE ARTIFACT /artifacts-$NATIVEARCH AS LOCAL artifacts
@@ -1633,7 +1631,6 @@ node-image:
     RUN mkdir -p node
 
     COPY --chown=appuser:appuser +build/artifacts-$NATIVEARCH/midnight-node /
-    COPY --chown=appuser:appuser +build/artifacts-$NATIVEARCH/aiken-deployer /
     COPY +build/artifacts-$NATIVEARCH/midnight-node-runtime/*.wasm /artifacts-$NATIVEARCH/
 
     # Extract version from Cargo.toml to preserve semver pre-release suffix (e.g., 0.19.0-rc.1)
@@ -2230,7 +2227,6 @@ extract-node-artifacts:
     FROM ${NODE_IMAGE}
     USER root
     SAVE ARTIFACT /midnight-node AS LOCAL artifacts-$NATIVEARCH/midnight-node
-    SAVE ARTIFACT /aiken-deployer AS LOCAL artifacts-$NATIVEARCH/aiken-deployer
     SAVE ARTIFACT /artifacts-$NATIVEARCH/* AS LOCAL artifacts-$NATIVEARCH/
     SAVE ARTIFACT ./res/* AS LOCAL artifacts-$NATIVEARCH/res/
 

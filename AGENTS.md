@@ -150,6 +150,9 @@ The symbols still resolve at link time from the real wasi/libc pulled in by the 
 
 ## Gating Node Behaviour on the Runtime
 
+**Consensus-affecting changes ship via a runtime upgrade (governance action), never as a binary-only
+upgrade.**
+
 **Don't gate node behaviour on a hard-coded `spec_version`** (e.g. `if spec_version >= SOME_SPEC_VERSION`).
 That bakes in a guess about which release a change ships in, and a node that doesn't know about a
 newer behaviour silently runs the old one instead of failing.
