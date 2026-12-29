@@ -41,20 +41,20 @@ use crate::ledger_8::{
 	DustLocalState, DustNullifier, DustOutput, DustSecretKey, DustWallet, Event, HashOutput,
 	InitialNonce, IntentHash, IntoWalletAddress, LedgerParameters, LedgerState,
 	MerkleTreeCollapsedUpdate, Offer, PedersenDowngradeable, ProofKind, ProofMarker,
-	PureGeneratorPedersen, QualifiedDustOutput, Resolver, SerdeTransaction, Serializable,
-	ShieldedWallet, Signature, SignatureKind, Sp, Storable, Tagged, Timestamp, Transaction,
-	UnshieldedTokenType, UnshieldedWallet, Utxo, Wallet, WalletSeed, WalletState, ZswapChainState,
-	deserialize, deserialize_untagged, make_block_context, serialize_untagged,
+	PureGeneratorPedersen, QualifiedDustOutput, Resolver, Serializable, ShieldedWallet, Signature,
+	SignatureKind, Sp, Storable, Tagged, Timestamp, Transaction, UnshieldedTokenType,
+	UnshieldedWallet, Utxo, Wallet, WalletSeed, WalletState, ZswapChainState, deserialize,
+	deserialize_untagged, make_block_context, serialize_untagged,
 };
 use crate::{DustFrontierRaw, DustLocalStateRaw, UnshieldedUtxoRaw, ZswapWalletStateRaw};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 /// A synced unshielded UTXO.
-pub struct SyncedUtxo {
-	pub utxo: Utxo,
-	pub ctime: Timestamp,
-	pub backs_dust_generation: bool,
+struct SyncedUtxo {
+	utxo: Utxo,
+	ctime: Timestamp,
+	backs_dust_generation: bool,
 }
 
 /// An indexer-backed [`BuilderContext`].
@@ -135,45 +135,12 @@ impl<D: DB + Clone> IndexerContext<D> {
 	}
 
 	/// Serve `wallet` and its unshielded `utxos` for `seed`, as synced state.
-	pub fn insert_wallet(&self, seed: WalletSeed, wallet: Wallet<D>, utxos: Vec<SyncedUtxo>) {
+	fn insert_wallet(&self, seed: WalletSeed, wallet: Wallet<D>, utxos: Vec<SyncedUtxo>) {
 		let mut wallets = self.wallets.lock().expect("IndexerContext wallets lock poisoned");
 		let mut unshielded =
 			self.unshielded.lock().expect("IndexerContext unshielded lock poisoned");
 		wallets.insert(seed.clone(), wallet);
 		unshielded.insert(seed, utxos);
-	}
-
-	/// Advance every wallet's zswap tree to a common index, at least the tip's.
-	///
-	/// A drain stops a tree at its wallet's last relevant tx; left there, pending outputs get
-	/// indices the chain won't assign and are unspendable. Trees stay level after the first call.
-	async fn fast_forward_shielded(&self) -> Result<(), BoxError> {
-		let tip_end = self.tip().await.zswap_end_index;
-		let starts: Vec<u64> = {
-			let wallets = self.wallets.lock().expect("IndexerContext wallets lock poisoned");
-			wallets.values().map(|w| w.shielded.state.first_free).collect()
-		};
-		let target = starts.iter().copied().fold(tip_end, u64::max);
-		let mut updates = HashMap::new();
-		for start in starts.into_iter().filter(|start| *start < target) {
-			if let std::collections::hash_map::Entry::Vacant(entry) = updates.entry(start) {
-				let bytes = self.client.zswap_collapsed_update(start, target - 1).await?;
-				let update: MerkleTreeCollapsedUpdate = deserialize(&bytes[..])?;
-				entry.insert(update);
-			}
-		}
-
-		let mut wallets = self.wallets.lock().expect("IndexerContext wallets lock poisoned");
-		for wallet in wallets.values_mut() {
-			if let Some(update) = updates.get(&wallet.shielded.state.first_free) {
-				wallet.shielded.state = wallet
-					.shielded
-					.state
-					.apply_collapsed_update(update)
-					.map_err(|e| format!("apply zswap collapsed update: {e:?}"))?;
-			}
-		}
-		Ok(())
 	}
 
 	/// Get or panic on a missing wallet within an existing lock (mirrors `LedgerContext`).
@@ -1314,84 +1281,6 @@ impl<D: DB + Clone> BuilderContext<D> for IndexerContext<D> {
 		// allow a pre-submit check.
 		Ok(())
 	}
-
-	/// Applies shielded offers and unshielded spends/outputs as if the tx fully succeeds.
-	/// Dust is skipped: building already marked the fee payer's dust spends, and replaying the
-	/// change and new generation needs chain dust state.
-	async fn apply_pending_tx<S, P>(
-		&self,
-		tx: &SerdeTransaction<S, P, D>,
-		block_context: &BlockContext,
-	) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>>
-	where
-		S: SignatureKind<D>,
-		P: ProofKind<D> + std::fmt::Debug,
-		Transaction<S, P, PureGeneratorPedersen, D>: Tagged,
-	{
-		let SerdeTransaction::Midnight(tx) = tx else {
-			return Ok(());
-		};
-		let offers = relevant_offers(tx, TransactionResultKind::Success);
-		if !offers.is_empty() {
-			self.fast_forward_shielded().await?;
-			let mut wallets = self.wallets.lock().expect("IndexerContext wallets lock poisoned");
-			for wallet in wallets.values_mut() {
-				wallet.shielded.apply_offers(&offers);
-			}
-		}
-		let Transaction::Standard(stx) = tx else {
-			return Ok(());
-		};
-		let owners: HashMap<_, _> = self
-			.wallets
-			.lock()
-			.expect("IndexerContext wallets lock poisoned")
-			.iter()
-			.map(|(seed, w)| (w.unshielded.user_address, seed.clone()))
-			.collect();
-
-		let mut unshielded =
-			self.unshielded.lock().expect("IndexerContext unshielded lock poisoned");
-		for entry in stx.intents.iter() {
-			let (segment, intent) = (*entry.0, &entry.1);
-			let spent: Vec<Utxo> = intent
-				.guaranteed_inputs()
-				.into_iter()
-				.chain(intent.fallible_inputs())
-				.map(Utxo::from)
-				.collect();
-			for utxos in unshielded.values_mut() {
-				utxos.retain(|u| !spent.contains(&u.utxo));
-			}
-
-			// Guaranteed outputs hash under segment 0, whatever the intent's segment.
-			let erased = intent.erase_proofs().erase_signatures();
-			let offers = [(0, intent.guaranteed_outputs()), (segment, intent.fallible_outputs())];
-			for (hash_segment, outputs) in offers {
-				let intent_hash = erased.intent_hash(hash_segment);
-				for (output_no, output) in outputs.into_iter().enumerate() {
-					let Some(utxos) = owners.get(&output.owner).and_then(|s| unshielded.get_mut(s))
-					else {
-						continue;
-					};
-					let utxo = Utxo {
-						value: output.value,
-						owner: output.owner,
-						type_: output.type_,
-						intent_hash,
-						output_no: output_no as u32,
-					};
-					// The indexer sets the flag once it sees the output; until then answer as for an unsynced UTXO.
-					utxos.push(SyncedUtxo {
-						utxo,
-						ctime: block_context.tblock,
-						backs_dust_generation: false,
-					});
-				}
-			}
-		}
-		Ok(())
-	}
 }
 
 #[cfg(test)]
@@ -1406,7 +1295,6 @@ mod tests {
 			timestamp: 1_700_000_006,
 			parent_hash: [0x11; 32],
 			last_block_time: 1_700_000_000,
-			zswap_end_index: 0,
 			ledger_parameters,
 		}
 	}

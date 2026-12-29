@@ -132,14 +132,6 @@ pub struct ContractZswapState;
 #[derive(GraphQLQuery)]
 #[graphql(
 	schema_path = "graphql/schema/indexer-4.4.graphql",
-	query_path = "graphql/indexer.graphql",
-	response_derives = "Debug, Clone"
-)]
-pub struct ZswapCollapsedUpdate;
-
-#[derive(GraphQLQuery)]
-#[graphql(
-	schema_path = "graphql/schema/indexer-4.4.graphql",
 	query_path = "graphql/dust_fast_sync.graphql",
 	response_derives = "Debug, Clone"
 )]
@@ -206,8 +198,6 @@ pub struct BlockInfo {
 	pub parent_hash: [u8; 32],
 	/// Parent block timestamp in unix seconds; the block's own at genesis, as in the replay path.
 	pub last_block_time: u64,
-	/// Exclusive end index into the global zswap merkle tree at this block.
-	pub zswap_end_index: u64,
 	/// Tagged-serialized `LedgerParameters` blob.
 	pub ledger_parameters: Vec<u8>,
 }
@@ -578,14 +568,6 @@ impl IndexerClient {
 		let variables = contract_zswap_state::Variables { address: hex::encode(address) };
 		let data = self.run_query::<ContractZswapState>(variables).await?;
 		decode_contract_zswap_state(data)
-	}
-
-	/// `zswapMerkleTreeCollapsedUpdate` — the tagged zswap tree update over `start..=end`.
-	pub async fn zswap_collapsed_update(&self, start: u64, end: u64) -> IndexerResult<Vec<u8>> {
-		let variables =
-			zswap_collapsed_update::Variables { start_index: start as i64, end_index: end as i64 };
-		let data = self.run_query::<ZswapCollapsedUpdate>(variables).await?;
-		decode_hex(&data.zswap_merkle_tree_collapsed_update.update)
 	}
 
 	/// `block(offset: {height})` — that block's hash, or `None` if the indexer has not indexed it.
@@ -1015,7 +997,6 @@ fn map_latest_block(block: latest_block::LatestBlockBlock) -> IndexerResult<Bloc
 		timestamp,
 		parent_hash,
 		last_block_time,
-		zswap_end_index: block.zswap_end_index as u64,
 		ledger_parameters: decode_hex(&block.ledger_parameters)?,
 	})
 }
@@ -1391,7 +1372,6 @@ mod tests {
 				"height": 42,
 				"protocolVersion": 1_000_000,
 				"timestamp": 1700000000,
-				"zswapEndIndex": 7,
 				"ledgerParameters": "00",
 			}
 		});
@@ -1408,7 +1388,6 @@ mod tests {
 				"height": 2,
 				"protocolVersion": 3_000_000,
 				"timestamp": 1_700_000_006_500u64,
-				"zswapEndIndex": 7,
 				"ledgerParameters": "0x00",
 				"parent": { "hash": "11".repeat(32), "timestamp": 1_700_000_000_000u64 },
 			}
@@ -1427,7 +1406,6 @@ mod tests {
 				"height": 0,
 				"protocolVersion": 3_000_000,
 				"timestamp": 1_700_000_000_000u64,
-				"zswapEndIndex": 0,
 				"ledgerParameters": "00",
 				"parent": null,
 			}

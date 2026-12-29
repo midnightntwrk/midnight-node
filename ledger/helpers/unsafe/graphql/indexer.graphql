@@ -7,7 +7,6 @@ query LatestBlock {
     height
     protocolVersion
     timestamp
-    zswapEndIndex
     ledgerParameters
     parent {
       hash
@@ -104,12 +103,5 @@ query ContractActionState($address: HexEncoded!) {
   contractAction(address: $address) {
     __typename
     state
-  }
-}
-
-# `endIndex` is inclusive.
-query ZswapCollapsedUpdate($startIndex: Int!, $endIndex: Int!) {
-  zswapMerkleTreeCollapsedUpdate(startIndex: $startIndex, endIndex: $endIndex) {
-    update
   }
 }
