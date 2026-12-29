@@ -99,26 +99,9 @@ dependencies = [
 name = "aiken-contracts-lib"
 version = "0.1.0"
 dependencies = [
- "hex",
  "ogmios-client",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
- "whisky",
-]
-
-[[package]]
-name = "aiken-deployer"
-version = "0.1.0"
-dependencies = [
- "aiken-contracts-lib",
- "clap",
- "hex",
- "ogmios-client",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "whisky",
 ]
 
 [[package]]

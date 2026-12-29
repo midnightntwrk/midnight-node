@@ -15,16 +15,13 @@
 name = "aiken-contracts-lib"
 version = "0.1.0"
 edition = "2021"
-description = "Library for deploying Aiken governance contracts to Cardano"
+description = "Datum and redeemer builders for the Aiken governance contracts"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-hex.workspace = true
-thiserror.workspace = true
-whisky.workspace = true
 ogmios-client = { path = "../../partner-chains/toolkit/utils/ogmios-client" }
 
 [lints]

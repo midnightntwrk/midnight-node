@@ -28,7 +28,6 @@ members = [
     "runtime",
     "util/toolkit",
     "util/documented",
-    "util/aiken-deployer",
     "util/aiken-contracts-lib",
     "tests/e2e",
     "tests/e2e/macros",
