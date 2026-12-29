@@ -154,6 +154,7 @@ fn an_update_keeps_the_terms_of_its_create_and_a_new_node_takes_its_own() {
 #[test]
 fn a_malformed_node_keeps_readable_terms() {
 	let node = RegistrationNode::Malformed {
+		reason: RegistrationInvalidReason::MalformedDatum,
 		pool_id: Default::default(),
 		crch_hash: CrchHash([0; 32]),
 		terms: Some(terms(7)),

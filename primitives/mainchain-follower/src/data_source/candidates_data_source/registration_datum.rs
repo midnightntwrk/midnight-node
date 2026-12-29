@@ -31,16 +31,17 @@
 //! What the validator guarantees is decoded strictly, and a mismatch is an
 //! error: it means this node and the contract disagree, and registration
 //! processing stops until that is fixed. That covers the node's constructor,
-//! `active`, and on an active node a 28-byte `pool_id`, a 32-byte
-//! `reward_address` and a non-negative `fixed_cost`.
+//! `active`, the fields' Plutus types, and on an active node a 28-byte
+//! `pool_id`.
 //!
 //! What the validator does *not* check — `keys`, `signatures`, `crch` and
 //! `crch_signature`, which it bounds only by the size of the whole datum
-//! (MIP rule 9, `NODE_DATUM_MAX`) — is the registrant's to get right. A node
-//! with such fields Midnight cannot read is decoded as
-//! [`ActiveNode::registration`] `= None`, which registers the pool as invalid.
-//! Stopping on it instead would let any one registrant stall registration
-//! processing for everyone.
+//! (MIP rule 9, `NODE_DATUM_MAX`), the length of `reward_address` and the
+//! value of `fixed_cost` — is the registrant's to get right. A node with such
+//! fields Midnight cannot read is decoded as an [`ActiveNode::registration`]
+//! error, the reason the pool's registration is invalid. Stopping on it
+//! instead would let any one registrant stall registration processing for
+//! everyone.
 //!
 //! The list links and `owner` are Cardano's bookkeeping and are not read.
 //! `attributes` is carried as its CBOR without being read ([`attributes_bytes`]).
@@ -50,7 +51,7 @@ use midnight_primitives_candidate_registrations::{
 	AttributesBytes, CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey,
 	CandidateKeys, CrossChainPublicKeyBytes, CrossChainSignatureBytes, KeyTypeIdBytes,
 	MAX_KEY_LENGTH, MAX_KEY_PROOF_LENGTH, MAX_KEYS_PER_REGISTRATION, NODE_DATUM_MAX, PoolTerms,
-	REWARD_ADDRESS_LEN, RegistrationDatum, RewardAddressBytes,
+	REWARD_ADDRESS_LEN, RegistrationDatum, RegistrationInvalidReason, RewardAddressBytes,
 };
 use sidechain_domain::MainchainKeyHash;
 
@@ -82,11 +83,11 @@ pub struct ActiveNode {
 	pub pool_id: MainchainKeyHash,
 	/// The node's `crch`, as it appears on chain.
 	pub crch: Vec<u8>,
-	/// What the runtime admits, or `None` when the registrant's fields are not
-	/// in a shape Midnight reads.
-	pub registration: Option<RegistrationDatum>,
+	/// What the runtime admits, or why the registrant's fields are not in a
+	/// shape Midnight reads.
+	pub registration: Result<RegistrationDatum, RegistrationInvalidReason>,
 	/// The node's reward address and fixed cost, which read even when its keys do not;
-	/// `None` for a fixed cost above `u128`.
+	/// `None` when they do not read either.
 	pub terms: Option<PoolTerms>,
 }
 
@@ -133,18 +134,9 @@ pub enum RegistrationDecodeError {
 		/// How long it was.
 		found: usize,
 	},
-	/// An active node's `reward_address` is not 32 bytes.
-	#[error("registration reward_address is {found} bytes, expected {REWARD_ADDRESS_LEN}")]
-	WrongRewardAddressLength {
-		/// How long it was.
-		found: usize,
-	},
 	/// An active node's `fixed_cost` is not an integer.
 	#[error("registration fixed_cost is not an integer")]
 	FixedCostNotAnInteger,
-	/// An active node's `fixed_cost` is negative.
-	#[error("registration fixed_cost {0} is negative")]
-	NegativeFixedCost(String),
 	/// The datum's bytes are not the CBOR of a constructor with an `attributes`
 	/// field to cut out.
 	#[error("registration attributes cannot be cut out of the datum's CBOR: {0}")]
@@ -220,43 +212,43 @@ fn decode_registration(fields: &[PlutusData]) -> Result<Node, RegistrationDecode
 			.map_err(|_| RegistrationDecodeError::WrongPoolIdLength { found })?,
 	);
 
+	// The validator checks neither (they are Midnight's to read), so a value
+	// Midnight cannot take is the registrant's error. The cap above `u128` is the
+	// runtime's (`MAX_FIXED_COST`); one too large for `u128` is above it anyway.
 	let reward_address = bytes(&fields[9], "reward_address")?;
-	let found = reward_address.len();
-	let reward_address = RewardAddressBytes(
-		reward_address
-			.try_into()
-			.map_err(|_| RegistrationDecodeError::WrongRewardAddressLength { found })?,
-	);
-
-	// The validator refuses a negative fixed cost, so one here is the
-	// contract's to explain. It does not cap it: rule 9's 2^128 − 1 is the
-	// MIP's, so one above it is the registrant's to get wrong.
 	let fixed_cost = fields[10]
 		.as_integer()
 		.ok_or(RegistrationDecodeError::FixedCostNotAnInteger)?
 		.to_str();
-	if fixed_cost.starts_with('-') {
-		return Err(RegistrationDecodeError::NegativeFixedCost(fixed_cost));
-	}
-	let fixed_cost = fixed_cost.parse::<u128>().ok();
-	let terms = fixed_cost.map(|fixed_cost| PoolTerms { reward_address, fixed_cost });
+	let terms = if fixed_cost.starts_with('-') {
+		Err(RegistrationInvalidReason::FixedCostNegative)
+	} else {
+		match (fixed_cost.parse::<u128>(), <[u8; REWARD_ADDRESS_LEN]>::try_from(reward_address)) {
+			(Err(_), _) => Err(RegistrationInvalidReason::FixedCostTooHigh),
+			(_, Err(_)) => Err(RegistrationInvalidReason::InvalidRewardAddress),
+			(Ok(fixed_cost), Ok(reward_address)) => {
+				Ok(PoolTerms { reward_address: RewardAddressBytes(reward_address), fixed_cost })
+			},
+		}
+	};
 
-	let registration =
-		registrant_fields(&crch, &bytes(&fields[6], "crch_signature")?, &fields[7], &fields[8])
-			.and_then(|(cross_chain_pub_key, cross_chain_signature, keys)| {
-				Some(RegistrationDatum {
-					pool_id,
-					cross_chain_pub_key,
-					cross_chain_signature,
-					keys,
-					reward_address,
-					fixed_cost: fixed_cost?,
-					// Cut out of the datum's bytes by the caller: `attributes_bytes`.
-					attributes: AttributesBytes::default(),
-				})
-			});
+	let crch_signature = bytes(&fields[6], "crch_signature")?;
+	let registration = terms.and_then(|terms| {
+		registrant_fields(&crch, &crch_signature, &fields[7], &fields[8])
+			.map(|(cross_chain_pub_key, cross_chain_signature, keys)| RegistrationDatum {
+				pool_id,
+				cross_chain_pub_key,
+				cross_chain_signature,
+				keys,
+				reward_address: terms.reward_address,
+				fixed_cost: terms.fixed_cost,
+				// Cut out of the datum's bytes by the caller: `attributes_bytes`.
+				attributes: AttributesBytes::default(),
+			})
+			.ok_or(RegistrationInvalidReason::MalformedDatum)
+	});
 
-	Ok(Node::Active(Box::new(ActiveNode { pool_id, crch, registration, terms })))
+	Ok(Node::Active(Box::new(ActiveNode { pool_id, crch, registration, terms: terms.ok() })))
 }
 
 /// The fields the validator leaves to the registrant, or `None` when they are
@@ -491,7 +483,7 @@ mod tests {
 
 	fn decoded_registration(data: &PlutusData) -> Option<RegistrationDatum> {
 		match decode_node(data).unwrap() {
-			Node::Active(node) => node.registration,
+			Node::Active(node) => node.registration.ok(),
 			other => panic!("not an active node: {other:?}"),
 		}
 	}
@@ -505,7 +497,7 @@ mod tests {
 				pool_id: datum.pool_id,
 				crch: datum.cross_chain_pub_key.0.to_vec(),
 				terms: Some(datum.terms()),
-				registration: Some(datum),
+				registration: Ok(datum),
 			})))
 		);
 	}
@@ -603,28 +595,55 @@ mod tests {
 		assert_eq!(decoded_registration(&active(&datum)), Some(datum));
 	}
 
-	#[test]
-	fn a_fixed_cost_above_u128_is_malformed() {
-		// MIP rule 9 caps fixed_cost at 2^128 − 1, but the validator does not
-		// check that cap, so a larger one is the registrant's to get wrong.
-		let above = format!("{}0", u128::MAX); // ten times the cap
-		assert_eq!(decoded_registration(&with_field(10, integer(&above))), None);
+	/// Why an active node with `field` at `index` registers its pool as invalid, and
+	/// its terms.
+	fn invalid(index: usize, field: PlutusData) -> (RegistrationInvalidReason, Option<PoolTerms>) {
+		match decode_node(&with_field(index, field)).unwrap() {
+			Node::Active(node) => (node.registration.unwrap_err(), node.terms),
+			other => panic!("not an active node: {other:?}"),
+		}
 	}
 
 	#[test]
-	fn what_the_contract_guarantees_of_the_pool_terms_is_an_error() {
-		// The validator checks the reward address's length and a non-negative
-		// fixed cost (MIP rule 9).
-		for (length, found) in [(31, 31), (33, 33)] {
+	fn a_negative_fixed_cost_is_an_invalid_registration() {
+		// The validator leaves fixed_cost to Midnight: the registrant's to get wrong.
+		assert_eq!(
+			invalid(10, integer("-1")),
+			(RegistrationInvalidReason::FixedCostNegative, None)
+		);
+	}
+
+	#[test]
+	fn a_fixed_cost_above_u128_is_an_invalid_registration() {
+		let above = format!("{}0", u128::MAX);
+		assert_eq!(
+			invalid(10, integer(&above)),
+			(RegistrationInvalidReason::FixedCostTooHigh, None)
+		);
+	}
+
+	#[test]
+	fn a_reward_address_of_another_length_is_an_invalid_registration() {
+		for length in [0, 31, 33] {
 			assert_eq!(
-				decode_node(&with_field(9, byte_string(&vec![0; length]))),
-				Err(RegistrationDecodeError::WrongRewardAddressLength { found })
+				invalid(9, byte_string(&vec![0; length])),
+				(RegistrationInvalidReason::InvalidRewardAddress, None),
+				"{length} bytes"
 			);
 		}
-		assert_eq!(
-			decode_node(&with_field(10, integer("-1"))),
-			Err(RegistrationDecodeError::NegativeFixedCost("-1".into()))
-		);
+	}
+
+	#[test]
+	fn terms_that_read_are_kept_when_the_keys_do_not() {
+		// A malformed key list: the terms still read, as a snapshot takes them.
+		let (reason, terms) = invalid(7, integer("1"));
+		assert_eq!(reason, RegistrationInvalidReason::MalformedDatum);
+		assert!(terms.is_some());
+	}
+
+	#[test]
+	fn a_fixed_cost_that_is_not_an_integer_is_an_error() {
+		// The validator types fixed_cost as an Int.
 		assert_eq!(
 			decode_node(&with_field(10, byte_string(b"1"))),
 			Err(RegistrationDecodeError::FixedCostNotAnInteger)

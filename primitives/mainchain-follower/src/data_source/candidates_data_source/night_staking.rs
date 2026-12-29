@@ -221,18 +221,34 @@ fn lock_event(row: &LockTxRow) -> Result<ObservedLockEvent, String> {
 	let redeemer = row.redeemer.as_deref().ok_or("the withdrawal has no redeemer")?;
 	let action = decode_action(&plutus(redeemer)?)?;
 
-	let spent = match (&row.spent_tx_hash, row.spent_index, &row.spent_datum) {
-		(Some(tx_hash), Some(index), Some(datum)) => {
-			// The contract decoded this datum to spend the lock, so it must decode here.
-			let lock = decode_lock(&plutus(datum)?)?;
-			Some(LockRef {
-				pool_id: MainchainKeyHash(lock.pool_id),
-				utxo: UtxoId::new(*tx_hash, index.0),
-			})
+	// The runtime finds a spent lock by its pool and UTxO, so only the pool id is read: a
+	// lock stored once is found however strictly its datum would be decoded today. A spent
+	// lock whose pool id does not read was never counted (`created` treats its datum the
+	// same way), so it is no spend the runtime has anything to apply to.
+	let spent = match (&row.spent_tx_hash, row.spent_index) {
+		(Some(tx_hash), Some(index)) => {
+			let utxo = UtxoId::new(*tx_hash, index.0);
+			match row.spent_datum.as_deref().and_then(spent_pool_id) {
+				Some(pool_id) => Some(LockRef { pool_id: MainchainKeyHash(pool_id), utxo }),
+				None => {
+					log::warn!(
+						"NIGHT lock 0x{}#{} spent at {} has no readable pool id: it was never \
+						 counted",
+						hex_of(tx_hash),
+						index.0,
+						row.position()
+					);
+					None
+				},
+			}
 		},
-		(None, None, None) => None,
-		_ => return Err("the spent lock has no readable datum".into()),
+		_ => None,
 	};
+	// Every action but a Lock spends a lock at the script (rule 7): one missing from the
+	// row is db-sync disagreeing with the contract, not a datum to skip.
+	if action != StakingAction::Lock && row.spent_tx_hash.is_none() {
+		return Err(format!("a {action:?} that spends no lock"));
+	}
 
 	// An Unbond's output is unbonding and an Unlock leaves none: neither creates a lock.
 	let created = match action {
@@ -302,6 +318,13 @@ fn valid_lock(lock: DecodedLock, position: CardanoTxPosition) -> Result<DecodedL
 		return Err(format!("the lock created at {position} is already unbonding"));
 	}
 	Ok(lock)
+}
+
+/// The `pool_id` of a spent lock's `DelegationLock` datum, its second field, if it reads as
+/// 28 bytes; nothing else of the datum is read.
+fn spent_pool_id(datum: &[u8]) -> Option<[u8; 28]> {
+	let (_, fields) = constructor(&plutus(datum).ok()?, "DelegationLock").ok()?;
+	fixed(fields.get(1)?, "pool_id").ok()
 }
 
 /// `StakingAction`: a constructor with no fields, in declaration order.

@@ -320,15 +320,16 @@ fn registration_node(
 	datum_bytes: Option<&[u8]>,
 ) -> Result<RegistrationNode, String> {
 	Ok(match node.registration {
-		Some(mut datum) => {
+		Ok(mut datum) => {
 			let datum_bytes = datum_bytes.ok_or("output 0's datum has no bytes")?;
 			datum.attributes = attributes_bytes(datum_bytes).map_err(|e| e.to_string())?;
 			RegistrationNode::Readable(datum)
 		},
-		None => RegistrationNode::Malformed {
+		Err(reason) => RegistrationNode::Malformed {
 			pool_id: node.pool_id,
 			crch_hash: CrchHash::of(&node.crch),
 			terms: node.terms,
+			reason,
 		},
 	})
 }

@@ -235,7 +235,8 @@ impl RegistrationDepositRow {
 /// `end_block`, at most `limit` of them. Dijkstra sub-transactions share their
 /// parent's `block_index`, so the hash makes the order total, as the bridge's is.
 ///
-/// Only outputs carrying a token of `registration_policy_id` are returned. The
+/// Only outputs carrying a token of `registration_policy_id` with the empty
+/// asset name are returned: every node holds one (MIP rule 9, Nodes). The
 /// validator address is permissionless, so the token is what separates a node
 /// of the registration set from anything anyone chose to leave there.
 ///
@@ -271,6 +272,7 @@ pub(crate) async fn get_registration_deposits(
 		LEFT JOIN datum                ON datum.hash = tx_out.data_hash
 		WHERE tx_out.address = $1
 			AND multi_asset.policy = $2
+			AND multi_asset.name = ''::bytea
 			AND tx.valid_contract
 			AND block.block_no >= $3 AND block.block_no <= $5
 			AND (block.block_no > $3 OR tx.block_index >= $4)

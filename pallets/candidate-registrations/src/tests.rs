@@ -1566,6 +1566,7 @@ fn a_malformed_registration_supersedes_and_is_recorded_invalid() {
 		// Midnight cannot read is the operator's newest registration — and an
 		// invalid one, not a reason to stop observing.
 		let malformed = RegistrationEvent::Registered(RegistrationNode::Malformed {
+			reason: RegistrationInvalidReason::MalformedDatum,
 			pool_id: operator.pool_id(),
 			crch_hash: operator.crch_hash(),
 			terms: None,
@@ -1583,10 +1584,53 @@ fn a_malformed_registration_supersedes_and_is_recorded_invalid() {
 }
 
 #[test]
+fn a_fixed_cost_above_the_cap_is_an_invalid_registration() {
+	new_test_ext().execute_with(|| {
+		let at_cap = Operator::from_seed(222);
+		let mut datum = at_cap.register();
+		datum.fixed_cost = midnight_primitives_candidate_registrations::MAX_FIXED_COST;
+		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(10, 0))]));
+		assert_eq!(state_of(at_cap.pool_id()), RegistrationState::Active);
+
+		let above = Operator::from_seed(223);
+		let mut datum = above.register();
+		datum.fixed_cost = midnight_primitives_candidate_registrations::MAX_FIXED_COST + 1;
+		assert_ok!(apply(vec![observed(datum, CardanoTxPosition::new(11, 0))]));
+		assert_eq!(
+			state_of(above.pool_id()),
+			RegistrationState::Invalid(RegistrationInvalidReason::FixedCostTooHigh)
+		);
+	});
+}
+
+#[test]
+fn a_malformed_registration_keeps_the_reason_the_node_gave() {
+	new_test_ext().execute_with(|| {
+		for (seed, reason) in [
+			(224, RegistrationInvalidReason::FixedCostNegative),
+			(225, RegistrationInvalidReason::FixedCostTooHigh),
+			(226, RegistrationInvalidReason::InvalidRewardAddress),
+		] {
+			let operator = Operator::from_seed(seed);
+			let malformed = RegistrationEvent::Registered(RegistrationNode::Malformed {
+				reason,
+				pool_id: operator.pool_id(),
+				crch_hash: operator.crch_hash(),
+				terms: None,
+			});
+			let position = CardanoTxPosition::new(seed.into(), 0);
+			assert_ok!(apply(vec![observed(malformed, position)]));
+			assert_eq!(state_of(operator.pool_id()), RegistrationState::Invalid(reason));
+		}
+	});
+}
+
+#[test]
 fn a_malformed_registration_is_deactivated_by_its_crch() {
 	new_test_ext().execute_with(|| {
 		let operator = Operator::from_seed(221);
 		let malformed = RegistrationEvent::Registered(RegistrationNode::Malformed {
+			reason: RegistrationInvalidReason::MalformedDatum,
 			pool_id: operator.pool_id(),
 			crch_hash: operator.crch_hash(),
 			terms: None,

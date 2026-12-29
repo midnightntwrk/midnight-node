@@ -24,7 +24,8 @@
 use super::*;
 use midnight_primitives_candidate_registrations::{
 	CROSS_CHAIN_PUBLIC_KEY_LEN, CROSS_CHAIN_SIGNATURE_LEN, CandidateKey, CrossChainPublicKeyBytes,
-	CrossChainSignatureBytes, RegistrationDatum, RegistrationNode, RewardAddressBytes,
+	CrossChainSignatureBytes, RegistrationDatum, RegistrationInvalidReason, RegistrationNode,
+	RewardAddressBytes,
 };
 use sqlx::PgPool;
 
@@ -208,6 +209,32 @@ async fn reads_every_deposit_at_a_position_shared_by_sub_transactions() {
 	assert_eq!(observed.next_position, position(101, 4));
 	let observed = registrations(pool, position(101, 4), 103, 2).await;
 	assert_eq!(observed.registrations, vec![sub_tx, pool_c_activates()]);
+}
+
+/// Every node holds one token of the set's policy with the empty asset name (MIP
+/// rule 9, Nodes). An output at the address with a token of that policy under
+/// another name is not a node, even with a node's datum.
+#[tokio::test]
+async fn a_token_of_the_policy_with_a_name_is_not_a_node() {
+	let (pool, _db) = crate::test_db::test_db(MIGRATIONS).await;
+	sqlx::raw_sql(
+		"
+INSERT INTO multi_asset ( id , policy , name , fingerprint )
+	VALUES ( 3 , decode('a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1','hex') , decode('6e616d6564','hex') , 'named' );
+INSERT INTO tx ( id , hash , block_id , block_index , out_sum , fee , deposit , size , valid_contract , script_size )
+	VALUES ( 1011 , decode('dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd','hex') , 2 , 2 , 0 , 0 , 0 , 0 , TRUE , 0 );
+INSERT INTO tx_out ( id , tx_id , index , address , address_raw , address_has_script , payment_cred , stake_address_id , value , data_hash )
+	VALUES ( 2021 , 1011 , 0 , 'addr_test1wzs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rgdp5xs6rggqxgwml' , '' , TRUE , NULL , NULL , 0 , decode('efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef','hex') );
+INSERT INTO ma_tx_out ( id , quantity , tx_out_id , ident ) VALUES ( 3021 , 1 , 2021 , 3 );
+",
+	)
+	.execute(&pool)
+	.await
+	.unwrap();
+
+	// From the named token's position through block 101: only pool B's deposit.
+	let observed = registrations(pool, position(101, 2), 101, NO_LIMIT).await;
+	assert_eq!(observed.registrations, vec![pool_b_inactivates()]);
 }
 
 #[tokio::test]
@@ -638,6 +665,7 @@ mod interpretation {
 		assert_eq!(
 			observed.registrations[0].event,
 			RegistrationEvent::Registered(RegistrationNode::Malformed {
+				reason: RegistrationInvalidReason::MalformedDatum,
 				pool_id: MainchainKeyHash([1; 28]),
 				crch_hash: pool(1).crch_hash(),
 				terms: Some(pool(1).terms()),
@@ -670,6 +698,7 @@ mod interpretation {
 		assert_eq!(
 			observed.registrations[0].event,
 			RegistrationEvent::Registered(RegistrationNode::Malformed {
+				reason: RegistrationInvalidReason::MalformedDatum,
 				pool_id: MainchainKeyHash([1; 28]),
 				crch_hash: CrchHash::of(&[7; 32]),
 				terms: Some(pool(1).terms()),
@@ -694,6 +723,7 @@ mod interpretation {
 			observed.registrations.iter().map(|r| r.event.clone()).collect::<Vec<_>>(),
 			vec![
 				RegistrationEvent::Registered(RegistrationNode::Malformed {
+					reason: RegistrationInvalidReason::MalformedDatum,
 					pool_id: MainchainKeyHash([1; 28]),
 					crch_hash: CrchHash::of(&long_crch),
 					terms: Some(pool(1).terms()),

@@ -58,6 +58,10 @@ pub use types::*;
 /// capped by Cardano's pool count — so attackers can hardly make observation lag.
 pub const MAX_REGISTRATION_EVENTS_PER_BLOCK: u32 = 64;
 
+/// The largest `fixed_cost` a registration may name: 10^15 STAR, 10^9 NIGHT per Cardano
+/// epoch. A registration above it is invalid.
+pub const MAX_FIXED_COST: u128 = 1_000_000_000_000_000;
+
 /// Default ceiling on how many pools the registration map may hold.
 ///
 /// Sized comfortably above Cardano's pool count so it never binds in practice.

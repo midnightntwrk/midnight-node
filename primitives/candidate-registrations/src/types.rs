@@ -260,10 +260,11 @@ pub struct RegistrationDatum {
 pub enum RegistrationNode {
 	/// A node Midnight reads.
 	Readable(RegistrationDatum),
-	/// A node Midnight cannot read: the session keys, their signatures or the
-	/// cross-chain key are not in the shape Midnight expects. The validator
-	/// does not check those fields, so this is the registrant's error and is
-	/// recorded against their pool, not a reason to stop observing.
+	/// A node Midnight cannot read: its session keys, their signatures, its
+	/// cross-chain key, its reward address or its fixed cost are not in the shape
+	/// Midnight expects. The validator does not check those fields, so this is the
+	/// registrant's error and is recorded against their pool, not a reason to stop
+	/// observing.
 	Malformed {
 		/// The pool the node belongs to.
 		pool_id: MainchainKeyHash,
@@ -274,6 +275,8 @@ pub enum RegistrationNode {
 		/// unreadable. A malformed node is still the pool's active node on
 		/// Cardano, so a snapshot point that finds it takes these.
 		terms: Option<PoolTerms>,
+		/// Why it cannot be read.
+		reason: RegistrationInvalidReason,
 	},
 }
 
@@ -471,6 +474,12 @@ pub enum RegistrationInvalidReason {
 	/// registration with another cross-chain key used, ever, or one
 	/// `pallet_session` holds for another account.
 	SessionKeyReuse,
+	/// The node's `reward_address` is not a 32-byte Midnight address.
+	InvalidRewardAddress,
+	/// The node's `fixed_cost` is negative.
+	FixedCostNegative,
+	/// The node's `fixed_cost` is above [`MAX_FIXED_COST`](crate::MAX_FIXED_COST).
+	FixedCostTooHigh,
 }
 
 /// The state a stored registration is in, per the registration state machine.

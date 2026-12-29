@@ -275,6 +275,17 @@ mod inherent {
 		});
 	}
 
+	/// A lock whose datum Midnight did not take was never stored: spending it names nothing.
+	#[test]
+	fn spending_a_lock_that_never_counted_is_proposable() {
+		new_test_ext().execute_with(|| {
+			for action in [StakingAction::Update, StakingAction::Unbond, StakingAction::Unlock] {
+				let data = data(&observation(vec![event(1, 10, action, None, false)]));
+				assert!(NightStaking::create_inherent(&data).is_some(), "{action:?}");
+			}
+		});
+	}
+
 	#[test]
 	fn a_malformed_event_makes_the_observation_unproposable() {
 		new_test_ext().execute_with(|| {

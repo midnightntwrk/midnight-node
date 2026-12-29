@@ -863,9 +863,7 @@ pub mod pallet {
 			// expensive part and the only one that writes.
 			let admit = || match node {
 				RegistrationNode::Readable(datum) => Self::check(datum).map(|keys| (datum, keys)),
-				RegistrationNode::Malformed { .. } => {
-					Err(RegistrationInvalidReason::MalformedDatum)
-				},
+				RegistrationNode::Malformed { reason, .. } => Err(*reason),
 			};
 
 			let history = Registrations::<T>::get(pool_id);
@@ -1004,6 +1002,9 @@ pub mod pallet {
 		/// than the last, and none writes.
 		fn check(datum: &RegistrationDatum) -> Result<KeysOf<T>, RegistrationInvalidReason> {
 			// Phase A — free. No crypto, no state read, no state change.
+			if datum.fixed_cost > midnight_primitives_candidate_registrations::MAX_FIXED_COST {
+				return Err(RegistrationInvalidReason::FixedCostTooHigh);
+			}
 			validation::check_unique_key_ids(&datum.keys)?;
 
 			// A key of a type this runtime does not define is ignored, not

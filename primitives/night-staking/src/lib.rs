@@ -157,13 +157,15 @@ pub struct ObservedLockEvent {
 
 impl ObservedLockEvent {
 	/// Whether the event has the shape its action allows: what it spends and creates.
+	///
+	/// `spent` and `created` are `None` for a lock that never counted, whose datum Midnight
+	/// does not take, so an Update, an Unbond or an Unlock may spend nothing the runtime
+	/// knows, and a Lock or an Update may create nothing.
 	pub fn is_well_formed(&self) -> bool {
 		match self.action {
 			StakingAction::Lock => self.spent.is_none(),
-			StakingAction::Update => self.spent.is_some(),
-			StakingAction::Unbond | StakingAction::Unlock => {
-				self.spent.is_some() && self.created.is_none()
-			},
+			StakingAction::Update => true,
+			StakingAction::Unbond | StakingAction::Unlock => self.created.is_none(),
 		}
 	}
 }

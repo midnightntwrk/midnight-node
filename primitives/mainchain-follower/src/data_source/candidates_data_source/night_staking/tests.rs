@@ -260,6 +260,36 @@ mod assembling {
 		assert_eq!(observation.next_position, CardanoTxPosition::new(2, 0));
 	}
 
+	/// The runtime needs only the spent lock's pool to find it: a datum Midnight would not
+	/// take today, such as one with a short reward address, still names it.
+	#[test]
+	fn a_spent_lock_is_found_by_its_pool_whatever_else_its_datum_holds() {
+		let mut update = spending(row(2, StakingAction::Update), 1, &OTHER_POOL);
+		update.spent_datum =
+			Some(lock_datum(key_owner(), &OTHER_POOL, &[0x0b; 31], None).to_bytes());
+		let observation = assemble_lock_observation(vec![update], Default::default(), 5, 10);
+		let spent = observation.events[0].spent.unwrap();
+		assert_eq!(spent.pool_id, MainchainKeyHash(OTHER_POOL));
+		assert_eq!(spent.utxo, UtxoId::new([1; 32], 0));
+	}
+
+	/// A spent lock whose pool does not read was never counted: no stall, nothing spent.
+	#[test]
+	fn a_spent_lock_without_a_readable_pool_was_never_counted() {
+		for action in [StakingAction::Update, StakingAction::Unbond, StakingAction::Unlock] {
+			let mut spend = spending(row(2, action), 1, &OTHER_POOL);
+			spend.spent_datum = Some(constr(0, &[key_owner()]).to_bytes());
+			if action != StakingAction::Update {
+				spend.created_index = None;
+				spend.created_datum = None;
+			}
+			let observation = assemble_lock_observation(vec![spend], Default::default(), 5, 10);
+			assert_eq!(observation.events.len(), 1, "{action:?}");
+			assert_eq!(observation.events[0].spent, None, "{action:?}");
+			assert_eq!(observation.next_position, CardanoTxPosition::new(6, 0), "{action:?}");
+		}
+	}
+
 	#[test]
 	fn an_update_without_its_spent_lock_stalls() {
 		let observation = assemble_lock_observation(
