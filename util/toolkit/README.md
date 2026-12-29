@@ -177,7 +177,7 @@ midnight-node-toolkit show-wallet \
 
 #### Send a batch of transfers
 
-`batch-single-tx` builds one independent transfer per entry of a JSON file. Every `source_seed` (and `funding_seed`, if set) must already hold the funds it spends; a transfer cannot spend the output of another one in the same file.
+`batch-single-tx` builds one independent transfer per entry of a JSON file. Every `source_seed` (and `funding_seed`, if set) must already hold the funds it spends; a transfer cannot spend the output of another one in the same file. Use a different `source_seed` for each entry: coins are not reserved between transfers, so two entries with the same source can pick the same coin, and only one of them will be accepted.
 
 ```json
 [
