@@ -271,9 +271,10 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 		// Only contract calls are worth a second prove call; anything else takes the fee spends
 		// in-tx and is proven once.
 		let split = if has_contract_calls(stx) {
-			let fees_segment = first_free_segment(stx)?;
 			let mut main_tx = tx.clone();
 			self.apply_dust(&mut main_tx, &[], self.rng.clone().split(), now, ttl);
+			// `apply_dust` can add an intent for the registrations, so pick the segment after it.
+			let fees_segment = first_free_segment(&main_tx)?;
 			Some((self.prove_tx(main_tx).await?, fees_segment))
 		} else {
 			None
@@ -292,10 +293,12 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 					paid_tx
 				},
 			};
-			let mock_proven = self.mock_prove_tx(&candidate)?;
+			// An empty DustActions fails ledger validation, so the fee intent is only merged, and
+			// charged for, when there is something to spend.
 			let balance_tx = match &split {
-				Some((main_tx, _)) => main_tx.merge(&mock_proven)?,
-				None => mock_proven,
+				Some((main_tx, _)) if spends.is_empty() => main_tx.clone(),
+				Some((main_tx, _)) => main_tx.merge(&self.mock_prove_tx(&candidate)?)?,
+				None => self.mock_prove_tx(&candidate)?,
 			};
 
 			if let Some(dust) = self.compute_missing_dust(&balance_tx).await? {
@@ -304,8 +307,6 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 			}
 			let final_tx = match split {
 				None => self.prove_tx(candidate).await?,
-				// An empty DustActions fails ledger validation, so only add the fee intent
-				// when there is something to spend.
 				Some((main_tx, _)) if spends.is_empty() => main_tx,
 				Some((main_tx, _)) => main_tx.merge(&self.prove_tx(candidate).await?)?,
 			};
@@ -586,9 +587,10 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 
 /// The lowest segment with neither an intent nor a fallible offer, so a fee intent placed
 /// there can't collide when merged.
-fn first_free_segment<D: DB>(
-	stx: &StandardTransaction<Signature, ProofPreimageMarker, PedersenRandomness, D>,
-) -> Result<SegmentId> {
+fn first_free_segment<D: DB>(tx: &UnprovenTransaction<D>) -> Result<SegmentId> {
+	let Transaction::Standard(stx) = tx else {
+		return Err("only standard transactions have segments".into());
+	};
 	(1..=SegmentId::MAX)
 		.find(|s| !stx.intents.contains_key(s) && !stx.fallible_coins.contains_key(s))
 		.ok_or_else(|| "no free segment for the fee intent".into())
