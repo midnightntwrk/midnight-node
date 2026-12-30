@@ -95,7 +95,7 @@ use {
 	},
 	std::{
 		any::Any,
-		sync::Arc,
+		sync::{Arc, LazyLock},
 		time::{Duration, Instant},
 	},
 };
@@ -107,7 +107,7 @@ use crate::boundary::types::{
 };
 
 #[cfg(feature = "std")]
-use {crate::boundary::types::split_tag, lazy_static::lazy_static, moka::sync::Cache};
+use {crate::boundary::types::split_tag, moka::sync::Cache};
 
 pub const LOG_TARGET: &str = "midnight::ledger_v2";
 pub const MINT_COINS_DOMAIN_SEPARATOR: &[u8; 10] = b"mint_coins";
@@ -182,32 +182,36 @@ const TX_VALIDATION_CACHE_TTI: Duration = Duration::from_secs(300);
 #[cfg(feature = "std")]
 const SOFT_TX_VALIDATION_CACHE_TTL: Duration = Duration::from_secs(60);
 
+/// Strict cache: stores VerifiedTransaction for reuse in validate_guaranteed_execution.
+///
+/// We use `Arc<dyn Any + Send + Sync>` for type erasure because:
+/// - Bridge<S, D> is generic over Signature and Database types
+/// - Multiple signature types exist across ledger versions (e.g., Signature, SignatureHF)
+/// - Database type may vary (ParityDb, etc.)
+/// - A single static cache must store VerifiedTransaction for all type combinations
+///
+/// When retrieving, we downcast to the concrete VerifiedTransaction type.
 #[cfg(feature = "std")]
-lazy_static! {
-	/// Strict cache: stores VerifiedTransaction for reuse in validate_guaranteed_execution.
-	///
-	/// We use `Arc<dyn Any + Send + Sync>` for type erasure because:
-	/// - Bridge<S, D> is generic over Signature and Database types
-	/// - Multiple signature types exist across ledger versions (e.g., Signature, SignatureHF)
-	/// - Database type may vary (ParityDb, etc.)
-	/// - A single static cache must store VerifiedTransaction for all type combinations
-	///
-	/// When retrieving, we downcast to the concrete VerifiedTransaction type.
-	static ref STRICT_TX_VALIDATION_CACHE: Cache<StrictTxValidationKey, Arc<dyn Any + Send + Sync>> =
-		Cache::builder()
-			.max_capacity(STRICT_TX_VALIDATION_CACHE_CAPACITY)
-			.time_to_idle(TX_VALIDATION_CACHE_TTI)
-			.build();
+static STRICT_TX_VALIDATION_CACHE: LazyLock<
+	Cache<StrictTxValidationKey, Arc<dyn Any + Send + Sync>>,
+> = LazyLock::new(|| {
+	Cache::builder()
+		.max_capacity(STRICT_TX_VALIDATION_CACHE_CAPACITY)
+		.time_to_idle(TX_VALIDATION_CACHE_TTI)
+		.build()
+});
 
-	/// Soft cache: stores validation result for mempool revalidation.
-	/// No type erasure needed since Result<(), LedgerApiError> is not generic.
-	static ref SOFT_TX_VALIDATION_CACHE: Cache<SoftTxValidationKey, Result<(), LedgerApiError>> =
+/// Soft cache: stores validation result for mempool revalidation.
+/// No type erasure needed since Result<(), LedgerApiError> is not generic.
+#[cfg(feature = "std")]
+static SOFT_TX_VALIDATION_CACHE: LazyLock<Cache<SoftTxValidationKey, Result<(), LedgerApiError>>> =
+	LazyLock::new(|| {
 		Cache::builder()
 			.max_capacity(SOFT_TX_VALIDATION_CACHE_CAPACITY)
 			.time_to_idle(TX_VALIDATION_CACHE_TTI)
 			.time_to_live(SOFT_TX_VALIDATION_CACHE_TTL)
-			.build();
-}
+			.build()
+	});
 
 /// Empties the transaction validation caches, and drops what they held.
 ///

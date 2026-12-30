@@ -41,7 +41,6 @@ transient-crypto-ledger-10 = { workspace = true }
 
 rand = { version = "0.8.4", features = ["small_rng", "getrandom"] }
 log.workspace = true
-lazy_static.workspace = true
 thiserror.workspace = true
 derive-where.workspace = true
 serde = { workspace = true, features = ["derive"] }
