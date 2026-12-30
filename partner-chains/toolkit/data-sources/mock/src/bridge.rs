@@ -1,7 +1,8 @@
 use crate::Result;
 use sidechain_domain::*;
 use sp_partner_chains_bridge::{
-	BridgeDataCheckpoint, BridgeTransferV1, MainChainScripts, TokenBridgeDataSource,
+	BridgeDataCheckpoint, MainChainScripts, TokenBridgeDataSource, TokenBridgeTransfersV1,
+	TransfersQueryResult,
 };
 use std::marker::PhantomData;
 /// Mocked token bridge data source
@@ -26,7 +27,10 @@ impl<RecipientAddress: Send + Sync> TokenBridgeDataSource<RecipientAddress>
 		_data_checkpoint: BridgeDataCheckpoint,
 		_max_transfers: u32,
 		_current_mc_block: McBlockHash,
-	) -> Result<(Vec<BridgeTransferV1<RecipientAddress>>, BridgeDataCheckpoint)> {
-		Ok((vec![], BridgeDataCheckpoint::Block(McBlockNumber(0))))
+	) -> Result<TransfersQueryResult<RecipientAddress>> {
+		Ok(TransfersQueryResult::Transfers(TokenBridgeTransfersV1 {
+			transfers: vec![],
+			data_checkpoint: BridgeDataCheckpoint::Block(McBlockNumber(0)),
+		}))
 	}
 }

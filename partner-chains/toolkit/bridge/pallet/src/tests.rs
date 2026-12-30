@@ -54,12 +54,59 @@ mod set_main_chain_scripts {
 		new_test_ext().execute_with(|| {
 			assert_ok!(Bridge::set_main_chain_scripts(
 				RuntimeOrigin::root(),
-				main_chain_scripts(),
-				data_checkpoint()
+				Some(main_chain_scripts()),
+				Some(data_checkpoint())
 			));
 
 			assert_eq!(Bridge::get_main_chain_scripts(), Some(main_chain_scripts()));
 			assert_eq!(Bridge::get_data_checkpoint(), Some(data_checkpoint()));
+		})
+	}
+
+	#[test]
+	fn updates_only_scripts_and_leaves_the_data_checkpoint() {
+		new_test_ext().execute_with(|| {
+			DataCheckpoint::<Test>::put(final_checkpoint());
+
+			assert_ok!(Bridge::set_main_chain_scripts(
+				RuntimeOrigin::root(),
+				Some(main_chain_scripts()),
+				None
+			));
+
+			assert_eq!(Bridge::get_main_chain_scripts(), Some(main_chain_scripts()));
+			assert_eq!(Bridge::get_data_checkpoint(), Some(final_checkpoint()));
+		})
+	}
+
+	#[test]
+	fn updates_only_data_checkpoint_and_leaves_the_scripts() {
+		new_test_ext().execute_with(|| {
+			MainChainScriptsConfiguration::<Test>::put(main_chain_scripts());
+
+			assert_ok!(Bridge::set_main_chain_scripts(
+				RuntimeOrigin::root(),
+				None,
+				Some(final_checkpoint())
+			));
+
+			assert_eq!(Bridge::get_main_chain_scripts(), Some(main_chain_scripts()));
+			assert_eq!(Bridge::get_data_checkpoint(), Some(final_checkpoint()));
+		})
+	}
+
+	#[test]
+	fn requires_governance_origin() {
+		new_test_ext().execute_with(|| {
+			assert_err!(
+				Bridge::set_main_chain_scripts(
+					RuntimeOrigin::signed(AccountId32::new([1; 32])),
+					Some(main_chain_scripts()),
+					None
+				),
+				sp_runtime::DispatchError::BadOrigin
+			);
+			assert_eq!(Bridge::get_main_chain_scripts(), None);
 		})
 	}
 }
@@ -366,8 +413,8 @@ mod provide_inherent {
 		};
 
 		let set_main_chain_scripts = Call::set_main_chain_scripts {
-			new_scripts: main_chain_scripts(),
-			data_checkpoint: data_checkpoint(),
+			new_scripts: Some(main_chain_scripts()),
+			data_checkpoint: Some(data_checkpoint()),
 		};
 
 		assert_eq!(Bridge::is_inherent(&handle_transfers), true);

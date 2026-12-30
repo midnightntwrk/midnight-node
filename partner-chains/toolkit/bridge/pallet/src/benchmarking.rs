@@ -58,8 +58,8 @@ mod benchmarks {
 	fn handle_transfers(t: Linear<1, { T::MaxTransfersPerBlock::get() }>) {
 		assert_ok!(Pallet::<T>::set_main_chain_scripts(
 			RawOrigin::Root.into(),
-			T::BenchmarkHelper::main_chain_scripts(),
-			T::BenchmarkHelper::data_checkpoint()
+			Some(T::BenchmarkHelper::main_chain_scripts()),
+			Some(T::BenchmarkHelper::data_checkpoint())
 		));
 
 		let transfers = T::BenchmarkHelper::transfers(t);
@@ -71,8 +71,8 @@ mod benchmarks {
 
 	#[benchmark]
 	fn set_main_chain_scripts() {
-		let new_main_chain_scripts = T::BenchmarkHelper::main_chain_scripts();
-		let data_checkpoint = T::BenchmarkHelper::data_checkpoint();
+		let new_main_chain_scripts = Some(T::BenchmarkHelper::main_chain_scripts());
+		let data_checkpoint = Some(T::BenchmarkHelper::data_checkpoint());
 
 		#[extrinsic_call]
 		_(RawOrigin::Root, new_main_chain_scripts, data_checkpoint);
