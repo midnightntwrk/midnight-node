@@ -41,22 +41,21 @@ use crate::ledger_8::{
 	zkir::IrSource,
 	zswap::{ZSWAP_EXPECTED_FILES, prove::ZswapResolver},
 };
-use lazy_static::lazy_static;
 use reqwest::Client;
-use std::{env, io};
+use std::{env, io, sync::LazyLock};
 
 pub type Pk = ProverKey<IrSource>;
 
-lazy_static! {
-	pub static ref PUBLIC_PARAMS: ZswapResolver = ZswapResolver(
+pub static PUBLIC_PARAMS: LazyLock<ZswapResolver> = LazyLock::new(|| {
+	ZswapResolver(
 		MidnightDataProvider::new(
 			data_provider::FetchMode::OnDemand,
 			data_provider::OutputMode::Log,
 			ZSWAP_EXPECTED_FILES.to_owned(),
 		)
-		.unwrap()
-	);
-}
+		.unwrap(),
+	)
+});
 
 pub async fn verifier_key(resolver: &Resolver, name: &'static str) -> Option<VerifierKey> {
 	let proof_data = resolver

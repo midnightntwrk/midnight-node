@@ -33,7 +33,6 @@ v9-to-v10-state-translation = { workspace = true }
 rand = { version = "0.8.4", features = ["small_rng", "getrandom"] }
 rayon.workspace = true
 log.workspace = true
-lazy_static.workspace = true
 itertools = { workspace = true, features = ["use_alloc"] }
 thiserror.workspace = true
 tokio.workspace = true

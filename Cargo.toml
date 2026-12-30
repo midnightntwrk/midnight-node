@@ -348,7 +348,6 @@ serde = { default-features = false, version = "1.0.209", features = ["derive", "
 serde_json = { default-features = false, version = '1.0.132', features = ["alloc"] }
 serde_valid = { default-features = false, version = "2.0.1" }
 clap = { version = "4.5", features = ["env", "derive"] }
-lazy_static = { version = "1.4.0", default-features = false }
 derive-new = { version = "0.7.0", default-features = false }
 figment = { version = "0.10.19", features = ["env", "test"] }
 lru = { version = "0.18.0" }

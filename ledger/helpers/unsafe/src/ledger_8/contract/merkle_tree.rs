@@ -14,8 +14,7 @@
 //! MerkleTree contract implementation.
 
 use async_trait::async_trait;
-use lazy_static::lazy_static;
-use std::{any::Any, borrow::Cow};
+use std::{any::Any, borrow::Cow, sync::LazyLock};
 
 use super::{
 	ChargedState, Contract, ContractMaintenanceAuthority, ContractState, EntryPointBuf,
@@ -30,9 +29,8 @@ use crate::ledger_8::{
 };
 
 #[cfg(feature = "test-utils")]
-lazy_static! {
-	static ref RESOLVER: Resolver = crate::ledger_8::test_resolver("simple-merkle-tree");
-}
+static RESOLVER: LazyLock<Resolver> =
+	LazyLock::new(|| crate::ledger_8::test_resolver("simple-merkle-tree"));
 
 #[cfg(not(feature = "test-utils"))]
 use super::{
@@ -40,8 +38,8 @@ use super::{
 };
 
 #[cfg(not(feature = "test-utils"))]
-lazy_static! {
-	pub static ref RESOLVER: Resolver = Resolver::new(
+pub static RESOLVER: LazyLock<Resolver> = LazyLock::new(|| {
+	Resolver::new(
 		PUBLIC_PARAMS.clone(),
 		DustResolver(
 			MidnightDataProvider::new(
@@ -52,8 +50,8 @@ lazy_static! {
 			.unwrap(),
 		),
 		Box::new(|_key_location| Box::pin(std::future::ready(Ok(None)))),
-	);
-}
+	)
+});
 
 pub struct MerkleTreeContract {
 	pub resolver: &'static Resolver,

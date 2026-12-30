@@ -23,10 +23,9 @@ use crate::ledger_10::{
 };
 use crate::replay_stats::{FAILED_TXS, PARTIALLY_FAILED_TXS};
 use hex::encode as hex_encode;
-use lazy_static::lazy_static;
 use std::{
 	collections::{HashMap, HashSet},
-	sync::Mutex,
+	sync::{LazyLock, Mutex},
 	time::{SystemTime, UNIX_EPOCH},
 };
 use thiserror::Error;
@@ -62,8 +61,8 @@ pub enum LedgerContextError {
 	DustUpdate { tx_hash: String, reason: String },
 }
 
-lazy_static! {
-	pub static ref DEFAULT_RESOLVER: Resolver = Resolver::new(
+pub static DEFAULT_RESOLVER: LazyLock<Resolver> = LazyLock::new(|| {
+	Resolver::new(
 		PUBLIC_PARAMS.clone(),
 		DustResolver(
 			MidnightDataProvider::new(
@@ -71,11 +70,11 @@ lazy_static! {
 				OutputMode::Log,
 				DUST_EXPECTED_FILES.to_owned(),
 			)
-			.expect("resolver could not be created")
+			.expect("resolver could not be created"),
 		),
 		Box::new(|_key_location| Box::pin(std::future::ready(Ok(None)))),
-	);
-}
+	)
+});
 
 pub struct LedgerContext<D: DB + Clone> {
 	pub ledger_state: Mutex<Sp<LedgerState<D>, D>>,
