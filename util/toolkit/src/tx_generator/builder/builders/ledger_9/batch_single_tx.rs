@@ -145,7 +145,6 @@ impl<C: BuilderContext<DefaultDB>> BatchSingleTxBuilder<C> {
 		}
 
 		tx_info.set_funding_seeds(vec![funding_seed]);
-		tx_info.use_mock_proofs_for_fees(true);
 
 		if tx_info.is_empty() {
 			panic!(

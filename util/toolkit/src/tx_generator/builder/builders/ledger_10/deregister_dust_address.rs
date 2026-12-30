@@ -154,7 +154,6 @@ impl<C: BuilderContext<DefaultDB>> BuildTxs for DeregisterDustAddressBuilder<C> 
 		});
 
 		tx_info.set_funding_seeds(vec![funding_seed]);
-		tx_info.use_mock_proofs_for_fees(true);
 
 		let tx = tx_info.prove().await.expect("Balancing TX failed");
 

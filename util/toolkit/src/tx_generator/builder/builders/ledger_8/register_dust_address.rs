@@ -222,7 +222,6 @@ impl<C: BuilderContext<DefaultDB>> BuildTxs for RegisterDustAddressBuilder<C> {
 		});
 
 		tx_info.set_funding_seeds(funding_seed.into_iter().collect());
-		tx_info.use_mock_proofs_for_fees(true);
 
 		let tx = tx_info.prove().await.map_err(RegisterDustAddressError::Balancing)?;
 
