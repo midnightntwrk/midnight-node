@@ -8,5 +8,5 @@ of any workspace crate; it remains in `Cargo.lock` as a transitive dependency. E
 changed static is std-only, so the `no_std` runtime build is unaffected. No behaviour
 change.
 
-PR: TBD
+PR: https://github.com/midnightntwrk/midnight-node/pull/2670
 Issue: https://github.com/midnightntwrk/midnight-node/issues/2426
