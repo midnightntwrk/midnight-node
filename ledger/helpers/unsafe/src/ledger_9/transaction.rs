@@ -11,6 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use futures::future::BoxFuture;
 use rand::Rng as _;
 
 use crate::ledger_9::{
@@ -525,17 +526,24 @@ impl<D: DB + Clone, C: BuilderContext<D>> StandardTransactionInfo<D, C> {
 		Ok(())
 	}
 
-	pub async fn erase_proof(mut self) -> Result<Transaction<(), (), Pedersen, D>> {
-		let tx_unproven = self.build().await?;
-		let tx_erased_proof = tx_unproven.erase_proofs();
-		let now = self.context.latest_block_context().await.tblock;
-		Self::validate(self.context, now, tx_erased_proof.erase_signatures())
+	/// Boxed for compile time, see [`Self::prove`].
+	pub fn erase_proof(mut self) -> BoxFuture<'static, Result<Transaction<(), (), Pedersen, D>>> {
+		Box::pin(async move {
+			let tx_unproven = self.build().await?;
+			let tx_erased_proof = tx_unproven.erase_proofs();
+			let now = self.context.latest_block_context().await.tblock;
+			Self::validate(self.context, now, tx_erased_proof.erase_signatures())
+		})
 	}
 
-	pub async fn prove(mut self) -> Result<FinalizedTransaction<D>> {
-		let tx = self.build().await?;
-		let now = self.context.latest_block_context().await.tblock;
-		Self::validate(self.context, now, tx)
+	/// Boxed for compile time: with an `async fn`, every caller that needs a `Send` future makes
+	/// rustc re-prove `Send` for all ledger types held across awaits in this call tree.
+	pub fn prove(mut self) -> BoxFuture<'static, Result<FinalizedTransaction<D>>> {
+		Box::pin(async move {
+			let tx = self.build().await?;
+			let now = self.context.latest_block_context().await.tblock;
+			Self::validate(self.context, now, tx)
+		})
 	}
 
 	fn validate<
@@ -623,25 +631,29 @@ impl<D: DB + Clone, C: BuilderContext<D>> ClaimMintInfo<D, C> {
 	}
 
 	#[cfg(not(feature = "erase-proof"))]
-	pub async fn prove(mut self) -> FinalizedTransaction<D> {
-		let tx_unproven = self.build().await;
-		let resolver = self.context.resolver().await;
-		let parameters = self.context.ledger_parameters().await;
-		let tx_proven = self
-			.prover
-			.prove(
-				tx_unproven,
-				self.rng.clone(),
-				resolver,
-				parameters.cost_model.runtime_cost_model.clone(),
-			)
-			.await;
-		tx_proven.seal(self.rng.clone())
+	pub fn prove(mut self) -> BoxFuture<'static, FinalizedTransaction<D>> {
+		Box::pin(async move {
+			let tx_unproven = self.build().await;
+			let resolver = self.context.resolver().await;
+			let parameters = self.context.ledger_parameters().await;
+			let tx_proven = self
+				.prover
+				.prove(
+					tx_unproven,
+					self.rng.clone(),
+					resolver,
+					parameters.cost_model.runtime_cost_model.clone(),
+				)
+				.await;
+			tx_proven.seal(self.rng.clone())
+		})
 	}
 
 	#[cfg(feature = "erase-proof")]
-	pub async fn prove(mut self) -> FinalizedTransaction<D> {
-		let tx_unproven = self.build().await;
-		tx_unproven.erase_proofs()
+	pub fn prove(mut self) -> BoxFuture<'static, FinalizedTransaction<D>> {
+		Box::pin(async move {
+			let tx_unproven = self.build().await;
+			tx_unproven.erase_proofs()
+		})
 	}
 }
