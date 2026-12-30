@@ -8567,7 +8567,7 @@ dependencies = [
  "partner-chains-db-sync-data-sources",
  "partner-chains-mock-data-sources",
  "partner-chains-node-commands",
- "prost 0.13.5",
+ "prost 0.14.6",
  "reqwest 0.12.28",
  "rustls",
  "sc-basic-authorship",
