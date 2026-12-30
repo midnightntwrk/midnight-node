@@ -19,8 +19,7 @@
 //! (so the indexer reaches the node at `ws://<node>:9944`) and waits for the node to finalize and
 //! the indexer to catch up. `show-wallet` then runs for a funded genesis seed and must report
 //! non-empty shielded coins, unshielded UTXOs and dust UTXOs; `generate-txs single-tx` builds from
-//! indexer state and its transfer must show up in the destination's `show-wallet`, and
-//! `generate-txs batches` must land txs that spend outputs of txs built earlier in the same run.
+//! indexer state and its transfer must show up in the destination's `show-wallet`.
 //!
 //! Each flow runs against both supported indexer lines: 4.4, and 4.3 on a ledger-8 chain.
 //!
@@ -324,81 +323,6 @@ async fn transfer(env: &Env, destination: &str, amount: u64, count: usize) {
 			"destination never received transfer {count} of {amount}; its UTXOs: {values:?}"
 		);
 		tokio::time::sleep(Duration::from_secs(3)).await;
-	}
-}
-
-#[tokio::test]
-async fn indexer_generate_txs_batches_chain_within_a_run() {
-	batches_chain_within_a_run(&start_env("batches", INDEXER_4_4).await).await;
-}
-
-#[tokio::test]
-async fn indexer_4_3_generate_txs_batches_chain_within_a_run() {
-	batches_chain_within_a_run(&start_env("batches", INDEXER_4_3).await).await;
-}
-
-/// `batches` chains txs within one run: batch 1 spends UTXOs that the run's own initial tx created,
-/// so it only balances if the indexer context tracks the txs it has built.
-async fn batches_chain_within_a_run(env: &Env) {
-	const TOTAL: u64 = 10_000;
-	// Batch 0 pays the first two wallets, batch 1 moves their funds on to the last two.
-	// `batches` counts its seeds up from `…10` in *binary* (`Wallet::increment_seed`).
-	const BATCH_SEEDS: [&str; 4] = [
-		"0000000000000000000000000000000000000000000000000000000000000010",
-		"0000000000000000000000000000000000000000000000000000000000000011",
-		"0000000000000000000000000000000000000000000000000000000000000100",
-		"0000000000000000000000000000000000000000000000000000000000000101",
-	];
-
-	let total = TOTAL.to_string();
-	run_toolkit(
-		env,
-		&[
-			"generate-txs",
-			"--indexer-url",
-			&env.indexer_url,
-			"--network",
-			NETWORK,
-			"--fetch-cache",
-			"inmemory",
-			"--dest-url",
-			&env.node_ws,
-			"batches",
-			"--funding-seed",
-			FUNDED_SEED,
-			"--num-txs-per-batch",
-			"2",
-			// Concurrent builds race on the fee payer's DUST (replay path too) and the node rejects one.
-			"--concurrency",
-			"1",
-			"--num-batches",
-			"1",
-			"--initial-unshielded-intent-value",
-			&total,
-		],
-	);
-
-	let expected = [vec![], vec![], vec![TOTAL / 2], vec![TOTAL / 2]];
-	let start = Instant::now();
-	loop {
-		let values: Vec<Vec<u64>> = BATCH_SEEDS
-			.iter()
-			.map(|seed| unshielded_values(show_wallet(env, seed, None)))
-			.collect();
-		if values == expected {
-			break;
-		}
-		assert!(
-			start.elapsed() < Duration::from_secs(180),
-			"batch wallets never settled on {expected:?}; their UTXOs: {values:?}"
-		);
-		tokio::time::sleep(Duration::from_secs(3)).await;
-	}
-
-	// The funding seed paid fees in DUST and spent a genesis NIGHT, so one of its generations
-	// carries a decay time; the batch wallets' NIGHT is unregistered, which checks the empty case.
-	for seed in std::iter::once(&FUNDED_SEED).chain(&BATCH_SEEDS) {
-		assert_fast_sync_matches_replay(env, seed);
 	}
 }
 

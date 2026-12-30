@@ -124,8 +124,6 @@ pub mod undeployed {
 		pub const MAINTENANCE_TX: &[u8] =
 			include_bytes!("../test-contract/contract_tx_4_change_authority_undeployed.mn");
 		#[cfg(feature = "test")]
-		pub const ZSWAP_TX: &[u8] = include_bytes!("../test-zswap/zswap_undeployed.mn");
-		#[cfg(feature = "test")]
 		pub const CLAIM_MINT_TX: &[u8] =
 			include_bytes!("../test-claim-mint/claim_mint_undeployed.mn");
 	}

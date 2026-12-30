@@ -72,14 +72,6 @@ docker run --rm -e RUST_BACKTRACE=1 --network toolkit-e2e-net "$TOOLKIT_IMAGE" v
 
 deploy_filename="contract_deploy.mn"
 
-docker run --rm -e RESTORE_OWNER="$(id -u):$(id -g)" \
-    -e RUST_BACKTRACE=1 \
-    --network toolkit-e2e-net \
-    "$TOOLKIT_IMAGE" \
-    generate-txs batches -n 1 -b 1 \
-    -s ws://midnight-node-tx:9944 \
-    -d ws://midnight-node-tx:9944
-
 docker run --rm -e RESTORE_OWNER="$(id -u):$(id -g)" -e RUST_BACKTRACE=1 -v "$tempdir":/out --network toolkit-e2e-net "$TOOLKIT_IMAGE" generate-txs \
     --dest-file "/out/$deploy_filename" \
     contract-simple deploy \

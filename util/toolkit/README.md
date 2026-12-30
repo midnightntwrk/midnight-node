@@ -73,7 +73,7 @@ The order the arguments are declared when building the command matters. `Builder
 
 Example:
 ```shell
-midnight-node-toolkit generate-txs <SRC_ARGS> <DEST_ARGS> <PROVER_ARG> batches <BUILDER_ARGS>
+midnight-node-toolkit generate-txs <SRC_ARGS> <DEST_ARGS> <PROVER_ARG> single-tx <BUILDER_ARGS>
 ```
 
 - **`Source`**: Determines where the `NetworkId` is selected and queries existing transactions to be applied to the local `LedgerState` before generating new transactions. Sources can be either a JSON file or a chain, selected via the following flags:
@@ -94,7 +94,7 @@ midnight-node-toolkit generate-txs <SRC_ARGS> <DEST_ARGS> <PROVER_ARG> batches <
 - **`Builder`**: Specifies how transactions are built. There are six builder subcommands:
   - `send`: Pass-through mode for sending transactions from a JSON file (`DoNothingBuilder`)
   - `single-tx`: Send a single transaction funded by a single wallet to N destination wallets (supports shielded and unshielded) (`SingleTxBuilder`)
-  - `batches`: Generates ZSwap & Unshielded Utxos transaction batches (`BatcherBuilder`)
+  - `batch-single-tx`: Send many independent single transactions, listed in a JSON file (`BatchSingleTxBuilder`)
   - `claim-mint`: Builds claim mint transactions (`ClaimMintBuilder`)
   - `contract-simple deploy`: Builds contract deployment transactions (`ContractDeployBuilder`)
   - `contract-simple maintenance`: Builds contract maintenance transactions (`ContractMaintenanceBuilder`)
@@ -111,7 +111,7 @@ Use the `-h` flag for full usage information.
 
 #### Coin selection strategy
 
-`single-tx`, `batches`, and `batch-single-tx` accept `--coin-selection <largest-first|smallest-first>` to control how candidate coins/UTXOs are ordered when more than one input is needed:
+`single-tx` and `batch-single-tx` accept `--coin-selection <largest-first|smallest-first>` to control how candidate coins/UTXOs are ordered when more than one input is needed:
 
 - `largest-first` (default) — minimizes the number of inputs.
 - `smallest-first` — consolidates dust by spending the smallest coins/UTXOs first.
@@ -175,20 +175,23 @@ midnight-node-toolkit show-wallet \
 
 `--blockfrost-project-id <project id>` does the same and takes precedence over the environment variable, but a key passed as a flag is visible in the process list and shell history. A Blockfrost URL without a key fails before any request is made. The key is ignored for any other indexer URL.
 
-#### Generate Zswap & Unshielded Utxos batches
-- Query from chain, generate, and send to chain:
-```console
-$ midnight-node-toolkit generate-txs --dry-run batches -n 1 -b 2
-[..]Dry-run: Source transactions from url: "ws://127.0.0.1:9944"[..]
-[..]Dry-run: Destination RPC(s): ["ws://127.0.0.1:9944"][..]
-[..]Dry-run: Destination rate: 1.0 TPS[..]
-[..]Dry-run: Builder type: Batches(BatchesArgs { funding_seed: SchemeSeed { seed: WalletSeed::Medium(REDACTED), scheme: Schnorr }, num_txs_per_batch: 1, num_batches: 2, concurrency: None, rng_seed: None, coin_amount: 100, shielded_token_type: ShieldedTokenType(0000000000000000000000000000000000000000000000000000000000000000), initial_unshielded_intent_value: 10000, unshielded_token_type: UnshieldedTokenType(0000000000000000000000000000000000000000000000000000000000000000), enable_shielded: false, coin_selection: LargestFirst })[..]
-[..]Dry-run: local prover (no proof server)[..]
+#### Send a batch of transfers
 
+`batch-single-tx` builds one independent transfer per entry of a JSON file. Every `source_seed` (and `funding_seed`, if set) must already hold the funds it spends; a transfer cannot spend the output of another one in the same file. Use a different `source_seed` for each entry: coins are not reserved between transfers, so two entries with the same source can pick the same coin, and only one of them will be accepted.
+
+```json
+[
+  {
+    "source_seed": "0000000000000000000000000000000000000000000000000000000000000001",
+    "destination_address": "mn_addr_undeployed13h0e3c2m7rcfem6wvjljnyjmxy5rkg9kkwcldzt73ya5pv7c4p8skzgqwj",
+    "unshielded_amount": 5
+  }
+]
 ```
-- Query from file, generate, and send to file:
+
+- Query from chain, generate, and send to file:
 ```console
-$ midnight-node-toolkit generate-txs --dry-run --dest-file txs.json batches -n 5 -b 1
+$ midnight-node-toolkit generate-txs --dry-run --dest-file txs.json batch-single-tx --transfers-file transfers.json
 ...
 ```
 - Query from file and send to chain with rate control:

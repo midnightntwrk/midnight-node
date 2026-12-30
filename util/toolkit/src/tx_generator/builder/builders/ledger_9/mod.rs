@@ -16,7 +16,6 @@
 pub use midnight_ledger_unsafe_helpers::ledger_9 as ledger_helpers_local;
 
 pub mod batch_single_tx;
-mod batches;
 mod build_txs_ext;
 mod claim_rewards;
 mod contract_call;
@@ -33,7 +32,6 @@ mod tx_serialization;
 pub mod type_convert;
 
 pub use batch_single_tx::*;
-pub use batches::*;
 pub use build_txs_ext::*;
 pub use claim_rewards::*;
 pub use contract_call::*;
