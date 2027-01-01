@@ -53,7 +53,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 hex = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
-moka = { version = "0.11.3", optional = true }
+moka = { version = "0.12.15", optional = true }
 storage-sha2 = { workspace = true, optional = true }
 midnight-node-ledger-helpers = { workspace = true, optional = true }
 scale-info.workspace = true
