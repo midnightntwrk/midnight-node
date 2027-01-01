@@ -65,22 +65,26 @@ start_node() {
 regenerate_configs() {
   cp /shared/conway/genesis.conway.json.base /shared/conway/genesis.conway.json
   cp /shared/shelley/genesis.alonzo.json.base /shared/shelley/genesis.alonzo.json
+  cp /shared/dijkstra/genesis.dijkstra.json.base /shared/dijkstra/genesis.dijkstra.json
+  cp /shared/node-1-config.json.base /shared/node-1-config.json
+  cp /shared/db-sync-config.json.base /shared/db-sync-config.json
 
-  byron_hash=$(/bin/cardano-cli byron genesis print-genesis-hash --genesis-json /shared/byron/genesis.json)
-  shelley_hash=$(/bin/cardano-cli latest genesis hash --genesis /shared/shelley/genesis.json)
-  alonzo_hash=$(/bin/cardano-cli latest genesis hash --genesis /shared/shelley/genesis.alonzo.json)
-  conway_hash=$(/bin/cardano-cli latest genesis hash --genesis /shared/conway/genesis.conway.json)
+  set_genesis_hash Byron "$(/bin/cardano-cli byron genesis print-genesis-hash --genesis-json /shared/byron/genesis.json)"
+  set_genesis_hash Shelley "$(genesis_hash /shared/shelley/genesis.json)"
+  set_genesis_hash Alonzo "$(genesis_hash /shared/shelley/genesis.alonzo.json)"
+  set_genesis_hash Conway "$(genesis_hash /shared/conway/genesis.conway.json)"
+  set_genesis_hash Dijkstra "$(genesis_hash /shared/dijkstra/genesis.dijkstra.json)"
+}
 
-  echo "Genesis hashes: byron=$byron_hash shelley=$shelley_hash alonzo=$alonzo_hash conway=$conway_hash"
+genesis_hash() {
+  /bin/cardano-cli latest genesis hash --genesis "$1"
+}
 
-  /shared/busybox sed "s/\"ByronGenesisHash\": \"[^\"]*\"/\"ByronGenesisHash\": \"$byron_hash\"/" /shared/node-1-config.json.base > /shared/node-1-config.json.base.byron
-  /shared/busybox sed "s/\"ByronGenesisHash\": \"[^\"]*\"/\"ByronGenesisHash\": \"$byron_hash\"/" /shared/db-sync-config.json.base > /shared/db-sync-config.json.base.byron
-  /shared/busybox sed "s/\"ShelleyGenesisHash\": \"[^\"]*\"/\"ShelleyGenesisHash\": \"$shelley_hash\"/" /shared/node-1-config.json.base.byron > /shared/node-1-config.base.shelley
-  /shared/busybox sed "s/\"ShelleyGenesisHash\": \"[^\"]*\"/\"ShelleyGenesisHash\": \"$shelley_hash\"/" /shared/db-sync-config.json.base.byron > /shared/db-sync-config.base.shelley
-  /shared/busybox sed "s/\"AlonzoGenesisHash\": \"[^\"]*\"/\"AlonzoGenesisHash\": \"$alonzo_hash\"/" /shared/node-1-config.base.shelley > /shared/node-1-config.json.base.conway
-  /shared/busybox sed "s/\"AlonzoGenesisHash\": \"[^\"]*\"/\"AlonzoGenesisHash\": \"$alonzo_hash\"/" /shared/db-sync-config.base.shelley > /shared/db-sync-config.json.base.conway
-  /shared/busybox sed "s/\"ConwayGenesisHash\": \"[^\"]*\"/\"ConwayGenesisHash\": \"$conway_hash\"/" /shared/node-1-config.json.base.conway > /shared/node-1-config.json
-  /shared/busybox sed "s/\"ConwayGenesisHash\": \"[^\"]*\"/\"ConwayGenesisHash\": \"$conway_hash\"/" /shared/db-sync-config.json.base.conway > /shared/db-sync-config.json
+set_genesis_hash() {
+  local era=$1 hash=$2
+  echo "$era genesis hash: $hash"
+  /shared/busybox sed -i "s/\"${era}GenesisHash\": \"[^\"]*\"/\"${era}GenesisHash\": \"$hash\"/" \
+    /shared/node-1-config.json /shared/db-sync-config.json
 }
 
 # If /shared/cardano.ready exists from a previous run, skip prep work and just start the node.

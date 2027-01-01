@@ -2056,6 +2056,8 @@ local-env-ci:
               docker logs init-mnight-faucet 2>&1 | tail -60 ; \
               exit 1 ; \
             fi && \
+            echo "=== awaiting the Cardano fork to Dijkstra ===" && \
+            timeout 600 sh -c 'until docker exec cardano-node-1 cardano-cli latest query tip --testnet-magic 42 | grep -q Dijkstra; do sleep 5; done' && \
             echo "=== e2e suite ===" && \
             ( cd "$ROOT/tests/e2e" && \
               E2E_FAUCET_WORKERS=16 with-git-creds cargo test --test e2e_tests --no-default-features --features local -- --test-threads=16 --nocapture ) && \
@@ -2118,6 +2120,8 @@ local-env-full-ci-localimg:
               docker logs init-mnight-faucet 2>&1 | tail -60 ; \
               exit 1 ; \
             fi && \
+            echo "=== awaiting the Cardano fork to Dijkstra ===" && \
+            timeout 600 sh -c 'until docker exec cardano-node-1 cardano-cli latest query tip --testnet-magic 42 | grep -q Dijkstra; do sleep 5; done' && \
             echo "=== e2e suite ===" && \
             ( cd "$ROOT/tests/e2e" && \
               E2E_FAUCET_WORKERS=16 with-git-creds cargo test --test e2e_tests --no-default-features --features local -- --test-threads=16 --nocapture ) && \
@@ -2186,6 +2190,8 @@ local-env-oneshot:
               docker logs init-mnight-faucet 2>&1 | tail -60 ; \
               exit 1 ; \
             fi && \
+            echo "=== awaiting the Cardano fork to Dijkstra ===" && \
+            timeout 600 sh -c 'until docker exec cardano-node-1 cardano-cli latest query tip --testnet-magic 42 | grep -q Dijkstra; do sleep 5; done' && \
             echo "=== e2e suite ===" && \
             ( cd "$ROOT/tests/e2e" && \
               E2E_FAUCET_WORKERS=16 with-git-creds cargo test --test e2e_tests --no-default-features --features local -- --test-threads=16 --nocapture ) && \

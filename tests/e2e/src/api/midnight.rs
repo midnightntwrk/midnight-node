@@ -37,7 +37,7 @@ use subxt::rpcs::{RpcClient, rpc_params};
 use subxt::tx::TransactionProgress;
 use subxt::utils::H256;
 use subxt::{OnlineClient, SubstrateConfig};
-use tokio::time::{sleep, timeout, Instant};
+use tokio::time::{timeout, Instant};
 
 /// D-Parameter response from RPC
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,21 +47,6 @@ pub struct DParameterResponse {
     pub num_permissioned_candidates: u16,
     /// Number of registered candidates
     pub num_registered_candidates: u16,
-}
-
-/// Sidechain status response from sidechain_getStatus RPC
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SidechainStatusResponse {
-    /// Current sidechain epoch number
-    pub epoch: u64,
-    /// Current slot within the epoch
-    pub slot: u64,
-    /// Slots per epoch configuration
-    pub slots_per_epoch: u32,
-    /// Slot duration in milliseconds
-    #[serde(default)]
-    pub slot_duration: Option<u64>,
 }
 
 /// Ariadne parameters response from systemParameters_getAriadneParameters RPC
@@ -732,73 +717,77 @@ impl MidnightClient {
     }
 
     /// Return the first finalized block after `min_block_number` whose bridge
-    /// handler data satisfies `matches`.
-    pub async fn subscribe_to_c2m_bridge_transfers(
+    /// handler data satisfies `matches`. Polls, because a subscription does not
+    /// survive the hours that Cardano Preview takes.
+    pub async fn wait_for_c2m_bridge_transfers(
         &self,
         timeout_duration: Duration,
         min_block_number: u64,
         matches: impl Fn(&C2MBridgePalletCalls) -> bool,
     ) -> Result<C2MBridgePalletCalls, Box<dyn std::error::Error>> {
-        tracing::info!("Subscribing for C-to-M transfer extrinsic");
-        let mut blocks_sub = self.online_client().stream_blocks().await?;
-
-        let inner = async {
-            while let Some(block_result) = blocks_sub.next().await {
-                let block = block_result?;
-                let block_number = block.number();
-                if block_number <= min_block_number {
-                    tracing::debug!("Skipping block {block_number} not after {min_block_number}");
-                    continue;
-                }
-                tracing::info!("Streamed block {}", block_number);
-                let block_ref = block.at().await?;
-                let extrinsics = block_ref.extrinsics().fetch().await?;
-
-                let transfers: Vec<BridgeTransferV1<BridgeRecipient>> = extrinsics
-                    .iter()
-                    .filter_map(|res| {
-                        res.ok()
-                            .and_then(|ext| ext.decode_call_data_as::<mn_meta::Call>().ok())
-                            .and_then(MidnightClient::extract_bridge_calls)
-                    })
-                    .flatten()
-                    .collect();
-                if transfers.is_empty() {
-                    continue;
-                }
-
-                let block_events = block_ref.events().fetch().await?;
-
-                let mut c2m_bridge_events = Vec::new();
-                for ev in block_events.iter().filter_map(Result::ok) {
-                    if let Ok(mn_meta::Event::C2MBridge(inner)) = ev.decode_as::<mn_meta::Event>() {
-                        c2m_bridge_events.push(inner);
+        let poll = async {
+            let mut next_block = min_block_number + 1;
+            loop {
+                let finalized = self
+                    .get_finalized_block_number_recovering()
+                    .await
+                    .unwrap_or_default();
+                while next_block <= finalized {
+                    match self.c2m_bridge_calls_at(next_block).await {
+                        Ok(Some(calls)) if matches(&calls) => return calls,
+                        Ok(_) => next_block += 1,
+                        Err(e) => {
+                            tracing::warn!("Reading block {next_block} failed, retrying: {e}");
+                            break;
+                        }
                     }
                 }
-
-                let mut system_transactions_applied = Vec::new();
-                for ev in block_events.iter().filter_map(Result::ok) {
-                    if let Some(Ok(sta)) = ev.decode_fields_as::<SystemTransactionApplied>() {
-                        system_transactions_applied.push(sta);
-                    }
-                }
-
-                let result = C2MBridgePalletCalls {
-                    block_number,
-                    c2m_bridge_events,
-                    transfers,
-                    system_transactions_applied,
-                };
-                if matches(&result) {
-                    return Ok(result);
-                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            Err("Did not find bridge extrinsics".into())
         };
-
-        timeout(timeout_duration, inner)
+        timeout(timeout_duration, poll)
             .await
-            .unwrap_or_else(|_| Err("Timeout waiting for bridge exrinsics".into()))
+            .map_err(|_| "Timeout waiting for bridge extrinsics".into())
+    }
+
+    async fn c2m_bridge_calls_at(
+        &self,
+        block_number: u64,
+    ) -> Result<Option<C2MBridgePalletCalls>, Box<dyn std::error::Error>> {
+        let block = self.online_client().at_block(block_number).await?;
+        let transfers: Vec<BridgeTransferV1<BridgeRecipient>> = block
+            .extrinsics()
+            .fetch()
+            .await?
+            .iter()
+            .filter_map(|res| {
+                res.ok()
+                    .and_then(|ext| ext.decode_call_data_as::<mn_meta::Call>().ok())
+                    .and_then(MidnightClient::extract_bridge_calls)
+            })
+            .flatten()
+            .collect();
+        if transfers.is_empty() {
+            return Ok(None);
+        }
+
+        let block_events = block.events().fetch().await?;
+        let mut c2m_bridge_events = Vec::new();
+        let mut system_transactions_applied = Vec::new();
+        for ev in block_events.iter().filter_map(Result::ok) {
+            if let Ok(mn_meta::Event::C2MBridge(inner)) = ev.decode_as::<mn_meta::Event>() {
+                c2m_bridge_events.push(inner);
+            }
+            if let Some(Ok(sta)) = ev.decode_fields_as::<SystemTransactionApplied>() {
+                system_transactions_applied.push(sta);
+            }
+        }
+        Ok(Some(C2MBridgePalletCalls {
+            block_number,
+            c2m_bridge_events,
+            transfers,
+            system_transactions_applied,
+        }))
     }
 
     pub fn calculate_nonce(prefix: &[u8], tx_hash: [u8; 32], tx_index: u16) -> String {
@@ -1098,63 +1087,14 @@ impl MidnightClient {
         Ok(response)
     }
 
-    // ========== Sidechain Status and Authority Methods ==========
-    // Used for authority selection verification
-
-    /// Get the current sidechain status including epoch number.
-    pub async fn get_sidechain_status(
-        &self,
-    ) -> Result<SidechainStatusResponse, Box<dyn std::error::Error>> {
-        let response: SidechainStatusResponse = self
+    pub async fn mainchain_epoch(&self) -> Result<u64, Box<dyn std::error::Error>> {
+        let status: serde_json::Value = self
             .rpc_client
             .request("sidechain_getStatus", rpc_params![])
             .await?;
-
-        Ok(response)
-    }
-
-    /// Get the current sidechain epoch number.
-    pub async fn get_current_epoch(&self) -> Result<u64, Box<dyn std::error::Error>> {
-        let status = self.get_sidechain_status().await?;
-        Ok(status.epoch)
-    }
-
-    /// Wait until the sidechain reaches a specific epoch.
-    ///
-    /// Polls the sidechain status every 2 seconds until the target epoch is reached,
-    /// with a maximum timeout.
-    pub async fn wait_for_epoch(
-        &self,
-        target_epoch: u64,
-        timeout_secs: u64,
-    ) -> Result<u64, Box<dyn std::error::Error>> {
-        let start = Instant::now();
-        let poll_interval = Duration::from_secs(2);
-
-        loop {
-            let status = self.get_sidechain_status().await?;
-            tracing::info!(
-                "Current epoch: {}, slot: {}, target: {}",
-                status.epoch,
-                status.slot,
-                target_epoch
-            );
-
-            if status.epoch >= target_epoch {
-                tracing::info!("✓ Reached target epoch {}", status.epoch);
-                return Ok(status.epoch);
-            }
-
-            if start.elapsed() > Duration::from_secs(timeout_secs) {
-                return Err(format!(
-                    "Timeout waiting for epoch {} (current: {})",
-                    target_epoch, status.epoch
-                )
-                .into());
-            }
-
-            sleep(poll_interval).await;
-        }
+        status["mainchain"]["epoch"]
+            .as_u64()
+            .ok_or_else(|| format!("no mainchain epoch in {status}").into())
     }
 
     /// Node WebSocket URL — useful for callers (e.g. governance flows running
