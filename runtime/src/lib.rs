@@ -761,8 +761,14 @@ impl pallet_tx_pause::Config for Runtime {
 	type RuntimeCall = RuntimeCall;
 	type PauseOrigin = EnsureRoot<AccountId>;
 	type UnpauseOrigin = EnsureRoot<AccountId>;
-	// Inherents are required in every block, so they cannot be paused.
-	type WhitelistedCalls = check_call_filter::InherentCalls;
+	// Calls that cannot be paused: the inherents every block needs, and the same governance
+	// recovery path safe mode whitelists. Pause/UnpauseOrigin are Root, so pausing the
+	// collective or federated motion calls would leave no way to pass a motion and unpause.
+	type WhitelistedCalls = (
+		check_call_filter::GovernanceAuthorityCallFilter,
+		check_call_filter::InherentCalls,
+		check_call_filter::FederatedMotionCalls,
+	);
 	type MaxNameLen = ConstU32<256>;
 	type WeightInfo = weights::pallet_tx_pause::WeightInfo<Runtime>;
 }
